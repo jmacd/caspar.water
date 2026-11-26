@@ -1,34 +1,57 @@
 # Watershop selfmon: next performance fixes
 
-**Status: milestones 1-4 implemented locally, not deployed.** Selfmon now runs the count without a preflight listing and logs cursor-check/seed time separately as `selfmon_timing step=journal-cursor elapsed_s=...`. On a disposable `0.309.228` pond, a first run seeded the cursor, a warm run counted all three rows across two files without reseeding, and no-match and query-error runs each recorded one `read-benchmark` failure.
+**Status (2026-11-25): deployed and measured on Watershop.** Milestones 1-4 and
+the instrumentation for 5-6 are live (`pond 0.310.229`, jmacd/watertown#229;
+runner from jmacd/caspar.water#73). The next target is **pack discovery**.
 
-Template sync reads the current pond templates in one snapshot, compares their bytes with the host files, and copies just the differences in one transaction. An unchanged tick makes no template commit, including after a restart; a restored pond is compared on its own contents. Use `selfmon_templates copied=... elapsed_s=...` to compare with the 1m18s baseline after rollout. Neither milestone's time savings have been measured on Watershop.
+## Overnight qualification
 
-Watertown commit `e028d7c0` makes the transparency-log exporter check the authoritative leaf count and tip using version metadata. A caught-up checkpoint needs no payloads; a normal append fetches one; a lagging export fetches its ordered suffix. Losing the export still triggers full replay. The metadata query is not necessarily constant-time. With `steward::content_tree=debug`, the transparency-log messages include `elapsed_ms` for comparison after rollout.
+The new runner started at 03:34 UTC. Compare nine completed ticks from 00:00 UTC
+before deployment with 41 warm ticks completed by 15:44 UTC, **on the same
+binary**. Exclude the first new-runner tick (16m56s, 28.17 GB logical reads) and
+the still-running tick. All 42 completed post-deploy ticks succeeded. The 12
+logfile-ingest summaries reported a median of about 10.4 kB of new/appended
+input per tick in both windows; this does not control for all other workload.
 
-Watertown commit `75a63cd5` validates older JSON-log chunks against the microsecond column named by a labeled chunk of the same source. The journal writer allowed a configurable field, so its default alone is not proof. Successful checks are cached by immutable version, content, column and bounds. Expect one full target verification when adopting a previously unproven checkpoint. After that, strictly newer appends can avoid historical verification; ambiguous or conflicting time metadata still requires the conservative path. No history rewrite or pond reset is needed.
+| Median per tick | Before runner | After, warm |
+|---|---:|---:|
+| Wall time | 22m04s | 17m29s |
+| CPU time | 27m52s | 22m33s |
+| Logical reads (`rchar`) | 36.95 GB | 28.84 GB |
+| Physical reads / writes | 0.80 / 569 MB | 0.39 / 565 MB |
+| Largest logged Pond allocation peak in the tick (not service RSS) | 1,042 MB | 1,053 MB |
+| Maintenance | 7m34s | 7m04s |
+| Twelve measurement ingests | 2m50s | 2m50s |
 
-**Milestone 5: instrumentation implemented locally; session reuse not decided.**
-Watertown commit `e352f202` adds opt-in phase timings to `pond run`; selfmon
-enables them for all 12 measurement feeds without changing their transactions
-or retries. After an approved rollout, use the [per-feed journal records](../README.operations.md#selfmon-io-diagnostics)
-for at least five warm ticks. Sum each phase across the feeds per tick and
-compare with the 4m45s ingest baseline. Reusing an open pond can save repeated
-open work; it will not remove per-feed commit or publication costs.
+The last five warm ticks had a 17m34s median. Across the warm sample, template
+sync copied **zero** files (2s median); Azure-access materialization took 12.4s
+with **zero** full-history verification warnings. The full-history journal count
+is still enabled. Do not attribute the earlier 0.309.228-to-0.310.229 engine
+gains to the runner.
 
-**Milestone 6: instrumentation and one redundant query removal implemented
-locally, not deployed.** Watertown commit `7fe5839e` reports maintenance time
-and work counts by phase. The pack report now counts the candidates already
-classified under the write lock instead of running a second metadata survey.
-This does not change the repack threshold, content-root checks, or retention.
+**Milestone 5 closed: no session reuse.** All 492 measurement ingests
+succeeded. Summed across 12 feeds, pond opens took only 9.6s/tick versus 86.4s
+in local commit and 52.4s running factories (medians). Reusing an open pond
+while preserving transaction boundaries cannot eliminate the commit work.
 
-After an approved rollout, compare `Maintain phase` records from the same five
-warm ticks against the 8m07s maintenance baseline. Separate time spent checking
-the data root from Delta optimization, and time spent discovering packs from
-spooling or rewriting them. Choose the next optimization from those measurements;
-no Watershop savings have been measured yet. Also check whether
-`/system/etc/materialize-azure-access` stops reporting `lower_us=None` on warm
-append-only ticks.
+**Milestone 6 next step: reduce discovery work, not repacking or safety
+checks.** `pack/discover` was the slowest maintenance phase in **41/41** ticks:
+5m19s median, about 75% of maintenance. A typical pass surveyed 3,393 series;
+42 were candidates and 22 were selected. Repacking took 57s and spooling 31s;
+the two data-root checks took only about 5s combined.
+The deployed [survey](../watertown/crates/steward/src/pack_maintenance.rs)
+loads version metadata with one Delta query per series. Watertown `e0dbc2be`
+batches those reads and orders rows by node and version. As each node finishes,
+the survey drops its superseded history and keeps only its live metadata. The
+sort uses the pond's spill-capable memory pool. Manifest, pack, and GC checks
+still cover **every** series, including those below the repack threshold.
+
+On the local dry-run fixture (194 series, one repack candidate), the point
+queries took 2.38s; the streaming version took 0.64s with two metadata queries
+(warm medians). This is not a Watershop timing. After rollout compare
+`pack/discover` with the 5m19s baseline. `Pack discovery detail` distinguishes
+metadata time from manifest/layout time; `max_history_rows` counts the largest
+single node history buffered by the fold, not total process memory.
 
 The goal is less work for the **same tick**: keep the full-history benchmark, all measurement feeds, current timer, maintenance safeguards, and visible failures. Do not trade away history or correctness for a faster dashboard.
 
@@ -59,7 +82,7 @@ These times are not additive savings. In particular, removing a template commit 
 
 4. **Restore bounded Azure-access verification (moderate if legacy metadata can be proven, Watertown).** The [Azure-access query](../config/watershop-selfmon.yaml) uses journal `__REALTIME_TIMESTAMP` in microseconds. Some pre-upgrade versions have bounds but no recorded time column. Do not teach all JSON logs to assume that axis. First look for an unambiguous journal-writer guarantee; otherwise validate the legacy bounds against those immutable versions once. Tie any reusable proof to the exact source version, content and timestamp interpretation. **Done when:** after one verification, warm append-only ticks no longer verify all history; mixed/unknown axes, lost proof and retroactive changes still trigger the existing verification or rejection. Compare exact output, including duplicates, with full verification. If the only route requires a pond reset or rewriting history, retain the safe fallback and stop for design review.
 
-5. **Reduce repeated measurement-ingest overhead (start small, after item 3).** Time pond open, factory work, commit and post-commit separately for all 12 feeds. If fixed per-command work is still material, start with the [session-reuse proposal](../watertown/docs/session-reuse-design.md): reuse the open pond for a sequence of existing factories, preserving one transaction and outcome per feed. A single filename glob is not equivalent: `logfile-ingest` selects one active file per node, and `limits.jsonl` has a different timestamp field. **Done when:** the same inputs yield the same rows, cursors and rotation behavior, including after one feed fails and retries; total elapsed time and logical reads drop. Defer a new daemon or cross-feed atomic transaction model unless measurements justify that complexity.
+5. **Measure repeated measurement-ingest overhead (complete).** Keep one invocation and transaction per feed, including its failure and retry behavior. The overnight timings above do not justify pursuing session reuse.
 
 6. **Make maintenance cheaper without weakening it (instrument now; optimize the measured phase).** Add elapsed time and work counts around prune, pack discovery/spooling/repacking, reclaim, and Delta compaction/checkpoint/vacuum in [maintain](../watertown/crates/cmd/src/commands/maintain.rs) and [pack maintenance](../watertown/crates/steward/src/pack_maintenance.rs). The example already reports **one shared inline-content scan**, not one scan per candidate. If repacking dominates, test whether a small append causes an unchanged packed prefix to be reread; if compaction dominates, inspect which unchanged files are revisited instead. **Done when:** the measured dominant phase does less work on repeat or small-append ticks at the same thresholds, with identical logical content, recoverable packs, and bounded file counts. A new pack format, retention policy, or GC protocol needs separate review. Keep pre-tick maintenance in place.
 
