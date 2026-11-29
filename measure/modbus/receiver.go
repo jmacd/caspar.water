@@ -2,6 +2,7 @@ package modbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -14,12 +15,16 @@ import (
 	"go.uber.org/zap"
 )
 
+type measurementReader interface {
+	Read(context.Context) (Measurements, error)
+}
+
 type modbusReceiver struct {
 	cfg          *Config
 	settings     receiver.Settings
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
-	client       *modbusClient
+	client       measurementReader
 	nextConsumer consumer.Metrics
 
 	lock  sync.Mutex
@@ -72,8 +77,11 @@ func (r *modbusReceiver) run(ctx context.Context) {
 func (r *modbusReceiver) measure(ctx context.Context) {
 	ts := pcommon.NewTimestampFromTime(time.Now())
 	data, err := r.client.Read(ctx)
-	if err != nil {
-		r.settings.TelemetrySettings.Logger.Error("read modbus device", zap.String("device", r.cfg.URL), zap.Error(err))
+	if err != nil && !errors.Is(err, context.Canceled) {
+		r.settings.Logger.Error("read modbus device", zap.String("device", r.cfg.URL), zap.Int("metrics_read", len(data.M)), zap.Error(err))
+	}
+	// Scope attributes alone have no sample timestamp. Only send completed metric reads.
+	if len(data.M) == 0 {
 		return
 	}
 

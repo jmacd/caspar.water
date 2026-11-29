@@ -74,15 +74,6 @@ func (c *modbusClient) Close() error {
 	return nil
 }
 
-func isDone(ctx context.Context) bool {
-	select {
-	case <-ctx.Done():
-		return true
-	default:
-		return false
-	}
-}
-
 func (c *modbusClient) Read(ctx context.Context) (Measurements, error) {
 	var m Measurements
 
@@ -97,48 +88,42 @@ func (c *modbusClient) Read(ctx context.Context) (Measurements, error) {
 
 	firstRead := true
 	for _, attr := range c.attrs {
-		for !isDone(ctx) {
-			aval, err := c.readField(ctx, attr.Field, &firstRead)
-
-			if err != nil {
-				time.Sleep(20 * time.Millisecond)
-				if err != modbus.ErrRequestTimedOut {
-					c.logger.Info("will retry", zap.Error(err))
-				} else {
-					c.logger.Debug("request timeout")
-				}
-				continue
-			}
-			m.A = append(m.A, Pair[Attribute]{
-				Field: attr,
-				Value: aval,
-			})
-			break
+		value, err := c.readWithRetry(ctx, attr.Field, &firstRead)
+		if err != nil {
+			return m, err
 		}
+		m.A = append(m.A, Pair[Attribute]{Field: attr, Value: value})
 	}
 
 	for _, metric := range c.metrics {
-		for !isDone(ctx) {
-			aval, err := c.readField(ctx, metric.Field, &firstRead)
-
-			if err != nil {
-				time.Sleep(20 * time.Millisecond)
-				if err != modbus.ErrRequestTimedOut {
-					c.logger.Info("will retry", zap.Error(err))
-				} else {
-					c.logger.Debug("request timeout")
-				}
-				continue
-			}
-			m.M = append(m.M, Pair[Metric]{
-				Field: metric,
-				Value: aval,
-			})
-			break
+		value, err := c.readWithRetry(ctx, metric.Field, &firstRead)
+		if err != nil {
+			return m, err
 		}
+		m.M = append(m.M, Pair[Metric]{Field: metric, Value: value})
 	}
 
 	return m, nil
+}
+
+func (c *modbusClient) readWithRetry(ctx context.Context, f Field, firstRead *bool) (interface{}, error) {
+	for ctx.Err() == nil {
+		value, err := c.readField(ctx, f, firstRead)
+		if err == nil {
+			return value, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+		if err == modbus.ErrRequestTimedOut {
+			c.logger.Debug("request timeout")
+		} else {
+			c.logger.Info("will retry", zap.Error(err))
+		}
+	}
+	return nil, ctx.Err()
 }
 
 // readField reads a single field, handling reconnect and delay as configured
