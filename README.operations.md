@@ -82,6 +82,19 @@ Used by `${env:VAR}` in configs. Set in env files (terraform-generated) or `loca
 
 ## Local Development
 
+Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
+runs the root Go module with hledger installed, plus the synthetic statement
+parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
+records its digest, and uses that image's `pond` binary and vendor assets for
+the water-config, self-monitoring, beacon, and Sitegen checks. Browser beacon
+tests use the Watertown revision pinned by this repository.
+
+`POND_BIN=/path/to/pond python3 config/scripts/check-site-inputs.py` checks
+the pond resource files without attaching remotes and runs Sitegen on the
+checkout's Markdown, including templates normally expanded only by live data.
+It needs PyYAML, but no production credentials or archives. The render checks
+parsing and page generation; it does not validate production measurements.
+
 ```bash
 cd local
 ./setup.sh          # pond init + pond apply -f config/site.yaml

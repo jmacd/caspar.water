@@ -77,18 +77,19 @@ with path.open(encoding="utf-8") as source:
 
 if report.get("pond") != "water-config-smoke":
     raise SystemExit(f"unexpected monitor pond: {report.get('pond')!r}")
-if report.get("state") != "unknown":
-    raise SystemExit(f"empty pond monitor state must be unknown: {report.get('state')!r}")
-checks = report.get("checks")
-if not checks:
-    raise SystemExit("monitor report contains no checks")
-unexpected = [
-    check.get("id")
-    for check in checks
-    if check.get("state") != "unknown" or check.get("sample_count") != 0
-]
-if unexpected:
-    raise SystemExit(f"empty pond checks must be unknown with zero samples: {unexpected}")
+if report.get("state") != "alarm":
+    raise SystemExit(f"empty pond must alarm on stale sensors: {report.get('state')!r}")
+expected = {
+    "well-depth-healthy": ("alarm", 0),
+    "ph-stale-or-low": ("alarm", 0),
+    "tank-level-low": ("unknown", 0),
+    "system-pressure-range": ("unknown", 0),
+    "chlorine-feed-response": ("unknown", 0),
+    "leak-score": ("alarm", 0),
+}
+actual = {check["id"]: (check["state"], check["sample_count"]) for check in report["checks"]}
+if actual != expected:
+    raise SystemExit(f"unexpected empty-pond checks: {actual!r}; expected {expected!r}")
 PY
 
 echo "[water-config-smoke] PASS"
