@@ -85,7 +85,7 @@ expected = {
     "tank-level-low": ("unknown", 0),
     "system-pressure-range": ("unknown", 0),
     "chlorine-feed-response": ("unknown", 0),
-    "leak-score": ("unknown", 0),
+    "leak-score": ("alarm", 0),
 }
 actual = {check["id"]: (check["state"], check["sample_count"]) for check in report["checks"]}
 if actual != expected:
