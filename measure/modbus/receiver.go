@@ -2,7 +2,6 @@ package modbus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -77,7 +76,8 @@ func (r *modbusReceiver) run(ctx context.Context) {
 func (r *modbusReceiver) measure(ctx context.Context) {
 	ts := pcommon.NewTimestampFromTime(time.Now())
 	data, err := r.client.Read(ctx)
-	if err != nil && !errors.Is(err, context.Canceled) {
+	// A plain cancellation is normal shutdown; joined errors include rejected fields.
+	if err != nil && err != context.Canceled {
 		r.settings.Logger.Error("read modbus device", zap.String("device", r.cfg.URL), zap.Int("metrics_read", len(data.M)), zap.Error(err))
 	}
 	// Scope attributes alone have no sample timestamp. Only send completed metric reads.

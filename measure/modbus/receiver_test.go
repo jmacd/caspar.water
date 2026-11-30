@@ -2,9 +2,12 @@ package modbus
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/simonvetter/modbus"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/pmetric"
@@ -23,6 +26,38 @@ func TestReadReportsInterruption(t *testing.T) {
 	defer cancelTimeout()
 	_, err = client.Read(expired)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestPollContinuesPastIllegalAddresses(t *testing.T) {
+	badAttr := Attribute{Field: Field{Name: "station", Range: "input", Base: 10}}
+	badMetric := Metric{Field: Field{Name: "missing", Range: "holding", Base: 20}}
+	goodMetric := Metric{Field: Field{Name: "flow", Range: "holding", Base: 30}}
+	client := &modbusClient{
+		cfg:     &Config{Timeout: time.Second},
+		attrs:   []Attribute{badAttr},
+		metrics: []Metric{badMetric, goodMetric},
+		logger:  zap.NewNop(),
+	}
+	var reads []uint16
+	busy := true
+	data, err := client.poll(t.Context(), func(_ context.Context, f Field) (interface{}, error) {
+		reads = append(reads, f.Base)
+		require.LessOrEqual(t, len(reads), 4, "illegal addresses must not be retried in this poll")
+		if f.Base != goodMetric.Base {
+			return nil, fmt.Errorf("device response: %w", modbus.ErrIllegalDataAddress)
+		}
+		if busy {
+			busy = false
+			return nil, modbus.ErrServerDeviceBusy
+		}
+		return uint16(7), nil
+	})
+	require.ErrorIs(t, err, modbus.ErrIllegalDataAddress)
+	require.ErrorContains(t, err, `"station" (input base 10)`)
+	require.ErrorContains(t, err, `"missing" (holding base 20)`)
+	require.Equal(t, []uint16{10, 20, 30, 30}, reads)
+	require.Empty(t, data.A)
+	require.Equal(t, []Pair[Metric]{{Field: goodMetric, Value: uint16(7)}}, data.M)
 }
 
 type pollResult struct {
@@ -45,6 +80,7 @@ func TestMeasureInterruptedPoll(t *testing.T) {
 		{"timeout after attributes", pollResult{Measurements{A: []Pair[Attribute]{attr}}, context.DeadlineExceeded}, 0, 1},
 		{"shutdown after a metric", pollResult{Measurements{M: []Pair[Metric]{reading}}, context.Canceled}, 1, 0},
 		{"timeout after a metric", pollResult{Measurements{M: []Pair[Metric]{reading}}, context.DeadlineExceeded}, 1, 1},
+		{"shutdown after rejected address", pollResult{Measurements{M: []Pair[Metric]{reading}}, errors.Join(modbus.ErrIllegalDataAddress, context.Canceled)}, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var batches []pmetric.Metrics
