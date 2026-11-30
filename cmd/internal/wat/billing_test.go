@@ -16,6 +16,46 @@ billable_expenses: [Expense:615.000:Utility]
 revenue_account: Income:460.100:Reconstruction
 `
 
+func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
+	b, root := fixture(t, "")
+	path := filepath.Join(root, "activity.journal")
+	const activity = `2021-12-14 Before the interval
+    Expense:615.000:Utility  $100
+    Equity:218.000:Owner  $-100
+
+2021-12-15 Start of the interval
+    Expense:615.000:Utility  $12
+    Asset:331.000:Water:Mains  $80
+    Asset:174.001:Prepaid:Insurance  $6
+    Equity:218.000:Owner  $-98
+
+2022-01-31 Credit with a February posting date
+    Expense:615.000:Utility  $-2  ; date: 2022-02-05
+    Equity:218.000:Owner  $2
+
+2022-02-06 After the interval
+    Expense:615.000:Utility  $1000
+    Equity:218.000:Owner  $-1000
+`
+	require.NoError(t, os.WriteFile(path, []byte(activity), 0600))
+	txs, err := b.transactions(path)
+	require.NoError(t, err)
+	m, err := billingTotals(billingSpan{"2021-12-15", "2022-02-05"}, txs)
+	require.NoError(t, err)
+	output, err := m.review(nil)
+	require.NoError(t, err)
+	require.Contains(t, output, `; 2021-12 posted expenses, net of credits: 12.00
+;   Expense:615.000:Utility  12.00  (charges: 1, credits: 0)
+; 2022-01 posted expenses, net of credits: 0.00
+;   No expense postings.
+; 2022-02 posted expenses, net of credits: -2.00
+;   Expense:615.000:Utility  -2.00  (charges: 0, credits: 1)
+; Expense totals for the full interval:
+;   Expense:615.000:Utility  10.00  (charges: 1, credits: 1)`)
+	require.NotContains(t, output, "Asset:331.000")
+	require.Contains(t, output, "Asset:174.001:Prepaid:Insurance  0.00 / 6.00 / 6.00")
+}
+
 func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	b := customerFixture(t)
 	const liability = "Liability:241.000:Accrued"
@@ -49,8 +89,13 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 `
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
 	policyPath := filepath.Join(b.Config.root, "policy.yaml")
-	require.NoError(t, os.WriteFile(policyPath, []byte(sampleRatePolicy), 0600))
+	require.NoError(t, os.WriteFile(policyPath, []byte(sampleRatePolicy+"review_accounts: ["+liability+"]\n"), 0600))
 	opt := BillingOptions{Policy: policyPath, MarginPercent: "5", DefaultWeight: -1, Weights: []string{"CN-0001=2"}, UnbilledWeight: 1}
+	review, err := b.BillingReview(BillingDates{From: "2021-11-01", Through: "2021-12-31"}, policyPath, false)
+	require.NoError(t, err)
+	require.Contains(t, review, "; 2021-11 billable before markup: 0.00\n; 2021-12 billable before markup: 20.00")
+	require.Contains(t, review, "; Expense totals for the full interval:\n;   Expense:615.000:Utility  20.00 billable  (charges: 1, credits: 1)")
+	require.NotContains(t, review, "Expense:615.001:Excluded")
 	before, err := b.BillingClose("2021-11", opt)
 	require.NoError(t, err)
 	require.Contains(t, before, "Unassigned cost: 5.00; no markup or carry-forward")
@@ -58,7 +103,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	preview, err := b.BillingClose("2021-12", opt)
 	require.NoError(t, err)
 	for _, line := range []string{
-		liability + "  -5.00 / -30.00 / -35.00", "Expense:615.001:Excluded  20.00 excluded",
+		liability + "  -5.00 / -30.00 / -35.00 review only", "Expense:615.001:Excluded  20.00 unclassified (not billed)",
 		"Billable cost: 20.00; markup at 5.00%: 1.00; pool: 21.00", "Assessed: 14.00; unassigned: 7.00",
 		"Asset:141.000:Customers:SA-0001  $14.00", "Income:460.100:Reconstruction  $-14.00",
 	} {
@@ -143,6 +188,11 @@ func TestBillingPolicyFailsClosed(t *testing.T) {
 		strings.Replace(sampleRatePolicy, "Expense:615.000:Utility", "Bank:131.200:Checking", 1),
 		strings.Replace(sampleRatePolicy, "Income:460.100", "Income:999.000", 1),
 		sampleRatePolicy + "\nrevenue_by_connection: {CN-9999: Income:460.100:Service}\n",
+		sampleRatePolicy + "review_accounts: [Expense:615.000:Utility]\n",
+		sampleRatePolicy + "review_accounts: [Asset:141.000:Customers:SA-0001]\nexcluded_accounts: [Asset:141.000:Customers:SA-0001]\n",
+		sampleRatePolicy + "review_accounts: [Asset:141.000:Customers:*]\n",
+		sampleRatePolicy + "review_accounts: [Asset:141.000:Customers:SA-9999]\n",
+		sampleRatePolicy + "excluded_accounts: [Equity:218.000:Owner]\n",
 	} {
 		_, err := b.billingPolicy([]byte(data))
 		require.Error(t, err, data)
@@ -172,9 +222,9 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(sampleRatePolicy), 0600))
 	options := BillingOptions{Policy: path, MarginPercent: "0", DefaultWeight: 1}
 	d := BillingDates{From: "2021-01-15", Through: "2021-12-15"}
-	_, err := b.BillingReview(BillingDates{Through: d.Through})
+	_, err := b.BillingReview(BillingDates{Through: d.Through}, "", false)
 	require.ErrorContains(t, err, "no billing cutoff")
-	review, err := b.BillingReview(d)
+	review, err := b.BillingReview(d, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "80.00  (charges: 2, credits: 1)")
 	tokenFrom := func(preview string) string {
@@ -204,7 +254,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	_, err = b.BillingClosePeriod(BillingDates{From: "2021-12-17", Through: "2021-12-31"}, options)
 	require.ErrorContains(t, err, "must start 2021-12-16")
 	d = BillingDates{Through: "2021-12-31"}
-	review, err = b.BillingReview(d)
+	review, err = b.BillingReview(d, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "2021-12-16 through 2021-12-31")
 	require.Contains(t, review, "Asset:141.000:Customers:SA-0001  10.00 / 0.00 / 10.00")
@@ -231,12 +281,12 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	options.Apply = tokenFrom(preview)
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err, "a zero-charge interval must still persist a cutoff")
-	review, err = b.BillingReview(BillingDates{Through: "2022-01-08"})
+	review, err = b.BillingReview(BillingDates{Through: "2022-01-08"}, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "Next unbilled day: 2022-01-08")
 	require.Contains(t, review, "Asset:141.000:Customers:SA-0001  13.00 / 0.00 / 13.00")
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(strings.Replace(original, "billing-count: 1", "billing-count: 0", 1)), 0600))
-	_, err = b.BillingReview(d)
+	_, err = b.BillingReview(d, "", false)
 	require.ErrorContains(t, err, "expects 0 assessments, found 1")
 }
 

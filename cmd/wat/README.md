@@ -86,7 +86,7 @@ The live books layout is fixed; the reference chart path is configured:
 - `reference/cpuc-u39w.yaml` is the manually maintained CPUC reference chart.
 - additional reference YAML files may be added to `chart_defs`; account numbers
   must remain unique across the merged definitions.
-- `books/accounts.journal` is generated from `accounts`, `bank_accounts`, and
+- `books/accounts.journal` is generated from `accounts`, `billable_expenses`, `bank_accounts`, and
   enabled registry-owned service accounts.
 - `books/payees.journal` is an ordinary hledger journal containing native
   `payee NAME` directives. With `payee_registry: true`, it is generated from
@@ -339,10 +339,26 @@ Start with the whole interval you want to check; no rate policy is needed:
 go run ./cmd/wat --config wat/wat.yaml billing review --from 2021-01-15 --through 2021-12-31
 ```
 
+In an interactive terminal this opens a read-only table. Use **1** for monthly
+expenses and interval totals, **2** for balances, and **3** for coverage and
+review warnings. **PgUp/PgDn** page through the listing; arrow keys scroll
+rows or columns, **Home/End** jump, and **q/Esc** exits. Amounts show **Dr**
+(debit, blue) or **Cr** (credit, orange); zero is neutral. Set `NO_COLOR=1`
+to omit the amount colors. `--plain` prints the original worksheet, as does
+piping or redirecting output. `billing close` always emits plain text.
+
 Dates are inclusive. `review YYYY-MM` remains a one-month shortcut. The
-worksheet shows the number of positive and negative postings and the net cost
-per expense account. For each nonbank asset and liability it shows debit and
-credit counts plus opening/change/closing balances. Those balances are for
+Expenses view shows only the selected expense accounts and their subtotal
+when a billing selection is configured. Add `--all-expenses` to compare them
+with other posted costs and the all-expenses subtotal. Without a billing
+selection, review continues to show the full ledger worksheet.
+The balance checks and their warnings are unchanged by this display option.
+Expenses are listed by month with net amounts and charge/credit counts. Partial months
+include only the selected days. A multi-month worksheet also shows totals by
+account for the full interval; the monthly breakdown does not split the bill.
+For nonbank assets and liabilities it shows debit and credit counts plus
+opening/change/closing balances. CPUC 3xx plant accounts are omitted from this
+worksheet, not from the books. Those balances are for
 review, not amounts passed through to customers. A debit to operator expense
 and credit to the operator payable counts as an expense in the month it is
 posted. A later payment debiting the payable does not bill the expense again.
@@ -351,19 +367,66 @@ tax allocations against the underlying records. Record any supported corrections
 in the normal journal workflow first, then regenerate. This is a worksheet,
 not proof that all liabilities have been recognized or a period lock.
 
-Copy [the example billing policy](examples/billing-policy.yaml) to a private
-location. Review its first billable month, exact expense account names, and
-CPUC income classification(s). The example is illustrative, not an approved
-tariff. Anything not in `billable_expenses` stays out of the cost base; excluded
-expense activity remains visible. The old CSV expense totals, V1 billing
-estimates and bank deposits are **not** inputs.
+For ordinary billing, **move** eligible expenses from `accounts` into the
+top-level `billable_expenses` list in your private `wat.yaml`. Each posting
+account is declared once: both lists are available to hledger and Wat, but
+only `billable_expenses` enters the cost pool. Keep assets and liabilities in
+`accounts`; their balances remain available for review. Example excerpt (not
+an approved rate policy):
+
+```yaml
+accounts:
+  - Asset:174.001:Prepaid:Insurance
+  - Liability:231.001:Payable:Treatment
+billable_expenses:
+  - Expense:684.000:Insurance:General
+  - Expense:650.200:Operations:Operator
+billing:
+  bill_from: "2021-10"
+  revenue_account: Income:460.100:Water-Service
+  # Optional: revenue_by_connection: {CN-0002: Income:460.200:Commercial}
+```
+
+The split alone is enough for `billing review`: until `billing.bill_from` is
+set, it shows *selected expenses*, not a time-qualified billing base. To
+`close`, also set the first billable month and reviewed income account under
+`billing`. With neither billing setting nor a split, old workspaces continue
+to show the unclassified worksheet; no expenses become billable by default.
+Moving an existing account between lists does not change transactions.
+
+For a historical scenario, pass a [standalone policy](examples/billing-policy.yaml)
+to either command. It replaces the workspace billing selections and settings
+for that invocation only; nothing is merged or written back. For example:
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml billing review --from 2021-01-15 --through 2021-12-31 \
+  --policy /private/path/billing-policy.yaml
+```
+
+In a standalone policy, reference **exact full account names** from the workspace.
+Each account can appear only once in the policy. Unknown names, overlaps and
+wildcards are errors.
+
+- `billable_expenses`: only the net postings to these expense accounts enter
+  the cost pool when billing is in effect.
+- `review_accounts` (optional): show these expenses (in `--all-expenses` or the close worksheet) or nonbank asset/liability
+  balances, even when zero, without billing them. For example, count the
+  insurance **expense** and review the **prepaid asset**, not both as costs.
+- `excluded_accounts` (optional): omit these account rows and do not bill them.
+
+In the comparison or close worksheet, other in-scope activity is labeled **unclassified (not billed)**. The monthly
+all-expense total still includes excluded activity; the separate billable
+subtotal does not. A policy doesn't bring 3xx plant or bank accounts into
+scope.
+The old CSV expense totals, V1 billing estimates and bank deposits are **not**
+inputs to these calculations.
 
 With the customer registry enabled, preview the proposed hledger journal
 (example weights and markup, not historical rates):
 
 ```sh
 go run ./cmd/wat --config wat/wat.yaml billing close --from 2021-01-15 --through 2021-12-31 \
-  --policy /private/path/billing-policy.yaml --margin-percent 5 \
+  --margin-percent 5 \
   --default-weight 1 --weight CN-0002=2 --unbilled-weight 1
 ```
 

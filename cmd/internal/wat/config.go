@@ -36,6 +36,8 @@ type Config struct {
 	Version                int                 `yaml:"version"`
 	Name                   string              `yaml:"name"`
 	Accounts               []string            `yaml:"accounts"`
+	BillableExpenses       []string            `yaml:"billable_expenses,omitempty"`
+	Billing                *BillingSettings    `yaml:"billing,omitempty"`
 	BankAccounts           []BankAccountConfig `yaml:"bank_accounts"`
 	ChartDefPaths          []string            `yaml:"chart_defs,omitempty"`
 	ManualJournalPath      string              `yaml:"manual_journal,omitempty"`
@@ -258,6 +260,16 @@ func LoadConfig(path string) (Config, error) {
 		}
 		accounts[name] = true
 	}
+	for i, name := range cfg.BillableExpenses {
+		account, ok := parsePostingAccount(name)
+		if !ok || account.Category != "Expense" {
+			return cfg, fmt.Errorf("billable_expenses[%d] must be an exact Expense:xxx.yyy:local-name account: %q", i, name)
+		}
+		if accounts[name] {
+			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across accounts and billable_expenses", name)
+		}
+		accounts[name] = true
+	}
 	for index := range cfg.BankAccounts {
 		bank := &cfg.BankAccounts[index]
 		account, valid := parsePostingAccount(bank.Account)
@@ -316,6 +328,7 @@ func LoadConfig(path string) (Config, error) {
 
 func (c Config) postingAccounts() []string {
 	accounts := append([]string(nil), c.Accounts...)
+	accounts = append(accounts, c.BillableExpenses...)
 	seen := make(map[string]bool, len(accounts))
 	for _, account := range accounts {
 		seen[account] = true

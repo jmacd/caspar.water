@@ -17,18 +17,64 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type billingPolicy struct {
-	Version          int               `yaml:"version"`
+type BillingSettings struct {
 	BillFrom         string            `yaml:"bill_from"`
-	Expenses         []string          `yaml:"billable_expenses"`
 	Revenue          string            `yaml:"revenue_account"`
 	ConnectionIncome map[string]string `yaml:"revenue_by_connection,omitempty"`
+}
+
+type billingPolicy struct {
+	BillingSettings `yaml:",inline"`
+	Version         int      `yaml:"version"`
+	Expenses        []string `yaml:"billable_expenses"`
+	Review          []string `yaml:"review_accounts,omitempty"`
+	Excluded        []string `yaml:"excluded_accounts,omitempty"`
+	workspace       bool
 }
 
 type BillingOptions struct {
 	Policy, MarginPercent, Output, Apply string
 	Weights                              []string
 	DefaultWeight, UnbilledWeight        int
+}
+
+type billingPolicySource struct {
+	policy billingPolicy
+	path   string
+	state  fileState
+}
+
+func (b *Books) resolveBillingPolicy(override string, closing bool) (*billingPolicySource, error) {
+	cfg := b.Config
+	if override != "" {
+		path, err := filepath.Abs(override)
+		if err != nil {
+			return nil, err
+		}
+		state, err := readNonsymlinkFileState(path, "billing policy")
+		if err != nil {
+			return nil, err
+		}
+		p, err := b.billingPolicy(state.data)
+		if err != nil {
+			return nil, err
+		}
+		return &billingPolicySource{p, path, state}, nil
+	}
+	if !closing && cfg.BillableExpenses == nil && cfg.Billing == nil {
+		return nil, nil // Legacy, unclassified worksheet.
+	}
+	p := billingPolicy{Version: 1, Expenses: cfg.BillableExpenses, workspace: true}
+	if cfg.Billing != nil {
+		p.BillingSettings = *cfg.Billing
+	}
+	if closing && (len(p.Expenses) == 0 || p.BillFrom == "" || p.Revenue == "") {
+		return nil, fmt.Errorf("to close, configure billable_expenses, billing.bill_from and billing.revenue_account in wat.yaml, or pass --policy")
+	}
+	if err := b.validateBillingPolicy(p, closing); err != nil {
+		return nil, fmt.Errorf("billing settings in %s: %w", cfg.configPath, err)
+	}
+	return &billingPolicySource{p, cfg.configPath, cfg.configState}, nil
 }
 
 func (b *Books) billingPolicy(data []byte) (billingPolicy, error) {
@@ -44,12 +90,39 @@ func (b *Books) billingPolicy(data []byte) (billingPolicy, error) {
 	if p.Version != 1 || len(p.Expenses) == 0 {
 		return p, fmt.Errorf("billing policy requires version 1 and nonempty billable_expenses")
 	}
-	if _, err := parseBillingMonth(p.BillFrom); err != nil {
-		return p, fmt.Errorf("bill_from: %w", err)
+	return p, b.validateBillingPolicy(p, true)
+}
+
+func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) error {
+	if requireSettings || p.BillFrom != "" {
+		if _, err := parseBillingMonth(p.BillFrom); err != nil {
+			return fmt.Errorf("bill_from: %w", err)
+		}
 	}
-	for i, account := range p.Expenses {
-		if !strings.HasPrefix(account, "Expense:") || !slices.Contains(b.Config.Accounts, account) || slices.Contains(p.Expenses[:i], account) {
-			return p, fmt.Errorf("billable_expenses requires distinct exact configured Expense accounts: %q", account)
+	configured := b.Config.postingAccounts()
+	seen := map[string]string{}
+	for _, list := range []struct {
+		name     string
+		accounts []string
+	}{{"billable_expenses", p.Expenses}, {"review_accounts", p.Review}, {"excluded_accounts", p.Excluded}} {
+		for _, account := range list.accounts {
+			if prior, ok := seen[account]; ok {
+				return fmt.Errorf("%s: %q already listed in %s", list.name, account, prior)
+			}
+			if !slices.Contains(configured, account) {
+				return fmt.Errorf("%s: expected an exact configured posting account, got %q", list.name, account)
+			}
+			expense := strings.HasPrefix(account, "Expense:")
+			if list.name == "billable_expenses" && !expense {
+				return fmt.Errorf("billable_expenses requires an Expense account, got %q", account)
+			}
+			if !expense && !strings.HasPrefix(account, "Asset:") && !strings.HasPrefix(account, "Liability:") {
+				return fmt.Errorf("%s: %q is not an expense, nonbank asset or liability", list.name, account)
+			}
+			if list.name == "review_accounts" && strings.HasPrefix(account, "Asset:3") {
+				return fmt.Errorf("review_accounts: 3xx plant account %q is outside the billing worksheet", account)
+			}
+			seen[account] = list.name
 		}
 	}
 	validateRevenue := func(name string) error {
@@ -60,19 +133,24 @@ func (b *Books) billingPolicy(data []byte) (billingPolicy, error) {
 		_, err := b.chart.resolve(a)
 		return err
 	}
-	if err := validateRevenue(p.Revenue); err != nil {
-		return p, err
+	if requireSettings || p.Revenue != "" {
+		if err := validateRevenue(p.Revenue); err != nil {
+			return err
+		}
 	}
 	for id, account := range p.ConnectionIncome {
+		if b.registry == nil {
+			return fmt.Errorf("revenue_by_connection requires the customer registry")
+		}
 		c, err := b.registry.Connection(id)
 		if err != nil || c.ID != id {
-			return p, fmt.Errorf("unknown connection ID in revenue_by_connection: %q", id)
+			return fmt.Errorf("unknown connection ID in revenue_by_connection: %q", id)
 		}
 		if err := validateRevenue(account); err != nil {
-			return p, err
+			return err
 		}
 	}
-	return p, nil
+	return nil
 }
 
 type billShare struct {
@@ -193,11 +271,11 @@ func distributeBilling(total int64, shares []billShare) error {
 	return nil
 }
 
-func policyCost(m *billingWorksheet, policy billingPolicy) (int64, error) {
+func (p billingPolicy) cost(expenses map[string]billingRollforward) (int64, error) {
 	var cost int64
-	for _, a := range policy.Expenses {
+	for _, a := range p.Expenses {
 		var err error
-		if cost, err = addBillingCents(cost, m.expenses[a].movement); err != nil {
+		if cost, err = addBillingCents(cost, expenses[a].movement); err != nil {
 			return 0, err
 		}
 	}
@@ -221,7 +299,11 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		return "", err
 	}
 	out.WriteString(warnings)
-	out.WriteString(m.review(policy.Expenses))
+	worksheet, err := m.review(&policy)
+	if err != nil {
+		return "", err
+	}
+	out.WriteString(worksheet)
 	billFrom := policy.BillFrom + "-01"
 	basis := m.expenseDigest()
 	marker := func(count int) string {
@@ -232,7 +314,7 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		if err != nil {
 			return "", err
 		}
-		cost, err := policyCost(early, policy)
+		cost, err := policy.cost(early.expenses)
 		if err != nil {
 			return "", err
 		}
@@ -246,7 +328,7 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		}
 		fmt.Fprintf(&out, "; Allocation covers %s only.\n", m.key())
 	}
-	cost, err := policyCost(m, policy)
+	cost, err := policy.cost(m.expenses)
 	if err != nil {
 		return "", err
 	}
@@ -329,15 +411,7 @@ func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, 
 	if opt.Apply != "" && opt.Output != "" {
 		return "", fmt.Errorf("choose either --apply or --output")
 	}
-	policyPath, err := filepath.Abs(opt.Policy)
-	if err != nil {
-		return "", err
-	}
-	state, err := readNonsymlinkFileState(policyPath, "billing policy")
-	if err != nil {
-		return "", err
-	}
-	policy, err := b.billingPolicy(state.data)
+	source, err := b.resolveBillingPolicy(opt.Policy, true)
 	if err != nil {
 		return "", err
 	}
@@ -346,12 +420,12 @@ func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, 
 		return "", err
 	}
 	snapshot := Draft{books: b, files: files, inputs: b.inputStates(), target: b.Config.ManualJournal}
-	snapshot.inputs[policyPath] = state
+	snapshot.inputs[source.path] = source.state
 	s, _, txs, err := b.billingInputs(d, true)
 	if err != nil {
 		return "", err
 	}
-	text, err := b.billingJournal(s, txs, policy, opt, sha256.Sum256(state.data))
+	text, err := b.billingJournal(s, txs, source.policy, opt, sha256.Sum256(source.state.data))
 	if err != nil {
 		return "", err
 	}
