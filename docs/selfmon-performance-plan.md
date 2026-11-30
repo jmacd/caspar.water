@@ -1,27 +1,53 @@
 # Watershop selfmon: next performance fixes
 
-**Status (2026-11-25): deployed and measured on Watershop.** Milestones 1-4 and
-the instrumentation for 5-6 are live (`pond 0.310.229`, jmacd/watertown#229;
-runner from jmacd/caspar.water#73). The next target is **pack discovery**.
+**Status (2026-11-29, Watershop): all 104 completed ticks succeeded** in the
+24 hours ending Nov 30 at 01:38 UTC (Nov 29 at 17:38 Pacific), on native
+`pond 0.312.231`. The median tick took **13m42s**, 22% less than the Nov 25
+warm median; the 95th percentile was 14m56s. The one-minute timer started the
+next tick almost immediately after the previous one finished.
 
-## Overnight qualification
+## Live performance
 
-The new runner started at 03:34 UTC. Compare nine completed ticks from 00:00 UTC
-before deployment with 41 warm ticks completed by 15:44 UTC, **on the same
-binary**. Exclude the first new-runner tick (16m56s, 28.17 GB logical reads) and
-the still-running tick. All 42 completed post-deploy ticks succeeded. The 12
-logfile-ingest summaries reported a median of about 10.4 kB of new/appended
-input per tick in both windows; this does not control for all other workload.
+| Median per tick | Nov 25 before runner (9 ticks) | Nov 25 warm (41 ticks) | Nov 29 live (104 ticks) |
+|---|---:|---:|---:|
+| Wall time | 22m04s | 17m29s | 13m42s |
+| CPU time | 27m52s | 22m33s | 15m24s |
+| Logical reads (`rchar`) | 36.95 GB | 28.84 GB | 21.19 GB |
+| Physical reads / writes | 0.80 / 569 MB | 0.39 / 565 MB | 0.92 / 645 MB |
+| Largest logged Pond allocation peak in the tick (not service RSS) | 1,042 MB | 1,053 MB | 1,179 MB |
+| Maintenance | 7m34s | 7m04s | 2m09s |
+| Pack discovery (part of maintenance) | | 5m19s | 6.4s |
+| Twelve measurement ingests | 2m50s | 2m50s | 3m12s |
 
-| Median per tick | Before runner | After, warm |
-|---|---:|---:|
-| Wall time | 22m04s | 17m29s |
-| CPU time | 27m52s | 22m33s |
-| Logical reads (`rchar`) | 36.95 GB | 28.84 GB |
-| Physical reads / writes | 0.80 / 569 MB | 0.39 / 565 MB |
-| Largest logged Pond allocation peak in the tick (not service RSS) | 1,042 MB | 1,053 MB |
-| Maintenance | 7m34s | 7m04s |
-| Twelve measurement ingests | 2m50s | 2m50s |
+**Pack discovery is now about 50 times faster on Watershop.** A median pass
+surveyed 3,408 series in 45 metadata queries, compared with 3,393 series on
+Nov 25. Logical reads fell while physical writes and peak allocation rose.
+The 12 feeds added about 10.4 kB per tick in all three windows; other work can
+vary. The [service journal](../README.operations.md#selfmon-io-diagnostics)
+supplies the tick and maintenance timings and I/O counters.
+
+**Keep the full-history journal count as a read benchmark.** Before each
+tick imports new systemd journal entries, the [runner](../config/scripts/run-selfmon.sh)
+runs `SELECT COUNT(*) FROM source` over `jsonlogs:///logs/journal/*.jsonl`
+in the pond. It discards the count and records the elapsed time (`read.seconds`)
+and success (`read.ok`) in `_self.jsonl`. All 104 reads succeeded; the median
+was **3m11s**, about 23% of a typical tick. Journal ingestion is separate and
+resumes from its saved cursor. A running total would answer how many entries
+are stored, but would no longer measure the cost of querying retained history.
+
+**Next investigation: local commit time for small appends.** Across the 12
+feeds, local commits took **1m45s** of the 3m12s median ingest time; opening
+the pond took 12s and running the ingest factories took 53s. Profile the local
+commit work while preserving one transaction and failure outcome per feed.
+
+## November 25 runner rollout (`pond 0.310.229`)
+
+Milestones 1-4 and the instrumentation for 5-6 were live (jmacd/watertown#229;
+runner from jmacd/caspar.water#73). The runner changed at 03:34 UTC. The first
+two table columns compare nine completed ticks from 00:00 UTC before deployment
+with 41 warm ticks completed by 15:44 UTC, **on the same binary**. They exclude
+the first new-runner tick (16m56s, 28.17 GB logical reads) and the still-running
+tick. All 42 completed post-deploy ticks succeeded.
 
 The last five warm ticks had a 17m34s median. Across the warm sample, template
 sync copied **zero** files (2s median); Azure-access materialization took 12.4s
@@ -34,13 +60,13 @@ succeeded. Summed across 12 feeds, pond opens took only 9.6s/tick versus 86.4s
 in local commit and 52.4s running factories (medians). Reusing an open pond
 while preserving transaction boundaries cannot eliminate the commit work.
 
-**Milestone 6 next step: reduce discovery work, not repacking or safety
-checks.** `pack/discover` was the slowest maintenance phase in **41/41** ticks:
+**Why milestone 6 targeted discovery.** `pack/discover` was the slowest
+maintenance phase in **41/41** ticks:
 5m19s median, about 75% of maintenance. A typical pass surveyed 3,393 series;
 42 were candidates and 22 were selected. Repacking took 57s and spooling 31s;
 the two data-root checks took only about 5s combined.
-The deployed [survey](../watertown/crates/steward/src/pack_maintenance.rs)
-loads version metadata with one Delta query per series. Watertown `e0dbc2be`
+At the time, the [survey](../watertown/crates/steward/src/pack_maintenance.rs)
+loaded version metadata with one Delta query per series. Watertown `e0dbc2be`
 batches those reads and orders rows by node and version. As each node finishes,
 the survey drops its superseded history and keeps only its live metadata. The
 sort uses the pond's spill-capable memory pool. Manifest, pack, and GC checks
@@ -48,8 +74,8 @@ still cover **every** series, including those below the repack threshold.
 
 On the local dry-run fixture (194 series, one repack candidate), the point
 queries took 2.38s; the streaming version took 0.64s with two metadata queries
-(warm medians). This is not a Watershop timing. After rollout compare
-`pack/discover` with the 5m19s baseline. `Pack discovery detail` distinguishes
+(warm medians). The live comparison is in the table above.
+`Pack discovery detail` distinguishes
 metadata time from manifest/layout time; `max_history_rows` counts the largest
 single node history buffered by the fold, not total process memory.
 
