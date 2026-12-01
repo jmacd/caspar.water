@@ -1152,6 +1152,54 @@ export; the operator must ensure it belongs to the supplied PDF. Neither option
 writes journal postings. Once cached, omit extraction-seed options so row
 identities remain stable.
 
+## Spread a saved payment posting over calendar months
+
+On the revision form, focus the **account or amount of the asset debit** and
+press **F5**. Save and reopen any edited source first. Alternatively press
+**F5** on the saved transaction in journal history and choose its posting;
+this also works for historical or reconciled payments with a unique ID.
+Spreading never edits the payment or posts another bank movement.
+
+- Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
+  `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
+  Confirm the year and H1 (January–June) or H2 (July–December) against the tax
+  bill, not just the check date. Wat recommends **accrual**: month ends before
+  payment credit `Liability:236.001:Tax:Accrued:Plant:PARCEL`. On the payment
+  date, the schedule clears just that accrued amount against the tax asset.
+  The remaining prepaid amount stays in that same asset account until each
+  subsequent expense entry credits it; there is no transfer between 174 accounts.
+  This follows
+  [CPUC U-39-W](https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/standard-practice/sp-u-39-w.pdf),
+  accounts 236.B and 174.A.
+- Insurance: select the policy's **effective month**, not necessarily the
+  payment month. Wat debits `Expense:684.000:Insurance:General` and credits
+  `Asset:174.001:Prepaid:Insurance` at twelve consecutive month ends.
+
+The required posting accounts and `Journal` payee must be declared. The
+amount is divided in whole cents, with extra cents going to the earliest
+months. F5 previews the automatic accounting method without a method selector.
+Dated entries are green and warnings are bold yellow
+(`NO_COLOR=1` omits this styling). Use PgUp/PgDn to scroll. Changing the
+inputs clears any warning acknowledgment; only **Apply schedule** posts.
+The preview lists the dated debit and credit entries, not a second
+month-by-month asset balance forecast. It warns if the asset would go negative,
+if existing activity may already recognize the cost, or if coverage overlaps
+applied billing. Warnings require explicit acknowledgment; cancel if the
+costs were already recognized.
+
+```sh
+wat spread TRANSACTION-ID --posting 3 --coverage 2022-H1
+wat spread TRANSACTION-ID --posting 2 --coverage 2023-11
+```
+
+CLI preview is read-only; `--method` remains an explicit override. Existing
+schedules retain their recorded accounting method. Add `--apply REVIEW-TOKEN` to the same command,
+and `--acknowledge` only if you have reviewed warnings. Applying writes the
+linked schedule to the active manual journal in one save with a recovery
+copy. An already-applied schedule is displayed, not duplicated. Missing or
+changed entries in a partially present schedule require manual reconciliation.
+The source bank evidence, expense billing policy and prior bills are unchanged.
+
 ## Revise working entries
 
 Choose **Review / revise journal (2)** and Enter on a working entry to reopen it

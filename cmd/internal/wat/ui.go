@@ -228,6 +228,7 @@ func (ui *terminal) entry() {
 
 func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int) {
 	ui.entryBack = back
+	initial := entry.journalText(draft.id)
 	var showForm func()
 	showForm = func() {
 		discard := func() {
@@ -280,6 +281,21 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		}
 		navigate := form.GetInputCapture()
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if event.Key() == tcell.KeyF5 {
+				switch {
+				case draft.revision == nil || entry.journalText(draft.id) != initial:
+					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
+				case focus < 5 || focus >= 5+2*len(entry.Postings):
+					ui.message(" Spread posting ", "Focus the account or amount of the asset posting first.", showForm)
+				default:
+					if err := draft.unchanged(); err != nil {
+						ui.message(" Source changed ", err.Error(), back)
+					} else {
+						ui.spreadPosting(draft.id, 1+(focus-5)/2, showForm, back)
+					}
+				}
+				return nil
+			}
 			if event.Key() == tcell.KeyF3 {
 				if focus < 5 || focus >= 5+2*len(entry.Postings) {
 					ui.message(" Service account ", "Focus a nonbank posting row first.", showForm)
@@ -312,7 +328,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		})
 		target := focus
 		ui.screen(title, form,
-			"Esc Back (confirm discard) | F2 Save | F3 Service account | F4 Ledger editor\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
+			"Esc Back (confirm discard) | F2 Save | F3 Service account | F4 Ledger editor | F5 Spread posting\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()

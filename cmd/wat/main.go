@@ -49,7 +49,7 @@ func command() *cobra.Command {
 				(cmd.Name() == "init" && (cmd.Parent().Name() == "customer" || cmd.Parent().Name() == "payee")) {
 				return nil
 			}
-			if cmd.Parent() != nil && cmd.Parent().Name() == "billing" {
+			if cmd.Name() == "spread" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
 				books, err = wat.OpenForBilling(cfg)
 			} else {
 				books, err = wat.Open(cfg)
@@ -291,6 +291,28 @@ func command() *cobra.Command {
 		panic(err)
 	}
 	root.AddCommand(quickBooks)
+	var number int
+	var coverage, method, token string
+	var acknowledge bool
+	spread := &cobra.Command{
+		Use: "spread TRANSACTION-ID", Args: cobra.ExactArgs(1),
+		Short: "Preview monthly recognition for one saved plant-tax or prepaid insurance posting",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			text, err := books.SpreadPosting(args[0], number, coverage, method, token, acknowledge)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
+			return err
+		},
+	}
+	spread.Flags().IntVar(&number, "posting", 0, "source posting number (first row is 1)")
+	spread.Flags().StringVar(&coverage, "coverage", "", "tax YYYY-H1/H2 or insurance policy's first month YYYY-MM")
+	spread.Flags().StringVar(&method, "method", "", "override the automatic accounting method (property tax: accrual; prepaid insurance: asset)")
+	spread.Flags().StringVar(&token, "apply", "", "apply the exact preview with this review token")
+	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
+	mustRequireFlags(spread, "posting")
+	root.AddCommand(spread)
 	root.AddCommand(billingCommand(func() *wat.Books { return books }))
 	root.AddCommand(customerCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
 	return root

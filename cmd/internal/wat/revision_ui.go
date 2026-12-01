@@ -125,6 +125,15 @@ func (ui *terminal) journalEntryList(selectedID string) {
 	})
 	table.SetBorder(true).SetTitle(" Journal | one row per transaction ")
 	table.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyF5 {
+			row, _ := table.GetSelection()
+			if row > 0 && row <= len(entries) {
+				id := entries[row-1].ID
+				back := func() { ui.journalEntryList(id) }
+				ui.spreadPosting(id, 0, back, back)
+			}
+			return nil
+		}
 		if event.Rune() == '/' {
 			ui.app.SetFocus(search)
 			return nil
@@ -135,7 +144,7 @@ func (ui *terminal) journalEntryList(selectedID string) {
 		}
 		return event
 	})
-	footer := "Up/Down Select | / Search names/aliases | Enter Revise original entry | Esc/q Menu"
+	footer := "Up/Down Select | / Search | Enter Revise | F5 Spread posting | Esc/q Menu"
 	if len(ui.books.Config.BankAccounts) == 1 {
 		footer += "\n Bank columns: " + ui.books.Config.BankAccounts[0].Account
 	} else if len(ui.books.Config.BankAccounts) > 1 {

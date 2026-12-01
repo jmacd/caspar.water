@@ -149,6 +149,9 @@ func presentJSON(value json.RawMessage) bool {
 }
 
 func editableEntry(tx journalTransaction) (Entry, error) {
+	if transactionTag(tx, "recognition-source") != "" {
+		return Entry{}, fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
+	}
 	if transactionTag(tx, "billing-close") != "" || transactionTag(tx, "billing-period") != "" || transactionTag(tx, "billing-month") != "" {
 		return Entry{}, fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
 	}
