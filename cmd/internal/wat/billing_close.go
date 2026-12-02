@@ -13,8 +13,8 @@ import (
 
 func verifyBillingWorkspace(cfg Config) error {
 	expected := map[string][]byte{cfg.Journal: generatedMaster(cfg), cfg.LocalAccounts: generatedAccounts(cfg)}
-	if cfg.CustomerRegistry {
-		expected[cfg.CustomerPayees] = generatedCustomerPayees(cfg)
+	if cfg.AccountRegistry {
+		expected[cfg.AccountPayees] = generatedAccountPayees(cfg)
 	}
 	if cfg.PayeeRegistry {
 		expected[cfg.Payees] = generatedPayees(cfg)

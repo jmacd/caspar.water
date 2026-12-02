@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,25 +17,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type CustomerAddress struct {
+type RegistryAddress struct {
 	Lines []string `yaml:"lines"`
 }
 
-type Customer struct {
+type Account struct {
 	ID             string          `yaml:"id"`
 	Payee          string          `yaml:"payee"`
-	BillingAddress CustomerAddress `yaml:"billing_address"`
+	BillingAddress RegistryAddress `yaml:"billing_address"`
 }
 
 type Connection struct {
 	ID             string          `yaml:"id"`
 	Name           string          `yaml:"name"`
-	ServiceAddress CustomerAddress `yaml:"service_address"`
+	ServiceAddress RegistryAddress `yaml:"service_address"`
+	BillingClass   string          `yaml:"billing_class,omitempty"`
 }
 
-type ServiceAccount struct {
+type Service struct {
 	ID                string               `yaml:"id"`
-	Customer          string               `yaml:"customer"`
+	Account           string               `yaml:"account"`
 	Connection        string               `yaml:"connection"`
 	ServiceFrom       string               `yaml:"service_from"`
 	ServiceThrough    *string              `yaml:"service_through"`
@@ -43,23 +46,24 @@ type ServiceAccount struct {
 	FinalBilling      *BillingConfirmation `yaml:"final_billing,omitempty"`
 }
 
-type CustomerRegistry struct {
-	Version         int              `yaml:"version"`
-	Customers       []Customer       `yaml:"customers"`
-	Connections     []Connection     `yaml:"connections"`
-	ServiceAccounts []ServiceAccount `yaml:"service_accounts"`
+type AccountRegistry struct {
+	Version        int               `yaml:"version"`
+	BillingClasses map[string]string `yaml:"billing_classes,omitempty"`
+	Accounts       []Account         `yaml:"accounts"`
+	Connections    []Connection      `yaml:"connections"`
+	Services       []Service         `yaml:"services"`
 }
 
 type RegistryDraft struct {
-	Registry CustomerRegistry
+	Registry AccountRegistry
 	books    *Books
 	draft    *Draft
 	saved    bool
 }
 
-func InitCustomerRegistry(cfg Config) (err error) {
-	data, err := encodeRegistry(CustomerRegistry{
-		Version: 1, Customers: []Customer{}, Connections: []Connection{}, ServiceAccounts: []ServiceAccount{},
+func InitAccountRegistry(cfg Config) (err error) {
+	data, err := encodeRegistry(AccountRegistry{
+		Version: 2, Accounts: []Account{}, Connections: []Connection{}, Services: []Service{},
 	})
 	if err != nil {
 		return err
@@ -79,11 +83,11 @@ func InitCustomerRegistry(cfg Config) (err error) {
 	// Link publishes the complete initial file without replacing an existing registry.
 	if err := os.Link(path, cfg.Registry); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			next := "Open 'wat customer' with the same --config to use the existing registry."
-			if !cfg.CustomerRegistry {
-				next = "Set customer_registry: true in wat.yaml first. " + next
+			next := "Open 'wat account' with the same --config to use the existing registry."
+			if !cfg.AccountRegistry {
+				next = "Set account_registry: true in wat.yaml first. " + next
 			}
-			return fmt.Errorf("customer registry %s: %w; will not overwrite it. %s", cfg.Registry, os.ErrExist, next)
+			return fmt.Errorf("account registry %s: %w; will not overwrite it. %s", cfg.Registry, os.ErrExist, next)
 		}
 		return fmt.Errorf("create registry (will not overwrite an existing file): %w", err)
 	}
@@ -93,7 +97,7 @@ func InitCustomerRegistry(cfg Config) (err error) {
 	return nil
 }
 
-func encodeRegistry(registry CustomerRegistry) ([]byte, error) {
+func encodeRegistry(registry AccountRegistry) ([]byte, error) {
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(2)
@@ -106,8 +110,8 @@ func encodeRegistry(registry CustomerRegistry) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func loadCustomerRegistry(path string, chart accountChart) (*CustomerRegistry, fileState, error) {
-	state, err := readNonsymlinkFileState(path, "customer registry")
+func loadAccountRegistry(path string, chart accountChart) (*AccountRegistry, fileState, error) {
+	state, err := readNonsymlinkFileState(path, "account registry")
 	if err != nil {
 		return nil, state, err
 	}
@@ -115,16 +119,16 @@ func loadCustomerRegistry(path string, chart accountChart) (*CustomerRegistry, f
 	return registry, state, err
 }
 
-func decodeRegistry(data []byte, chart accountChart) (*CustomerRegistry, error) {
+func decodeRegistry(data []byte, chart accountChart) (*AccountRegistry, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	var registry CustomerRegistry
+	var registry AccountRegistry
 	if err := decoder.Decode(&registry); err != nil {
-		return nil, fmt.Errorf("decode customer registry: %w", err)
+		return nil, fmt.Errorf("decode account registry: %w", err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("customer registry must contain exactly one YAML document")
+		return nil, fmt.Errorf("account registry must contain exactly one YAML document")
 	}
 	if err := registry.validate(chart); err != nil {
 		return nil, err
@@ -140,7 +144,7 @@ func validPayeeName(value string) bool {
 	return validRegistryText(value) && !strings.ContainsAny(value, ";|")
 }
 
-func (address CustomerAddress) validate() error {
+func (address RegistryAddress) validate() error {
 	if len(address.Lines) == 0 {
 		return fmt.Errorf("address requires at least one line")
 	}
@@ -177,9 +181,25 @@ func nextRegistryID(prefix string, ids []string) (string, error) {
 	return fmt.Sprintf("%s-%04d", prefix, largest+1), nil
 }
 
-func (r CustomerRegistry) validate(chart accountChart) error {
-	if r.Version != 1 || r.Customers == nil || r.Connections == nil || r.ServiceAccounts == nil {
-		return fmt.Errorf("customer registry requires version 1 and customers, connections, and service_accounts arrays")
+func (r AccountRegistry) validate(chart accountChart) error {
+	if r.Version != 2 || r.Accounts == nil || r.Connections == nil || r.Services == nil {
+		return fmt.Errorf("account registry requires version 2 and accounts, connections, and services arrays")
+	}
+	if r.BillingClasses != nil && len(r.BillingClasses) == 0 {
+		return fmt.Errorf("billing_classes must define at least one class when present")
+	}
+	for _, class := range slices.Sorted(maps.Keys(r.BillingClasses)) {
+		name := r.BillingClasses[class]
+		if !localAccountPartPattern.MatchString(class) {
+			return fmt.Errorf("invalid billing class name %q", class)
+		}
+		account, ok := parsePostingAccount(name)
+		if !ok || account.Category != "Income" || !(strings.HasPrefix(account.Number, "460.") || strings.HasPrefix(account.Number, "470.")) {
+			return fmt.Errorf("billing class %q: expected an Income:460.xxx or Income:470.xxx posting account, got %q", class, name)
+		}
+		if _, err := chart.resolve(account); err != nil {
+			return fmt.Errorf("billing class %q: %w", class, err)
+		}
 	}
 	ids := make(map[string]bool)
 	checkID := func(id, prefix string) error {
@@ -192,19 +212,19 @@ func (r CustomerRegistry) validate(chart accountChart) error {
 		ids[id] = true
 		return nil
 	}
-	for _, customer := range r.Customers {
-		if err := checkID(customer.ID, "C"); err != nil {
+	for _, account := range r.Accounts {
+		if err := checkID(account.ID, "A"); err != nil {
 			return err
 		}
-		if !validPayeeName(customer.Payee) {
-			return fmt.Errorf("%s: invalid customer name", customer.ID)
+		if !validPayeeName(account.Payee) {
+			return fmt.Errorf("%s: invalid account name", account.ID)
 		}
-		if err := customer.BillingAddress.validate(); err != nil {
-			return fmt.Errorf("%s billing address: %w", customer.ID, err)
+		if err := account.BillingAddress.validate(); err != nil {
+			return fmt.Errorf("%s billing address: %w", account.ID, err)
 		}
 	}
 	for _, connection := range r.Connections {
-		if err := checkID(connection.ID, "CN"); err != nil {
+		if err := checkID(connection.ID, "C"); err != nil {
 			return err
 		}
 		if !validRegistryText(connection.Name) {
@@ -213,15 +233,20 @@ func (r CustomerRegistry) validate(chart accountChart) error {
 		if err := connection.ServiceAddress.validate(); err != nil {
 			return fmt.Errorf("%s service address: %w", connection.ID, err)
 		}
+		if r.BillingClasses != nil || connection.BillingClass != "" {
+			if _, ok := r.BillingClasses[connection.BillingClass]; !ok {
+				return fmt.Errorf("%s: billing_class %q must name a class defined in registry billing_classes", connection.ID, connection.BillingClass)
+			}
+		}
 	}
 	owners := make(map[string]string)
-	for i, service := range r.ServiceAccounts {
-		if err := checkID(service.ID, "SA"); err != nil {
+	for i, service := range r.Services {
+		if err := checkID(service.ID, "S"); err != nil {
 			return err
 		}
-		if !strings.HasPrefix(service.Customer, "C-") || !ids[service.Customer] ||
-			!strings.HasPrefix(service.Connection, "CN-") || !ids[service.Connection] {
-			return fmt.Errorf("%s: unknown customer or connection", service.ID)
+		if !strings.HasPrefix(service.Account, "A-") || !ids[service.Account] ||
+			!strings.HasPrefix(service.Connection, "C-") || !ids[service.Connection] {
+			return fmt.Errorf("%s: unknown account or connection", service.ID)
 		}
 		if _, err := time.Parse("2006-01-02", service.ServiceFrom); err != nil {
 			return fmt.Errorf("%s: service_from must be a valid YYYY-MM-DD date", service.ID)
@@ -236,7 +261,7 @@ func (r CustomerRegistry) validate(chart accountChart) error {
 		if err := service.validateBillingConfirmation(); err != nil {
 			return err
 		}
-		for _, previous := range r.ServiceAccounts[:i] {
+		for _, previous := range r.Services[:i] {
 			if previous.Connection == service.Connection &&
 				previous.ServiceFrom <= end &&
 				(previous.ServiceThrough == nil || *previous.ServiceThrough >= service.ServiceFrom) {
@@ -273,7 +298,7 @@ func (r CustomerRegistry) validate(chart accountChart) error {
 
 type serviceAccountRole struct{ name, account string }
 
-func (s ServiceAccount) roles() []serviceAccountRole {
+func (s Service) roles() []serviceAccountRole {
 	roles := []serviceAccountRole{{"receivable", s.ReceivableAccount}}
 	if s.CreditAccount != "" {
 		roles = append(roles, serviceAccountRole{"credit", s.CreditAccount})
@@ -284,7 +309,7 @@ func (s ServiceAccount) roles() []serviceAccountRole {
 	return roles
 }
 
-func (s ServiceAccount) accounts() []string {
+func (s Service) accounts() []string {
 	var accounts []string
 	for _, role := range s.roles() {
 		accounts = append(accounts, role.account)
@@ -292,46 +317,51 @@ func (s ServiceAccount) accounts() []string {
 	return accounts
 }
 
-func (r CustomerRegistry) accounts() []string {
-	var accounts []string
-	for _, service := range r.ServiceAccounts {
+func (r AccountRegistry) accounts() []string {
+	accounts := slices.Compact(slices.Sorted(maps.Values(r.BillingClasses)))
+	for _, service := range r.Services {
 		accounts = append(accounts, service.accounts()...)
 	}
 	return accounts
 }
 
-func (r CustomerRegistry) payees() []string {
-	payees := make([]string, 0, len(r.Customers))
-	for _, customer := range r.Customers {
-		payees = append(payees, customer.Payee)
+func (r AccountRegistry) payees() []string {
+	payees := make([]string, 0, len(r.Accounts))
+	for _, account := range r.Accounts {
+		payees = append(payees, account.Payee)
 	}
 	slices.Sort(payees)
 	return slices.Compact(payees)
 }
 
-func (r CustomerRegistry) Customer(selector string) (Customer, error) {
-	var matches []Customer
-	for _, customer := range r.Customers {
-		if customer.ID == selector {
-			return customer, nil
+// An ID from another namespace must not accidentally match a display name.
+var registrySelectorID = regexp.MustCompile(`^(A|C|S|CN|SA)-[0-9]+$`)
+
+func (r AccountRegistry) Account(selector string) (Account, error) {
+	var matches []Account
+	idOnly := registrySelectorID.MatchString(selector)
+	for _, account := range r.Accounts {
+		if account.ID == selector {
+			return account, nil
 		}
-		if customer.Payee == selector {
-			matches = append(matches, customer)
+		if !idOnly && account.Payee == selector {
+			matches = append(matches, account)
 		}
 	}
 	if len(matches) != 1 {
-		return Customer{}, fmt.Errorf("customer %q matches %d records; use a customer ID", selector, len(matches))
+		return Account{}, fmt.Errorf("account %q matches %d records; use an A- account ID", selector, len(matches))
 	}
 	return matches[0], nil
 }
 
-func (r CustomerRegistry) Connection(selector string) (Connection, error) {
+func (r AccountRegistry) Connection(selector string) (Connection, error) {
 	var matches []Connection
+	idOnly := registrySelectorID.MatchString(selector)
 	for _, connection := range r.Connections {
 		if connection.ID == selector {
 			return connection, nil
 		}
-		if connection.Name == selector {
+		if !idOnly && connection.Name == selector {
 			matches = append(matches, connection)
 		}
 	}
@@ -341,23 +371,23 @@ func (r CustomerRegistry) Connection(selector string) (Connection, error) {
 	return matches[0], nil
 }
 
-func (r CustomerRegistry) Service(selector string) (ServiceAccount, error) {
-	for _, service := range r.ServiceAccounts {
+func (r AccountRegistry) Service(selector string) (Service, error) {
+	for _, service := range r.Services {
 		if service.ID == selector {
 			return service, nil
 		}
 	}
-	return ServiceAccount{}, fmt.Errorf("unknown service account %q", selector)
+	return Service{}, fmt.Errorf("unknown service %q", selector)
 }
 
-func (r CustomerRegistry) serviceLabel(service ServiceAccount) string {
-	parts := []string{service.ID, service.Customer, service.Connection}
+func (r AccountRegistry) serviceLabel(service Service) string {
+	parts := []string{service.ID, service.Account, service.Connection}
 	if service.ServiceThrough != nil {
 		parts = append(parts, "closed through "+*service.ServiceThrough)
 	}
-	for _, customer := range r.Customers {
-		if customer.ID == service.Customer {
-			parts = append(parts, customer.Payee)
+	for _, account := range r.Accounts {
+		if account.ID == service.Account {
+			parts = append(parts, account.Payee)
 		}
 	}
 	for _, connection := range r.Connections {
@@ -409,35 +439,35 @@ func (b *Books) checkInputs() error {
 	return unchangedInputs(b.inputStates(), b.Config.ChartDefs)
 }
 
-func (b *Books) Customers() (CustomerRegistry, error) {
+func (b *Books) ReadAccountRegistry() (AccountRegistry, error) {
 	if err := b.checkInputs(); err != nil {
-		return CustomerRegistry{}, err
+		return AccountRegistry{}, err
 	}
 	if b.registry == nil {
-		return CustomerRegistry{}, fmt.Errorf("customer registry is disabled; run customer init, then set customer_registry: true in wat.yaml and restart")
+		return AccountRegistry{}, fmt.Errorf("account registry is disabled; run account init, then set account_registry: true in wat.yaml and restart")
 	}
 	registry, err := decodeRegistry(b.registryState.data, b.chart)
 	if err != nil {
-		return CustomerRegistry{}, err
+		return AccountRegistry{}, err
 	}
 	return *registry, nil
 }
 
-func (b *Books) checkCustomerPayees(r CustomerRegistry) error {
+func (b *Books) checkAccountPayees(r AccountRegistry) error {
 	payees, err := b.declaredPayees()
 	if err != nil {
 		return err
 	}
-	for _, customer := range r.Customers {
-		if !slices.Contains(payees, customer.Payee) {
-			return fmt.Errorf("%s: generated declaration for customer %q is missing; restart Wat to regenerate customer declarations", customer.ID, customer.Payee)
+	for _, account := range r.Accounts {
+		if !slices.Contains(payees, account.Payee) {
+			return fmt.Errorf("%s: generated declaration for account %q is missing; restart Wat to regenerate account declarations", account.ID, account.Payee)
 		}
 	}
 	return nil
 }
 
 func (b *Books) NewRegistryDraft() (*RegistryDraft, error) {
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return nil, err
 	}
@@ -448,34 +478,34 @@ func (b *Books) NewRegistryDraft() (*RegistryDraft, error) {
 	return &RegistryDraft{Registry: registry, books: b, draft: draft}, nil
 }
 
-func (d *RegistryDraft) AddCustomer(payee string, address []string) (string, error) {
+func (d *RegistryDraft) AddAccount(payee string, address []string) (string, error) {
 	var ids []string
-	for _, customer := range d.Registry.Customers {
-		ids = append(ids, customer.ID)
+	for _, account := range d.Registry.Accounts {
+		ids = append(ids, account.ID)
+	}
+	id, err := nextRegistryID("A", ids)
+	if err != nil {
+		return "", err
+	}
+	d.Registry.Accounts = append(d.Registry.Accounts, Account{id, payee, RegistryAddress{address}})
+	return id, nil
+}
+
+func (d *RegistryDraft) AddConnection(name string, address []string, class string) (string, error) {
+	var ids []string
+	for _, connection := range d.Registry.Connections {
+		ids = append(ids, connection.ID)
 	}
 	id, err := nextRegistryID("C", ids)
 	if err != nil {
 		return "", err
 	}
-	d.Registry.Customers = append(d.Registry.Customers, Customer{id, payee, CustomerAddress{address}})
+	d.Registry.Connections = append(d.Registry.Connections, Connection{ID: id, Name: name, ServiceAddress: RegistryAddress{address}, BillingClass: class})
 	return id, nil
 }
 
-func (d *RegistryDraft) AddConnection(name string, address []string) (string, error) {
-	var ids []string
-	for _, connection := range d.Registry.Connections {
-		ids = append(ids, connection.ID)
-	}
-	id, err := nextRegistryID("CN", ids)
-	if err != nil {
-		return "", err
-	}
-	d.Registry.Connections = append(d.Registry.Connections, Connection{id, name, CustomerAddress{address}})
-	return id, nil
-}
-
-func (d *RegistryDraft) OpenService(service ServiceAccount) (string, error) {
-	customer, err := d.Registry.Customer(service.Customer)
+func (d *RegistryDraft) OpenService(service Service) (string, error) {
+	account, err := d.Registry.Account(service.Account)
 	if err != nil {
 		return "", err
 	}
@@ -484,18 +514,18 @@ func (d *RegistryDraft) OpenService(service ServiceAccount) (string, error) {
 		return "", err
 	}
 	var ids []string
-	for _, existing := range d.Registry.ServiceAccounts {
+	for _, existing := range d.Registry.Services {
 		ids = append(ids, existing.ID)
 	}
-	id, err := nextRegistryID("SA", ids)
+	id, err := nextRegistryID("S", ids)
 	if err != nil {
 		return "", err
 	}
-	service.ID, service.Customer, service.Connection = id, customer.ID, connection.ID
+	service.ID, service.Account, service.Connection = id, account.ID, connection.ID
 	if service.ReceivableAccount == "" {
-		service.ReceivableAccount = "Asset:141.000:Customers:" + id
+		service.ReceivableAccount = "Asset:141.000:Accounts:" + id
 	}
-	d.Registry.ServiceAccounts = append(d.Registry.ServiceAccounts, service)
+	d.Registry.Services = append(d.Registry.Services, service)
 	return id, nil
 }
 
@@ -512,9 +542,9 @@ func (d *RegistryDraft) Save() (string, error) {
 			return "", err
 		}
 	}
-	for _, prior := range b.registry.Customers {
-		if current, err := d.Registry.Customer(prior.ID); err != nil || current.ID != prior.ID {
-			return "", fmt.Errorf("cannot remove customer %s", prior.ID)
+	for _, prior := range b.registry.Accounts {
+		if current, err := d.Registry.Account(prior.ID); err != nil || current.ID != prior.ID {
+			return "", fmt.Errorf("cannot remove account %s", prior.ID)
 		}
 	}
 	for _, prior := range b.registry.Connections {
@@ -522,15 +552,15 @@ func (d *RegistryDraft) Save() (string, error) {
 			return "", fmt.Errorf("cannot remove connection %s", prior.ID)
 		}
 	}
-	for _, prior := range b.registry.ServiceAccounts {
+	for _, prior := range b.registry.Services {
 		current, err := d.Registry.Service(prior.ID)
 		identity := current
 		identity.ServiceThrough, identity.FinalBilling = prior.ServiceThrough, prior.FinalBilling
 		if err != nil || !reflect.DeepEqual(identity, prior) {
-			return "", fmt.Errorf("existing service account %s cannot be removed or reassigned", prior.ID)
+			return "", fmt.Errorf("existing service %s cannot be removed or reassigned", prior.ID)
 		}
 		if prior.ServiceThrough != nil && !reflect.DeepEqual(current.ServiceThrough, prior.ServiceThrough) {
-			return "", fmt.Errorf("service account %s is already closed; cannot change its service end date", prior.ID)
+			return "", fmt.Errorf("service %s is already closed; cannot change its service end date", prior.ID)
 		}
 	}
 	data, err := encodeRegistry(d.Registry)
@@ -541,8 +571,8 @@ func (d *RegistryDraft) Save() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var changedServices []ServiceAccount
-	for _, service := range candidate.ServiceAccounts {
+	var changedServices []Service
+	for _, service := range candidate.Services {
 		prior, err := b.registry.Service(service.ID)
 		if err != nil || !reflect.DeepEqual(prior, service) {
 			changedServices = append(changedServices, service)
@@ -553,8 +583,8 @@ func (d *RegistryDraft) Save() (string, error) {
 	cfg.registryPayees = d.Registry.payees()
 	validate := func() error {
 		return d.draft.withProposedBooks(map[string][]byte{
-			cfg.LocalAccounts:  generatedAccounts(cfg),
-			cfg.CustomerPayees: generatedCustomerPayees(cfg),
+			cfg.LocalAccounts: generatedAccounts(cfg),
+			cfg.AccountPayees: generatedAccountPayees(cfg),
 		}, func(journal string) error {
 			// Metadata saves retain structural checks, not unrelated historical-entry audits.
 			if err := b.checkSyntax(journal); err != nil {

@@ -9,60 +9,77 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) []*cobra.Command {
-	customer := &cobra.Command{
-		Use: "customer", Short: "Manage customers in the private file-backed registry",
-		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunCustomersTerminal(getBooks()) },
+func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) []*cobra.Command {
+	account := &cobra.Command{
+		Use: "account", Short: "Manage accounts in the private file-backed registry",
+		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunAccountRegistryTerminal(getBooks()) },
 		Args: cobra.NoArgs,
 	}
-	customer.AddCommand(&cobra.Command{
+	account.AddCommand(&cobra.Command{
 		Use: "init", Short: "Create registry.yaml without changing configuration or journals",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := wat.InitCustomerRegistry(getConfig()); err != nil {
+			if err := wat.InitAccountRegistry(getConfig()); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Created registry.yaml. Set customer_registry: true in wat.yaml, then restart Wat.")
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Created registry.yaml. Set account_registry: true in wat.yaml, then restart Wat.")
 			return err
 		},
 	})
 	connection := &cobra.Command{
 		Use: "connection", Short: "Manage physical service connections",
 		Args: cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunCustomersTerminal(getBooks()) },
+		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunAccountRegistryTerminal(getBooks()) },
 	}
 	service := &cobra.Command{
-		Use: "service", Short: "Open service accounts, allocate recorded receipts, and report",
+		Use: "service", Short: "Open services, allocate recorded receipts, and report",
 		Args: cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunCustomersTerminal(getBooks()) },
+		RunE: func(_ *cobra.Command, _ []string) error { return wat.RunAccountRegistryTerminal(getBooks()) },
 	}
-	for _, root := range []*cobra.Command{customer, connection, service} {
+	for _, root := range []*cobra.Command{account, connection} {
+		var asOf string
+		var plain bool
+		browse := &cobra.Command{
+			Use: "browse [ID]", Short: "Browse current links and signed service balances as of a date", Args: cobra.MaximumNArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				var id string
+				if len(args) == 1 {
+					id = args[0]
+				}
+				return getBooks().BrowseRegistry(root.Name(), id, asOf, cmd.OutOrStdout(), !plain && reviewTTY(cmd))
+			},
+		}
+		browse.Flags().StringVar(&asOf, "as-of", time.Now().Format(time.DateOnly), "inclusive date for responsibility and posted balances, YYYY-MM-DD")
+		browse.Flags().BoolVar(&plain, "plain", false, "print instead of opening the browser (automatic when piped)")
+		root.AddCommand(browse)
+	}
+	for _, root := range []*cobra.Command{account, connection, service} {
 		root.AddCommand(&cobra.Command{
 			Use: "list", Short: "List registry records (including historical records)", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				registry, err := getBooks().Customers()
+				registry, err := getBooks().ReadAccountRegistry()
 				if err != nil {
 					return err
 				}
 				var records any
 				switch root.Name() {
-				case "customer":
-					records = registry.Customers
+				case "account":
+					records = registry.Accounts
 				case "connection":
 					records = registry.Connections
 				case "service":
-					records = registry.ServiceAccounts
+					records = registry.Services
 				}
-				return writeCustomerYAML(cmd, records)
+				return writeRegistryYAML(cmd, records)
 			},
 		})
 	}
-	for _, root := range []*cobra.Command{customer, connection} {
+	for _, root := range []*cobra.Command{account, connection} {
 		for _, action := range []string{"add", "edit"} {
-			var name string
+			var name, class string
 			var address []string
 			cmd := &cobra.Command{
-				Use: action, Short: action + " a " + root.Name() + " (saves registry.yaml only)",
+				Use: action, Short: action + " " + root.Name() + " metadata in registry.yaml",
 				Args: cobra.NoArgs,
 				RunE: func(cmd *cobra.Command, args []string) error {
 					draft, err := getBooks().NewRegistryDraft()
@@ -70,28 +87,28 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 						return err
 					}
 					var id string
-					if root == customer {
+					if root == account {
 						if action == "add" {
-							id, err = draft.AddCustomer(name, address)
+							id, err = draft.AddAccount(name, address)
 						} else {
-							record, lookupErr := draft.Registry.Customer(args[0])
+							record, lookupErr := draft.Registry.Account(args[0])
 							if lookupErr != nil {
 								return lookupErr
 							}
 							id = record.ID
-							for i := range draft.Registry.Customers {
-								if draft.Registry.Customers[i].ID == id {
+							for i := range draft.Registry.Accounts {
+								if draft.Registry.Accounts[i].ID == id {
 									if cmd.Flags().Changed("payee") {
-										draft.Registry.Customers[i].Payee = name
+										draft.Registry.Accounts[i].Payee = name
 									}
 									if cmd.Flags().Changed("address") {
-										draft.Registry.Customers[i].BillingAddress.Lines = address
+										draft.Registry.Accounts[i].BillingAddress.Lines = address
 									}
 								}
 							}
 						}
 					} else if action == "add" {
-						id, err = draft.AddConnection(name, address)
+						id, err = draft.AddConnection(name, address, class)
 					} else {
 						record, lookupErr := draft.Registry.Connection(args[0])
 						if lookupErr != nil {
@@ -102,6 +119,9 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 							if draft.Registry.Connections[i].ID == id {
 								if cmd.Flags().Changed("name") {
 									draft.Registry.Connections[i].Name = name
+								}
+								if cmd.Flags().Changed("billing-class") {
+									draft.Registry.Connections[i].BillingClass = class
 								}
 								if cmd.Flags().Changed("address") {
 									draft.Registry.Connections[i].ServiceAddress.Lines = address
@@ -122,9 +142,11 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			}
 			nameFlag := "name"
 			nameHelp := "connection name"
-			if root == customer {
+			if root == account {
 				nameFlag = "payee"
-				nameHelp = "customer name (declared automatically from the registry)"
+				nameHelp = "account name (declared automatically from the registry)"
+			} else {
+				cmd.Flags().StringVar(&class, "billing-class", "", "undated class from registry billing_classes (required on add when enabled)")
 			}
 			cmd.Flags().StringVar(&name, nameFlag, "", nameHelp)
 			cmd.Flags().StringArrayVar(&address, "address", nil, "address line (repeat for additional lines)")
@@ -137,7 +159,7 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			root.AddCommand(cmd)
 		}
 	}
-	var customerSelector, connectionSelector, from, receivable, credit, deposit string
+	var accountSelector, connectionSelector, from, receivable, credit, deposit string
 	open := &cobra.Command{
 		Use: "open", Short: "Open dated service responsibility without recording money", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -145,8 +167,8 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			if err != nil {
 				return err
 			}
-			id, err := draft.OpenService(wat.ServiceAccount{
-				Customer: customerSelector, Connection: connectionSelector, ServiceFrom: from,
+			id, err := draft.OpenService(wat.Service{
+				Account: accountSelector, Connection: connectionSelector, ServiceFrom: from,
 				ReceivableAccount: receivable, CreditAccount: credit, DepositAccount: deposit,
 			})
 			if err != nil {
@@ -160,17 +182,17 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			return err
 		},
 	}
-	open.Flags().StringVar(&customerSelector, "customer", "", "customer ID or exact unambiguous payee")
+	open.Flags().StringVar(&accountSelector, "account", "", "account ID or exact unambiguous payee")
 	open.Flags().StringVar(&connectionSelector, "connection", "", "connection ID or exact unambiguous name")
 	open.Flags().StringVar(&from, "from", "", "first service date, YYYY-MM-DD")
-	open.Flags().StringVar(&receivable, "receivable", "", "reviewed 141 account; defaults to Asset:141.000:Customers:SA-ID")
+	open.Flags().StringVar(&receivable, "receivable", "", "reviewed 141 account; defaults to Asset:141.000:Accounts:S-ID")
 	open.Flags().StringVar(&credit, "credit", "", "optional explicitly approved non-deposit liability account")
 	open.Flags().StringVar(&deposit, "deposit", "", "optional explicitly approved 233 security-deposit account")
-	mustRequireFlags(open, "customer", "connection", "from")
+	mustRequireFlags(open, "account", "connection", "from")
 	service.AddCommand(open)
 	service.AddCommand(serviceLifecycleCommands(getBooks)...)
 
-	for _, root := range []*cobra.Command{customer, connection, service} {
+	for _, root := range []*cobra.Command{account, connection, service} {
 		var asOf, reportFrom string
 		var issue bool
 		show := &cobra.Command{
@@ -188,7 +210,7 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 					_, err = fmt.Fprintln(cmd.OutOrStdout(), "Issued "+path+". No financial posting.")
 					return err
 				}
-				text, err := getBooks().CustomerReport(root.Name(), args[0], reportFrom, asOf)
+				text, err := getBooks().AccountReport(root.Name(), args[0], reportFrom, asOf)
 				if err != nil {
 					return err
 				}
@@ -229,7 +251,7 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			return err
 		},
 	}
-	allocate.Flags().StringArrayVar(&allocations, "to", nil, "SA-ID[:receivable|credit|deposit]=AMOUNT; repeat for split receipts")
+	allocate.Flags().StringArrayVar(&allocations, "to", nil, "S-ID[:receivable|credit|deposit]=AMOUNT; repeat for split receipts")
 	allocate.Flags().BoolVar(&save, "save", false, "save the reviewed allocation to the original journal entry")
 	mustRequireFlags(allocate, "to")
 	service.AddCommand(allocate)
@@ -254,7 +276,7 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			if err != nil {
 				return err
 			}
-			return writeCustomerYAML(cmd, registry)
+			return writeRegistryYAML(cmd, registry)
 		},
 	}, &cobra.Command{
 		Use: "alias NAME ALIAS", Short: "Add an explicit alias to a canonical payee",
@@ -279,7 +301,7 @@ func customerCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			return err
 		},
 	})
-	return []*cobra.Command{customer, connection, service, payee}
+	return []*cobra.Command{account, connection, service, payee}
 }
 
 func mustRequireFlags(cmd *cobra.Command, names ...string) {
@@ -290,7 +312,7 @@ func mustRequireFlags(cmd *cobra.Command, names ...string) {
 	}
 }
 
-func writeCustomerYAML(cmd *cobra.Command, value any) error {
+func writeRegistryYAML(cmd *cobra.Command, value any) error {
 	data, err := yaml.Marshal(value)
 	if err != nil {
 		return err

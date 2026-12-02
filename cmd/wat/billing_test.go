@@ -128,9 +128,9 @@ excluded_accounts: [Expense:684.001:Nonutility]
 		require.Contains(t, report, line)
 	}
 	require.NotContains(t, report, "Expense:684.001:Nonutility")
-	require.NoError(t, os.WriteFile(policy, []byte(rates+"revenue_by_connection: {CN-0001: Income:460.100:Service}\n"), 0600))
+	require.NoError(t, os.WriteFile(policy, []byte(rates+"revenue_by_connection: {C-0001: Income:460.100:Service}\n"), 0600))
 	_, err = run("billing", "review", "2021-12", "--policy", policy)
-	require.ErrorContains(t, err, "requires the customer registry")
+	require.ErrorContains(t, err, "requires the account registry")
 	data, err := os.ReadFile(manual)
 	require.NoError(t, err)
 	require.Equal(t, journal, string(data))
@@ -151,7 +151,7 @@ accounts:
   - Expense:615.001:Other
   - Equity:218.000:Owner
 `
-	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Customer-Receivables\n  Equity:", 1) + `  Expense:
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Account-Receivables\n  Equity:", 1) + `  Expense:
     - number: "615"
       name: Power
   Income:
@@ -169,15 +169,15 @@ accounts:
 		err := c.Execute()
 		return out.String(), err
 	}
-	_, err = run("customer", "init")
+	_, err = run("account", "init")
 	require.NoError(t, err)
-	mode := base + "customer_registry: true\n"
+	mode := base + "account_registry: true\n"
 	require.NoError(t, os.WriteFile(config, []byte(mode), 0600))
 	for _, args := range [][]string{
 		{"payee", "add", "Journal"},
-		{"customer", "add", "--payee", "Example", "--address", "Test house"},
+		{"account", "add", "--payee", "Example", "--address", "Test house"},
 		{"connection", "add", "--name", "House", "--address", "Test house"},
-		{"service", "open", "--customer", "C-0001", "--connection", "House", "--from", "2021-01-01"},
+		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},
 	} {
 		_, err := run(args...)
 		require.NoError(t, err)
@@ -206,7 +206,7 @@ accounts:
 	require.Contains(t, out, "Expense:615.001:Other  7.00 not billed")
 	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0", "--default-weight", "1"}
 	_, err = run(closeArgs...)
-	require.ErrorContains(t, err, "billing.bill_from and billing.revenue_account")
+	require.ErrorContains(t, err, "billing.bill_from")
 	require.NoError(t, os.WriteFile(config, []byte(split+"billing:\n  bill_from: '2021-10'\n  revenue_account: Income:460.100:Service\n"), 0600))
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
@@ -228,4 +228,94 @@ accounts:
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(after), "account Expense:615.000:Power\n"))
 	require.Equal(t, 1, strings.Count(string(after), "account Expense:615.001:Other\n"))
+}
+
+func TestBillingRegistryClasses(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	config := filepath.Join(root, "wat.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`version: 3
+name: Test
+account_registry: true
+chart_defs: [chart.yaml]
+accounts: [Equity:218.000:Owner]
+billable_expenses: [Expense:615.000:Power]
+billing: {bill_from: 2021-12}
+`), 0600))
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Account-Receivables\n  Equity:", 1) + `  Expense:
+    - number: "615"
+      name: Power
+  Income:
+    - {number: "460.1", name: Unmetered-Units}
+    - {number: "460.2", name: Unmetered-Commercial}
+    - {number: "470.1", name: Metered-Units}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "registry.yaml"), []byte(`version: 2
+billing_classes:
+  normal: Income:460.100:Service
+  commercial: Income:460.200:Commercial
+  metered_normal: Income:470.100:Metered
+accounts: []
+connections: []
+services: []
+`), 0600))
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err = run("payee", "add", "Journal")
+	require.NoError(t, err)
+	_, err = run("account", "add", "--payee", "Example", "--address", "Example house")
+	require.NoError(t, err)
+	_, err = run("connection", "add", "--name", "Unclassified", "--address", "Example street")
+	require.ErrorContains(t, err, "billing_class")
+	for _, row := range []struct{ name, class string }{
+		{"House A", "normal"}, {"House B", "normal"}, {"Shop", "commercial"}, {"Metered unit", "metered_normal"},
+	} {
+		_, err := run("connection", "add", "--name", row.name, "--address", "Example street", "--billing-class", row.class)
+		require.NoError(t, err)
+		_, err = run("service", "open", "--account", "A-0001", "--connection", row.name, "--from", "2021-12-01")
+		require.NoError(t, err)
+	}
+	manual := filepath.Join(root, "books", "manual.journal")
+	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $80\n    Equity:218.000:Owner  $-80\n"
+	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
+	closeArgs := []string{"billing", "close", "2021-12", "--default-weight", "1", "--margin-percent", "0"}
+	out, err := run(closeArgs...)
+	require.NoError(t, err)
+	for id, income := range map[string]string{
+		"S-0001": "Income:460.100:Service", "S-0002": "Income:460.100:Service",
+		"S-0003": "Income:460.200:Commercial", "S-0004": "Income:470.100:Metered",
+	} {
+		require.Contains(t, out, "Asset:141.000:Accounts:"+id+"  $20.00\n    "+income+"  $-20.00")
+	}
+	decls, err := os.ReadFile(filepath.Join(root, "books", "accounts.journal"))
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
+	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	_, err = run("connection", "edit", "Shop", "--billing-class", "normal")
+	require.NoError(t, err)
+	_, err = run(append(closeArgs, "--apply", token)...)
+	require.ErrorContains(t, err, "token does not match")
+	policy := filepath.Join(root, "alternate.yaml")
+	const overrides = "version: 1\nbill_from: 2021-12\nbillable_expenses: [Expense:615.000:Power]\n"
+	require.NoError(t, os.WriteFile(policy, []byte(overrides+"revenue_account: Income:460.100:Service\n"), 0600))
+	_, err = run(append(closeArgs, "--policy", policy)...)
+	require.ErrorContains(t, err, "registry billing_classes already define revenue")
+	require.NoError(t, os.WriteFile(policy, []byte(overrides), 0600))
+	out, err = run(append(closeArgs, "--policy", policy)...)
+	require.NoError(t, err)
+	require.Equal(t, 3, strings.Count(out, "Income:460.100:Service  $-20.00"))
+	data, err := os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Equal(t, ledger, string(data))
 }

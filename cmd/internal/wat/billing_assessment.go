@@ -68,8 +68,8 @@ func (b *Books) resolveBillingPolicy(override string, closing bool) (*billingPol
 	if cfg.Billing != nil {
 		p.BillingSettings = *cfg.Billing
 	}
-	if closing && (len(p.Expenses) == 0 || p.BillFrom == "" || p.Revenue == "") {
-		return nil, fmt.Errorf("to close, configure billable_expenses, billing.bill_from and billing.revenue_account in wat.yaml, or pass --policy")
+	if closing && (len(p.Expenses) == 0 || p.BillFrom == "") {
+		return nil, fmt.Errorf("to close, configure billable_expenses and billing.bill_from in wat.yaml, or pass --policy")
 	}
 	if err := b.validateBillingPolicy(p, closing); err != nil {
 		return nil, fmt.Errorf("billing settings in %s: %w", cfg.configPath, err)
@@ -125,6 +125,12 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 			seen[account] = list.name
 		}
 	}
+	if b.registry != nil && b.registry.BillingClasses != nil {
+		if p.Revenue != "" || len(p.ConnectionIncome) != 0 {
+			return fmt.Errorf("registry billing_classes already define revenue; remove revenue_account and revenue_by_connection from the billing settings or policy")
+		}
+		return nil
+	}
 	validateRevenue := func(name string) error {
 		a, ok := parsePostingAccount(name)
 		if !ok || a.Category != "Income" {
@@ -133,14 +139,17 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 		_, err := b.chart.resolve(a)
 		return err
 	}
-	if requireSettings || p.Revenue != "" {
+	if requireSettings && p.Revenue == "" {
+		return fmt.Errorf("no billing revenue defined: configure billing_classes in registry.yaml or supply a legacy revenue_account")
+	}
+	if p.Revenue != "" {
 		if err := validateRevenue(p.Revenue); err != nil {
 			return err
 		}
 	}
 	for id, account := range p.ConnectionIncome {
 		if b.registry == nil {
-			return fmt.Errorf("revenue_by_connection requires the customer registry")
+			return fmt.Errorf("revenue_by_connection requires the account registry")
 		}
 		c, err := b.registry.Connection(id)
 		if err != nil || c.ID != id {
@@ -155,12 +164,13 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 
 type billShare struct {
 	key     string
-	service ServiceAccount // empty for an unbilled share
+	class   string
+	service Service // empty for an unbilled share
 	weight  int64
 	cents   int64
 }
 
-func billingShares(registry *CustomerRegistry, period billingSpan, options BillingOptions) ([]billShare, error) {
+func billingShares(registry *AccountRegistry, period billingSpan, options BillingOptions) ([]billShare, error) {
 	if options.DefaultWeight < -1 || options.DefaultWeight > math.MaxInt32 || options.UnbilledWeight < 0 || options.UnbilledWeight > math.MaxInt32 {
 		return nil, fmt.Errorf("weights must be nonnegative integers up to %d", math.MaxInt32)
 	}
@@ -169,7 +179,7 @@ func billingShares(registry *CustomerRegistry, period billingSpan, options Billi
 		id, raw, ok := strings.Cut(spec, "=")
 		w, err := strconv.ParseUint(raw, 10, 31)
 		if !ok || err != nil {
-			return nil, fmt.Errorf("expected --weight CN-ID=nonnegative-integer, got %q", spec)
+			return nil, fmt.Errorf("expected --weight C-ID=nonnegative-integer, got %q", spec)
 		}
 		c, err := registry.Connection(id)
 		if err != nil || c.ID != id {
@@ -186,8 +196,8 @@ func billingShares(registry *CustomerRegistry, period billingSpan, options Billi
 		if !explicit {
 			w = int64(options.DefaultWeight)
 		}
-		var active ServiceAccount
-		for _, s := range registry.ServiceAccounts {
+		var active Service
+		for _, s := range registry.Services {
 			if s.Connection != c.ID || s.ServiceFrom > period.last || (s.ServiceThrough != nil && *s.ServiceThrough < period.first) {
 				continue
 			}
@@ -204,7 +214,7 @@ func billingShares(registry *CustomerRegistry, period billingSpan, options Billi
 			active = s
 		}
 		if explicit || active.ID != "" {
-			result = append(result, billShare{key: c.ID, service: active, weight: w})
+			result = append(result, billShare{key: c.ID, class: c.BillingClass, service: active, weight: w})
 		}
 	}
 	if options.UnbilledWeight > 0 {
@@ -364,23 +374,29 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		if label == "" {
 			label = "unassigned"
 		}
-		fmt.Fprintf(&out, ";   %s %s weight=%d  %s\n", share.key, label, share.weight, formatCents(share.cents))
+		fmt.Fprintf(&out, ";   %s %s weight=%d  %s", share.key, label, share.weight, formatCents(share.cents))
+		if share.class != "" {
+			fmt.Fprintf(&out, "  class=%s", share.class)
+		}
+		out.WriteByte('\n')
 		if s.ID == "" || share.cents == 0 {
 			continue
 		}
 		income := policy.Revenue
-		if override, ok := policy.ConnectionIncome[s.Connection]; ok {
+		if b.registry.BillingClasses != nil {
+			income = b.registry.BillingClasses[share.class]
+		} else if override, ok := policy.ConnectionIncome[s.Connection]; ok {
 			income = override
 		}
 		if !slices.Contains(accounts, income) {
 			decls[income] = true
 			accounts = append(accounts, income)
 		}
-		customer, err := b.registry.Customer(s.Customer)
+		account, err := b.registry.Account(s.Account)
 		if err != nil {
 			return "", err
 		}
-		entry := Entry{Date: m.last, Payee: customer.Payee, Description: "Water service assessment " + m.key() + " " + s.ID,
+		entry := Entry{Date: m.last, Payee: account.Payee, Description: "Water service assessment " + m.key() + " " + s.ID,
 			comments: []string{"billing-period: " + coverageKey, "service-through: " + m.last},
 			Postings: []Posting{{s.ReceivableAccount, formatCents(share.cents)}, {income, formatCents(-share.cents)}}}
 		text, err := entry.render(accounts, "billing-"+coverageKey+"-"+s.ID)
@@ -406,7 +422,7 @@ func (b *Books) BillingClose(month string, opt BillingOptions) (string, error) {
 
 func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, error) {
 	if b.registry == nil {
-		return "", fmt.Errorf("billing close requires the customer registry")
+		return "", fmt.Errorf("billing close requires the account registry")
 	}
 	if opt.Apply != "" && opt.Output != "" {
 		return "", fmt.Errorf("choose either --apply or --output")

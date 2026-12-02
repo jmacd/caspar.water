@@ -23,7 +23,7 @@ func TestBillingPagerReadsBothSidesAndScrolls(t *testing.T) {
 	list.balances = []billingReviewRow{{"Liability:231.001:Treatment", reviewOnly, billingRollforward{opening: -100, movement: 150, closing: 50}}}
 	require.NoError(t, list.selectExpenses())
 	var app *tview.Application
-	frame, key := customerTestTerminal(t, nil, func(ui *terminal) {
+	frame, key := registryTestTerminal(t, nil, func(ui *terminal) {
 		app = ui.app
 		list.showPager(app, "; No applied billing cutoff.\n", true)
 	})

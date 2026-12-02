@@ -2,6 +2,8 @@ package wat
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,41 +11,43 @@ import (
 	"github.com/rivo/tview"
 )
 
-func RunCustomersTerminal(books *Books) error {
-	if _, err := books.Customers(); err != nil {
+func RunAccountRegistryTerminal(books *Books) error {
+	if _, err := books.ReadAccountRegistry(); err != nil {
 		return err
 	}
 	applyTUITheme()
 	ui := &terminal{app: tview.NewApplication(), books: books}
 	ui.captureGlobalInput()
-	ui.customers()
+	ui.registryMenu()
 	return ui.app.Run()
 }
 
-func (ui *terminal) customers() {
-	registry, err := ui.books.Customers()
+func (ui *terminal) registryMenu() {
+	registry, err := ui.books.ReadAccountRegistry()
 	if err != nil {
-		ui.message(" Customer registry ", err.Error(), ui.menu)
+		ui.message(" Account registry ", err.Error(), ui.menu)
 		return
 	}
 	list := themedList().ShowSecondaryText(true)
-	list.SetBorder(true).SetTitle(" Customers / service accounts ")
-	list.AddItem("Add customer", "Save the name and billing address in the registry", 'a', func() { ui.customerForm("") }).
+	list.SetBorder(true).SetTitle(" Accounts / services ")
+	list.AddItem("Add account", "Save the name and billing address in the registry", 'a', func() { ui.accountForm("") }).
 		AddItem("Add connection", "Create a physical service point", 'n', func() { ui.connectionForm("") }).
-		AddItem("Open service", "Link a customer to a connection without posting money", 'o', ui.serviceForm)
-	for _, customer := range registry.Customers {
-		list.AddItem(customer.ID+" | "+customer.Payee, strings.Join(customer.BillingAddress.Lines, ", "), 0,
-			func() { ui.customerDetails("customer", customer.ID) })
+		AddItem("Open service", "Link an account to a connection without posting money", 'o', ui.serviceForm)
+	for _, account := range registry.Accounts {
+		list.AddItem(account.ID+" | "+account.Payee, strings.Join(account.BillingAddress.Lines, ", "), 0,
+			func() { ui.accountDetails("account", account.ID) })
 	}
 	for _, connection := range registry.Connections {
 		list.AddItem(connection.ID+" | "+connection.Name, strings.Join(connection.ServiceAddress.Lines, ", "), 0,
-			func() { ui.customerDetails("connection", connection.ID) })
+			func() { ui.accountDetails("connection", connection.ID) })
 	}
-	for _, service := range registry.ServiceAccounts {
+	for _, service := range registry.Services {
 		list.AddItem(registry.serviceLabel(service), service.ReceivableAccount, 0,
-			func() { ui.customerDetails("service", service.ID) })
+			func() { ui.accountDetails("service", service.ID) })
 	}
-	list.AddItem("Back", "", 'q', ui.menu)
+	list.AddItem("Browse by connection", "Current responsible account and posted balances", '1', func() { ui.currentDirectory("connection") }).
+		AddItem("Browse by account", "Current connections and per-service balances", '2', func() { ui.currentDirectory("account") }).
+		AddItem("Back", "", 'q', ui.menu)
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
 			ui.menu()
@@ -51,15 +55,15 @@ func (ui *terminal) customers() {
 		}
 		return event
 	})
-	ui.screen("Customers / service accounts", list, "Enter Select | a Customer | n Connection | o Open service | Esc Back")
+	ui.screen("Accounts / services", list, "1 Browse connections | 2 Browse accounts | a Add account | n Add connection | o Open service | Esc Back")
 }
 
-func (ui *terminal) customerDetails(kind, id string) {
+func (ui *terminal) accountDetails(kind, id string) {
 	list := themedList().ShowSecondaryText(false)
 	list.SetBorder(true).SetTitle(" " + id + " ")
-	list.AddItem("Statement / history", "", 's', func() { ui.customerReportForm(kind, id) })
-	if kind == "customer" {
-		list.AddItem("Edit customer", "", 'e', func() { ui.customerForm(id) })
+	list.AddItem("Statement / history", "", 's', func() { ui.accountReportForm(kind, id) })
+	if kind == "account" {
+		list.AddItem("Edit account", "", 'e', func() { ui.accountForm(id) })
 	}
 	if kind == "connection" {
 		list.AddItem("Edit connection", "", 'e', func() { ui.connectionForm(id) })
@@ -67,15 +71,15 @@ func (ui *terminal) customerDetails(kind, id string) {
 	if kind == "service" {
 		list.AddItem("Close service (no money moves)", "", 'c', func() { ui.serviceLifecycleForm(id, "close") }).
 			AddItem("Confirm final billing (separate registry save)", "", 'b', func() { ui.serviceLifecycleForm(id, "confirm-billing") }).
-			AddItem("Review settlement", "", 'r', func() { ui.customerReportForm("settlement", id) }).
+			AddItem("Review settlement", "", 'r', func() { ui.accountReportForm("settlement", id) }).
 			AddItem("Reviewed final charge / credit", "", 'a', func() { ui.serviceTransactionForm(id, "adjust") }).
 			AddItem("Apply approved deposit / credit", "", 'd', func() { ui.serviceTransactionForm(id, "apply") }).
 			AddItem("Allocate actual recorded refund", "", 'f', func() { ui.serviceTransactionForm(id, "refund") })
 	}
-	list.AddItem("Back", "", 'q', ui.customers)
+	list.AddItem("Back", "", 'q', ui.registryMenu)
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
-			ui.customers()
+			ui.registryMenu()
 			return nil
 		}
 		return event
@@ -94,10 +98,10 @@ func addressLines(text string) []string {
 func (ui *terminal) registryForm(title string, form *tview.Form, draft *RegistryDraft, prepare func() (string, error)) {
 	original, err := encodeRegistry(draft.Registry)
 	if err != nil {
-		ui.message(" Registry ", err.Error(), ui.customers)
+		ui.message(" Registry ", err.Error(), ui.registryMenu)
 		return
 	}
-	ui.customerSaveForm(title, form, func() (string, bool, error) {
+	ui.accountSaveForm(title, form, func() (string, bool, error) {
 		registry, err := decodeRegistry(original, ui.books.chart)
 		if err != nil {
 			return "", false, err
@@ -112,7 +116,7 @@ func (ui *terminal) registryForm(title string, form *tview.Form, draft *Registry
 	})
 }
 
-func (ui *terminal) customerSaveForm(title string, form *tview.Form, save func() (string, bool, error)) {
+func (ui *terminal) accountSaveForm(title string, form *tview.Form, save func() (string, bool, error)) {
 	var show func()
 	show = func() {
 		ui.screen(title, form, "F2 Save this step | Esc Discard draft | Earlier saves are retained")
@@ -123,7 +127,7 @@ func (ui *terminal) customerSaveForm(title string, form *tview.Form, save func()
 			AddButtons([]string{"Keep editing", "Discard"})
 		modal.SetDoneFunc(func(index int, _ string) {
 			if index == 1 {
-				ui.customers()
+				ui.registryMenu()
 			} else {
 				show()
 			}
@@ -135,12 +139,12 @@ func (ui *terminal) customerSaveForm(title string, form *tview.Form, save func()
 		if err != nil {
 			back := show
 			if saved {
-				back = ui.customers
+				back = ui.registryMenu
 			}
 			ui.message(" Save result ", err.Error(), back)
 			return
 		}
-		ui.message(" Saved ", text, ui.customers)
+		ui.message(" Saved ", text, ui.registryMenu)
 	}
 	form.SetBorder(true).SetTitle(" " + title + " - UNSAVED ")
 	form.AddButton("Save (F2)", commit).AddButton("Back (Esc)", discard)
@@ -164,32 +168,32 @@ func (ui *terminal) customerSaveForm(title string, form *tview.Form, save func()
 	show()
 }
 
-func (ui *terminal) customerForm(id string) {
+func (ui *terminal) accountForm(id string) {
 	draft, err := ui.books.NewRegistryDraft()
 	if err != nil {
-		ui.message(" Customer ", err.Error(), ui.customers)
+		ui.message(" Account ", err.Error(), ui.registryMenu)
 		return
 	}
 	payee, address := "", ""
 	if id != "" {
-		customer, err := draft.Registry.Customer(id)
+		account, err := draft.Registry.Account(id)
 		if err != nil {
-			ui.message(" Customer ", err.Error(), ui.customers)
+			ui.message(" Account ", err.Error(), ui.registryMenu)
 			return
 		}
-		payee, address = customer.Payee, strings.Join(customer.BillingAddress.Lines, "; ")
+		payee, address = account.Payee, strings.Join(account.BillingAddress.Lines, "; ")
 	}
 	form := themedForm().
-		AddInputField("Customer name", payee, 48, nil, func(text string) { payee = text }).
+		AddInputField("Account name", payee, 48, nil, func(text string) { payee = text }).
 		AddInputField("Billing address (; separates lines)", address, 60, nil, func(text string) { address = text })
-	ui.registryForm("Customer", form, draft, func() (string, error) {
+	ui.registryForm("Account", form, draft, func() (string, error) {
 		if id == "" {
-			return draft.AddCustomer(payee, addressLines(address))
+			return draft.AddAccount(payee, addressLines(address))
 		}
-		for i := range draft.Registry.Customers {
-			if draft.Registry.Customers[i].ID == id {
-				draft.Registry.Customers[i].Payee = payee
-				draft.Registry.Customers[i].BillingAddress = CustomerAddress{addressLines(address)}
+		for i := range draft.Registry.Accounts {
+			if draft.Registry.Accounts[i].ID == id {
+				draft.Registry.Accounts[i].Payee = payee
+				draft.Registry.Accounts[i].BillingAddress = RegistryAddress{addressLines(address)}
 			}
 		}
 		return id, nil
@@ -199,29 +203,39 @@ func (ui *terminal) customerForm(id string) {
 func (ui *terminal) connectionForm(id string) {
 	draft, err := ui.books.NewRegistryDraft()
 	if err != nil {
-		ui.message(" Connection ", err.Error(), ui.customers)
+		ui.message(" Connection ", err.Error(), ui.registryMenu)
 		return
 	}
-	name, address := "", ""
+	name, address, class := "", "", ""
 	if id != "" {
 		connection, err := draft.Registry.Connection(id)
 		if err != nil {
-			ui.message(" Connection ", err.Error(), ui.customers)
+			ui.message(" Connection ", err.Error(), ui.registryMenu)
 			return
 		}
-		name, address = connection.Name, strings.Join(connection.ServiceAddress.Lines, "; ")
+		name, address, class = connection.Name, strings.Join(connection.ServiceAddress.Lines, "; "), connection.BillingClass
 	}
 	form := themedForm().
 		AddInputField("Connection name", name, 48, nil, func(text string) { name = text }).
 		AddInputField("Service address (; separates lines)", address, 60, nil, func(text string) { address = text })
+	if draft.Registry.BillingClasses != nil {
+		options := append([]string{"Select billing class"}, slices.Sorted(maps.Keys(draft.Registry.BillingClasses))...)
+		form.AddDropDown("Billing class", options, max(0, slices.Index(options, class)), func(text string, i int) {
+			class = ""
+			if i > 0 {
+				class = text
+			}
+		})
+	}
 	ui.registryForm("Connection", form, draft, func() (string, error) {
 		if id == "" {
-			return draft.AddConnection(name, addressLines(address))
+			return draft.AddConnection(name, addressLines(address), class)
 		}
 		for i := range draft.Registry.Connections {
 			if draft.Registry.Connections[i].ID == id {
 				draft.Registry.Connections[i].Name = name
-				draft.Registry.Connections[i].ServiceAddress = CustomerAddress{addressLines(address)}
+				draft.Registry.Connections[i].ServiceAddress = RegistryAddress{addressLines(address)}
+				draft.Registry.Connections[i].BillingClass = class
 			}
 		}
 		return id, nil
@@ -231,22 +245,22 @@ func (ui *terminal) connectionForm(id string) {
 func (ui *terminal) serviceForm() {
 	draft, err := ui.books.NewRegistryDraft()
 	if err != nil {
-		ui.message(" Open service ", err.Error(), ui.customers)
+		ui.message(" Open service ", err.Error(), ui.registryMenu)
 		return
 	}
-	customers, connections := []string{"Select customer"}, []string{"Select connection"}
-	for _, customer := range draft.Registry.Customers {
-		customers = append(customers, customer.ID+" | "+customer.Payee)
+	accounts, connections := []string{"Select account"}, []string{"Select connection"}
+	for _, account := range draft.Registry.Accounts {
+		accounts = append(accounts, account.ID+" | "+account.Payee)
 	}
 	for _, connection := range draft.Registry.Connections {
 		connections = append(connections, connection.ID+" | "+connection.Name)
 	}
-	var service ServiceAccount
+	var service Service
 	form := themedForm().
-		AddDropDown("Customer", customers, 0, func(_ string, i int) {
-			service.Customer = ""
+		AddDropDown("Account", accounts, 0, func(_ string, i int) {
+			service.Account = ""
 			if i > 0 {
-				service.Customer = draft.Registry.Customers[i-1].ID
+				service.Account = draft.Registry.Accounts[i-1].ID
 			}
 		}).
 		AddDropDown("Connection", connections, 0, func(_ string, i int) {
@@ -264,7 +278,7 @@ func (ui *terminal) serviceForm() {
 	})
 }
 
-func (ui *terminal) customerReportForm(kind, id string) {
+func (ui *terminal) accountReportForm(kind, id string) {
 	asOf, from := time.Now().Format("2006-01-02"), ""
 	form := themedForm().
 		AddInputField("As of (inclusive)", asOf, 12, nil, func(text string) { asOf = text })
@@ -278,9 +292,9 @@ func (ui *terminal) customerReportForm(kind, id string) {
 	}
 	back := func() {
 		if kind == "settlement" {
-			ui.customerDetails("service", id)
+			ui.accountDetails("service", id)
 		} else {
-			ui.customerDetails(kind, id)
+			ui.accountDetails(kind, id)
 		}
 	}
 	form.AddButton("Show report", func() {
@@ -291,7 +305,7 @@ func (ui *terminal) customerReportForm(kind, id string) {
 			status, err = ui.books.ServiceSettlement(id, asOf)
 			text = status.String()
 		} else {
-			text, err = ui.books.CustomerReport(kind, id, from, asOf)
+			text, err = ui.books.AccountReport(kind, id, from, asOf)
 		}
 		if err != nil {
 			ui.message(" Report failed ", err.Error(), show)
@@ -300,7 +314,7 @@ func (ui *terminal) customerReportForm(kind, id string) {
 		view := tview.NewTextView().SetWrap(false).SetText(text)
 		view.SetBorder(true).SetTitle(" Recorded activity / settlement review ")
 		view.SetDoneFunc(func(_ tcell.Key) { show() })
-		ui.screen("Customer statement", view, "Arrows/PgUp/PgDn Scroll | Esc Back")
+		ui.screen("Account statement", view, "Arrows/PgUp/PgDn Scroll | Esc Back")
 	})
 	if kind == "service" {
 		form.AddButton("Issue closing statement", func() {
@@ -324,12 +338,12 @@ func (ui *terminal) customerReportForm(kind, id string) {
 func (ui *terminal) serviceLifecycleForm(id, action string) {
 	draft, err := ui.books.NewRegistryDraft()
 	if err != nil {
-		ui.message(" Service ", err.Error(), ui.customers)
+		ui.message(" Service ", err.Error(), ui.registryMenu)
 		return
 	}
 	service, err := draft.Registry.Service(id)
 	if err != nil {
-		ui.message(" Service ", err.Error(), ui.customers)
+		ui.message(" Service ", err.Error(), ui.registryMenu)
 		return
 	}
 	through, date, review := "", time.Now().Format("2006-01-02"), ""
@@ -375,7 +389,7 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 		ui.screen(action+" "+id, form, "Preview before saving | Esc Back | No automatic tariff or refund")
 		ui.app.SetFocus(form)
 	}
-	back := func() { ui.customerDetails("service", id) }
+	back := func() { ui.accountDetails("service", id) }
 	form.AddButton("Preview journal step", func() {
 		var draft *Draft
 		var text string
@@ -407,17 +421,17 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 
 func (ui *terminal) chooseServicePosting(draft *Draft, choose func(string), back func()) {
 	if err := draft.unchanged(); err != nil {
-		ui.message(" Service accounts ", err.Error(), back)
+		ui.message(" Services ", err.Error(), back)
 		return
 	}
-	registry, err := ui.books.Customers()
+	registry, err := ui.books.ReadAccountRegistry()
 	if err != nil {
-		ui.message(" Service accounts ", err.Error(), back)
+		ui.message(" Services ", err.Error(), back)
 		return
 	}
 	list := themedList().ShowSecondaryText(true)
-	list.SetBorder(true).SetTitle(" Select service account and accounting role ")
-	for _, service := range registry.ServiceAccounts {
+	list.SetBorder(true).SetTitle(" Select service and posting role ")
+	for _, service := range registry.Services {
 		for _, role := range service.roles() {
 			list.AddItem(registry.serviceLabel(service)+" | "+role.name, role.account, 0,
 				func() { choose(role.account) })
@@ -431,5 +445,5 @@ func (ui *terminal) chooseServicePosting(draft *Draft, choose func(string), back
 		}
 		return event
 	})
-	ui.screen("Allocate to service account", list, "Enter Select account only (amount unchanged) | Esc Back")
+	ui.screen("Allocate to service", list, "Enter Select account only (amount unchanged) | Esc Back")
 }

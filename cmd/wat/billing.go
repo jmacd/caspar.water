@@ -9,7 +9,7 @@ import (
 	"golang.org/x/term"
 )
 
-func billingReviewTTY(cmd *cobra.Command) bool {
+func reviewTTY(cmd *cobra.Command) bool {
 	in, inOK := cmd.InOrStdin().(*os.File)
 	out, outOK := cmd.OutOrStdout().(*os.File)
 	return inOK && outOK && os.Getenv("TERM") != "dumb" && os.Getenv("TERM") != "" &&
@@ -30,7 +30,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 			if len(args) != 0 {
 				rd.Month = args[0]
 			}
-			if !plain && billingReviewTTY(cmd) {
+			if !plain && reviewTTY(cmd) {
 				return getBooks().BrowseBillingReview(rd, reviewPolicy, allExpenses)
 			}
 			text, err := getBooks().BillingReview(rd, reviewPolicy, allExpenses)
@@ -74,7 +74,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	f.StringVar(&opt.Policy, "policy", "", policyHelp)
 	f.StringVar(&opt.MarginPercent, "margin-percent", "", "markup on billable costs, e.g. 5.25 for 5.25%")
 	f.IntVar(&opt.DefaultWeight, "default-weight", -1, "weight for active connections without an override (otherwise specify each)")
-	f.StringArrayVar(&opt.Weights, "weight", nil, "CN-ID=integer weight; repeat; zero excludes a connection")
+	f.StringArrayVar(&opt.Weights, "weight", nil, "C-ID=integer weight; repeat; zero excludes a connection")
 	f.IntVar(&opt.UnbilledWeight, "unbilled-weight", 0, "additional shares to leave unassigned")
 	f.StringVarP(&opt.Output, "output", "o", "", "new .journal outside the workspace (default: preview on stdout)")
 	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the manual journal)")

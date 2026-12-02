@@ -91,7 +91,11 @@ func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
 			}
 			markers[s] = count
 		} else {
-			if len(tags) != 1 || len(tx.Postings) != 2 || !strings.HasPrefix(id, "billing-"+s.key()+"-SA-") {
+			// Posted assessment IDs are evidence, not current registry selectors.
+			service, ok := strings.CutPrefix(id, "billing-"+s.key()+"-")
+			_, currentErr := registryIDNumber(service, "S")
+			_, historicalErr := registryIDNumber(service, "SA")
+			if len(tags) != 1 || len(tx.Postings) != 2 || !ok || (currentErr != nil && historicalErr != nil) {
 				return nil, fmt.Errorf("%s: invalid assessment in billing interval %s", id, raw)
 			}
 			charges[s]++

@@ -17,7 +17,7 @@ type Books struct {
 	chart                  accountChart
 	chartStates            map[string]fileState
 	quickBooksRegisterYear map[int][]quickBooksRecord
-	registry               *CustomerRegistry
+	registry               *AccountRegistry
 	registryState          fileState
 	registryError          error
 	payeeRegistry          *PayeeRegistry
@@ -80,9 +80,8 @@ func Open(cfg Config) (*Books, error) {
 	return openBooks(cfg, prepareWorkspace)
 }
 
-// OpenForBilling requires an already prepared workspace and never refreshes
-// declarations or creates missing transaction journals to perform a close.
-func OpenForBilling(cfg Config) (*Books, error) {
+// OpenPrepared never refreshes declarations or creates missing journals.
+func OpenPrepared(cfg Config) (*Books, error) {
 	return openBooks(cfg, verifyBillingWorkspace)
 }
 
@@ -130,10 +129,10 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		}
 		chartStates[path] = state
 	}
-	var registry *CustomerRegistry
+	var registry *AccountRegistry
 	var registryState fileState
-	if cfg.CustomerRegistry {
-		registry, registryState, err = loadCustomerRegistry(cfg.Registry, chart)
+	if cfg.AccountRegistry {
+		registry, registryState, err = loadAccountRegistry(cfg.Registry, chart)
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +192,7 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		return nil, fmt.Errorf("verify reconciliations: %w", err)
 	}
 	if registry != nil {
-		if err := books.checkCustomerPayees(*registry); err != nil {
+		if err := books.checkAccountPayees(*registry); err != nil {
 			return nil, err
 		}
 	}
@@ -226,7 +225,7 @@ func (b *Books) Check() error {
 		return err
 	}
 	if b.registry != nil {
-		if err := b.checkCustomerPayees(*b.registry); err != nil {
+		if err := b.checkAccountPayees(*b.registry); err != nil {
 			return err
 		}
 	}

@@ -46,11 +46,11 @@ func command() *cobra.Command {
 				}
 			}
 			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" ||
-				(cmd.Name() == "init" && (cmd.Parent().Name() == "customer" || cmd.Parent().Name() == "payee")) {
+				(cmd.Name() == "init" && (cmd.Parent().Name() == "account" || cmd.Parent().Name() == "payee")) {
 				return nil
 			}
-			if cmd.Name() == "spread" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
-				books, err = wat.OpenForBilling(cfg)
+			if cmd.Name() == "spread" || cmd.Name() == "browse" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+				books, err = wat.OpenPrepared(cfg)
 			} else {
 				books, err = wat.Open(cfg)
 			}
@@ -314,7 +314,7 @@ func command() *cobra.Command {
 	mustRequireFlags(spread, "posting")
 	root.AddCommand(spread)
 	root.AddCommand(billingCommand(func() *wat.Books { return books }))
-	root.AddCommand(customerCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
+	root.AddCommand(registryCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
 	return root
 }
 

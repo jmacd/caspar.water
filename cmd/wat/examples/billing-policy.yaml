@@ -1,7 +1,7 @@
 # Standalone --policy override, not a wat.yaml fragment. For the workspace
-# default, declare billable_expenses in wat.yaml and put bill_from and
-# revenue_account under billing. For an override, review the accounts and effective
-# month, and keep the policy with the reconstructed journals.
+# default, declare billable_expenses in wat.yaml and put bill_from under billing.
+# The connection's billing_class selects its revenue account in registry.yaml.
+# For an override, review the accounts and effective month.
 version: 1
 bill_from: "2021-10"
 billable_expenses:
@@ -14,8 +14,8 @@ review_accounts:
   - Liability:231.001:Payable:Treatment
 excluded_accounts:
   - Expense:426.011:Non-Utility:Penalty
-revenue_account: Income:460.100:Water-Service
-# Optional revenue classification by connection (examples assume unmetered
-# service; verify the CPUC branch and local names for your own customers).
+# Legacy registries WITHOUT billing_classes: uncomment a reviewed default;
+# optional legacy overrides can then be specified per connection.
+# revenue_account: Income:460.100:Water-Service
 # revenue_by_connection:
-#   CN-0002: Income:460.200:Commercial
+#   C-0002: Income:460.200:Commercial

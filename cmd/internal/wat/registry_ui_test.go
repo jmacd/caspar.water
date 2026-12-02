@@ -13,9 +13,9 @@ import (
 )
 
 func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
-	books := customerFixture(t)
+	books := accountFixture(t)
 	before := read(t, books.Config.Registry)
-	_, key := customerTestTerminal(t, books, func(ui *terminal) { ui.customerDetails("service", "SA-0001") })
+	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.accountDetails("service", "S-0001") })
 	typeText := func(text string) {
 		for _, r := range text {
 			key(tcell.KeyRune, r)
@@ -24,11 +24,11 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	key(tcell.KeyRune, 'c')
 	typeText("2021-01-31")
 	frame := key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved SA-0001")
+	require.Contains(t, frame.text, "Saved S-0001")
 	require.NotEqual(t, before, read(t, books.Config.Registry))
 	require.Empty(t, read(t, books.Config.ManualJournal))
 	key(tcell.KeyEnter, 0)
-	// Menu entries: three setup actions, customer, connection, then this service.
+	// Menu entries: three setup actions, account, connection, then this service.
 	for i := 0; i < 5; i++ {
 		key(tcell.KeyDown, 0)
 	}
@@ -41,7 +41,7 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	typeText("Reviewed closure; no unbilled service or obligations")
 	frame = key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved SA-0001", "failed saves must allow corrected retry")
+	require.Contains(t, frame.text, "Saved S-0001", "failed saves must allow corrected retry")
 	key(tcell.KeyEnter, 0)
 	for i := 0; i < 5; i++ {
 		key(tcell.KeyDown, 0)
@@ -59,14 +59,14 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	}
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Statement issued")
-	require.FileExists(t, filepath.Join(books.Config.Sources, "customer-statements", "SA-0001", "statement-0001.txt"))
+	require.FileExists(t, filepath.Join(books.Config.Sources, "account-statements", "S-0001", "statement-0001.txt"))
 	require.Empty(t, read(t, books.Config.ManualJournal))
 }
 
 func TestServiceAdjustmentFormRequiresPreviewBeforeSave(t *testing.T) {
-	books := customerFixture(t)
+	books := accountFixture(t)
 	closeTestService(t, books)
-	_, key := customerTestTerminal(t, books, func(ui *terminal) { ui.serviceTransactionForm("SA-0001", "adjust") })
+	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.serviceTransactionForm("S-0001", "adjust") })
 	typeText := func(text string) {
 		for _, r := range text {
 			key(tcell.KeyRune, r)
@@ -93,9 +93,9 @@ func TestServiceAdjustmentFormRequiresPreviewBeforeSave(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(data), "; id:"))
 }
 
-func TestCustomerFormsSaveAndCancelDirectly(t *testing.T) {
-	books := customerFixture(t)
-	_, key := customerTestTerminal(t, books, func(ui *terminal) { ui.customers() })
+func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
+	books := accountFixture(t)
+	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.registryMenu() })
 	typeText := func(text string) {
 		for _, r := range text {
 			key(tcell.KeyRune, r)
@@ -114,8 +114,8 @@ func TestCustomerFormsSaveAndCancelDirectly(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	typeText("200 Example Street; Exampletown")
 	frame := key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved CN-0002")
-	registry, err := books.Customers()
+	require.Contains(t, frame.text, "Saved C-0002")
+	registry, err := books.ReadAccountRegistry()
 	require.NoError(t, err)
 	require.Len(t, registry.Connections, 2)
 	require.Equal(t, []string{"200 Example Street", "Exampletown"}, registry.Connections[1].ServiceAddress.Lines)
@@ -134,18 +134,34 @@ func TestCustomerFormsSaveAndCancelDirectly(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	typeText("2021-04-01")
 	frame = key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved SA-0002")
-	registry, err = books.Customers()
+	require.Contains(t, frame.text, "Saved S-0002")
+	registry, err = books.ReadAccountRegistry()
 	require.NoError(t, err)
-	require.Len(t, registry.ServiceAccounts, 2)
-	require.Equal(t, "CN-0002", registry.ServiceAccounts[1].Connection)
-	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Customers:SA-0002")
+	require.Len(t, registry.Services, 2)
+	require.Equal(t, "C-0002", registry.Services[1].Connection)
+	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
+}
+
+func TestBrowseRegistryFollowsLinksBothWays(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.registryDirectory("2021-01-01")
+	require.NoError(t, err)
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.directoryPage(d, "connection", "", ui.registryMenu) })
+	require.Contains(t, frame.text, "C-0001  House")
+	require.Contains(t, frame.text, "A-0001  Example Account")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "S-0001 | 2021-01-01 through open")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "C-0001  House | 100 Example Street")
+	require.Contains(t, frame.text, "receivable $0.00")
+	require.Contains(t, key(tcell.KeyRune, 'a').text, "Current connections: 1")
+	require.Contains(t, key(tcell.KeyRune, 'c').text, "By connection")
 }
 
 func TestFirstConnectionFormSavesWithLegacyJournalDescription(t *testing.T) {
-	books, _ := fixture(t, legacyCustomerJournal)
-	books = enableTestCustomers(t, books)
-	_, key := customerTestTerminal(t, books, func(ui *terminal) { ui.customers() })
+	books, _ := fixture(t, legacyAccountJournal)
+	books = enableTestAccounts(t, books)
+	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.registryMenu() })
 	key(tcell.KeyRune, 'n')
 	for _, r := range "First house" {
 		key(tcell.KeyRune, r)
@@ -155,21 +171,21 @@ func TestFirstConnectionFormSavesWithLegacyJournalDescription(t *testing.T) {
 		key(tcell.KeyRune, r)
 	}
 	frame := key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved CN-0001")
-	registry, err := books.Customers()
+	require.Contains(t, frame.text, "Saved C-0001")
+	registry, err := books.ReadAccountRegistry()
 	require.NoError(t, err)
 	require.Len(t, registry.Connections, 1)
 	require.Equal(t, "First house", registry.Connections[0].Name)
-	require.Equal(t, legacyCustomerJournal, read(t, books.Config.ManualJournal))
+	require.Equal(t, legacyAccountJournal, read(t, books.Config.ManualJournal))
 }
 
-func TestCustomerFormCreatesNameWithoutManualPayee(t *testing.T) {
+func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
 	books, _ := fixture(t, "")
 	configurePayees(t, books)
-	books = enableTestCustomers(t, books)
-	_, key := customerTestTerminal(t, books, func(ui *terminal) { ui.customers() })
+	books = enableTestAccounts(t, books)
+	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.registryMenu() })
 	key(tcell.KeyRune, 'a')
-	for _, r := range "New Customer" {
+	for _, r := range "New Account" {
 		key(tcell.KeyRune, r)
 	}
 	key(tcell.KeyTab, 0)
@@ -177,38 +193,38 @@ func TestCustomerFormCreatesNameWithoutManualPayee(t *testing.T) {
 		key(tcell.KeyRune, r)
 	}
 	frame := key(tcell.KeyF2, 0)
-	require.Contains(t, frame.text, "Saved C-0001")
-	registry, err := books.Customers()
+	require.Contains(t, frame.text, "Saved A-0001")
+	registry, err := books.ReadAccountRegistry()
 	require.NoError(t, err)
-	require.Len(t, registry.Customers, 1)
-	require.Equal(t, "New Customer", registry.Customers[0].Payee)
-	require.Contains(t, read(t, books.Config.CustomerPayees), "payee New Customer\n")
+	require.Len(t, registry.Accounts, 1)
+	require.Equal(t, "New Account", registry.Accounts[0].Payee)
+	require.Contains(t, read(t, books.Config.AccountPayees), "payee New Account\n")
 	require.Empty(t, read(t, books.Config.Payees))
 	require.Empty(t, read(t, books.Config.ManualJournal))
 	require.NoError(t, books.Check())
 }
 
 func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
-	books := customerFixture(t)
-	id := saveCustomerEntry(t, books, "2021-04-01", "Deposit", "Payment", []Posting{
+	books := accountFixture(t)
+	id := saveAccountEntry(t, books, "2021-04-01", "Deposit", "Payment", []Posting{
 		{"Bank:131.200:Checking", "100.00"}, {"Equity:218.000:Owner", "-100.00"},
 	})
 	original := read(t, books.Config.ManualJournal)
 	draft, entry, err := books.EditDraft(id)
 	require.NoError(t, err)
-	require.Contains(t, draft.accountSearch["Asset:141.000:Customers:SA-0001"], "Example Customer")
-	matches := matchingAccountsWithDesignations(draft.accounts, draft.accountSearch, "Example Customer")
-	require.Contains(t, matches, "Asset:141.000:Customers:SA-0001")
+	require.Contains(t, draft.accountSearch["Asset:141.000:Accounts:S-0001"], "Example Account")
+	matches := matchingAccountsWithDesignations(draft.accounts, draft.accountSearch, "Example Account")
+	require.Contains(t, matches, "Asset:141.000:Accounts:S-0001")
 
-	first, key := customerTestTerminal(t, books, func(ui *terminal) {
+	first, key := registryTestTerminal(t, books, func(ui *terminal) {
 		ui.entryForm(draft, entry, ui.menu, 7)
 	})
 	require.Equal(t, "Equity:218.000:Owner", first.value)
 	frame := key(tcell.KeyF3, 0)
-	require.Contains(t, frame.text, "Select service account and accounting role")
-	require.Contains(t, frame.text, "Example Customer")
+	require.Contains(t, frame.text, "Select service and posting role")
+	require.Contains(t, frame.text, "Example Account")
 	frame = key(tcell.KeyEnter, 0)
-	require.Equal(t, "Asset:141.000:Customers:SA-0001", frame.value)
+	require.Equal(t, "Asset:141.000:Accounts:S-0001", frame.value)
 	require.Equal(t, original, read(t, books.Config.ManualJournal), "choosing a service account must not save")
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
@@ -219,12 +235,12 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 	bank, err := bankAmount(transactions[0], "Bank:131.200:Checking")
 	require.NoError(t, err)
 	require.Equal(t, int64(10000), bank)
-	receivable, err := bankAmount(transactions[0], "Asset:141.000:Customers:SA-0001")
+	receivable, err := bankAmount(transactions[0], "Asset:141.000:Accounts:S-0001")
 	require.NoError(t, err)
 	require.Equal(t, int64(-10000), receivable)
 }
 
-func customerTestTerminal(t *testing.T, books *Books, start func(*terminal)) (terminalFrame, func(tcell.Key, rune) terminalFrame) {
+func registryTestTerminal(t *testing.T, books *Books, start func(*terminal)) (terminalFrame, func(tcell.Key, rune) terminalFrame) {
 	t.Helper()
 	screen := tcell.NewSimulationScreen("UTF-8")
 	app := tview.NewApplication().SetScreen(screen)

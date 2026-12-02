@@ -160,7 +160,7 @@ func TestRecognitionEditorRequiresSavedPosting(t *testing.T) {
 	original := read(t, bank)
 	d, e, err := b.EditDraft("test-tax")
 	require.NoError(t, err)
-	_, key := customerTestTerminal(t, b, func(ui *terminal) { ui.entryForm(d, e, ui.menu, 10) })
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.entryForm(d, e, ui.menu, 10) })
 	frame := key(tcell.KeyF5, 0)
 	require.Contains(t, frame.text, "Tax coverage")
 	require.Contains(t, frame.text, "2022-H1")
@@ -175,7 +175,7 @@ func TestRecognitionEditorRequiresSavedPosting(t *testing.T) {
 func TestRecognitionInsuranceFromJournalHistory(t *testing.T) {
 	b, bank := recognitionFixture(t)
 	original := read(t, bank)
-	_, key := customerTestTerminal(t, b, func(ui *terminal) { ui.journalEntryList("test-insurance") })
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.journalEntryList("test-insurance") })
 	require.Contains(t, key(tcell.KeyF5, 0).text, "Select the asset posting")
 	require.Contains(t, key(tcell.KeyEnter, 0).text, "Policy effective month")
 	var frame terminalFrame
@@ -229,7 +229,7 @@ func TestRecognitionTaxInlineWarningsResetOnEdit(t *testing.T) {
 	s, err := b.recognitionSource("test-tax")
 	require.NoError(t, err)
 	var app *tview.Application
-	first, key := customerTestTerminal(t, b, func(ui *terminal) {
+	first, key := registryTestTerminal(t, b, func(ui *terminal) {
 		app = ui.app
 		ui.spreadForm(s, 3, ui.menu, ui.menu)
 	})

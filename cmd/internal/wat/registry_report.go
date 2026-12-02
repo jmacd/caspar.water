@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error) {
+func (b *Books) AccountReport(kind, selector, from, asOf string) (string, error) {
 	if _, err := time.Parse("2006-01-02", asOf); err != nil || asOf == "9999-12-31" {
 		return "", fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")
 	}
@@ -19,7 +19,7 @@ func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error
 			return "", fmt.Errorf("from must be a valid YYYY-MM-DD date on or before as-of")
 		}
 	}
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return "", err
 	}
@@ -27,16 +27,16 @@ func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error
 		return "", err
 	}
 	var record any
-	var services []ServiceAccount
+	var services []Service
 	switch kind {
-	case "customer":
-		customer, err := registry.Customer(selector)
+	case "account":
+		account, err := registry.Account(selector)
 		if err != nil {
 			return "", err
 		}
-		record = customer
-		for _, service := range registry.ServiceAccounts {
-			if service.Customer == customer.ID {
+		record = account
+		for _, service := range registry.Services {
+			if service.Account == account.ID {
 				services = append(services, service)
 			}
 		}
@@ -46,7 +46,7 @@ func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error
 			return "", err
 		}
 		record = connection
-		for _, service := range registry.ServiceAccounts {
+		for _, service := range registry.Services {
 			if service.Connection == connection.ID {
 				services = append(services, service)
 			}
@@ -54,7 +54,7 @@ func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error
 	case "service":
 		return b.ServiceStatement(selector, from, asOf)
 	default:
-		return "", fmt.Errorf("unknown customer report %q", kind)
+		return "", fmt.Errorf("unknown account report %q", kind)
 	}
 	data, err := yaml.Marshal(record)
 	if err != nil {
@@ -70,13 +70,13 @@ func (b *Books) CustomerReport(kind, selector, from, asOf string) (string, error
 		out.WriteString("\n" + text)
 	}
 	if len(services) == 0 {
-		out.WriteString("\nNo service accounts.\n")
+		out.WriteString("\nNo services.\n")
 	}
 	return out.String(), nil
 }
 
 func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +100,7 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 	if err := b.Check(); err != nil {
 		return "", err
 	}
-	customer, err := registry.Customer(service.Customer)
+	account, err := registry.Account(service.Account)
 	if err != nil {
 		return "", err
 	}
@@ -109,8 +109,8 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 		return "", err
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "%s\nService statement: %s\nCustomer: %s | %s\nBilling address: %s\nConnection: %s | %s\nService address: %s\n",
-		b.Config.Name, service.ID, customer.ID, customer.Payee, strings.Join(customer.BillingAddress.Lines, ", "),
+	fmt.Fprintf(&out, "%s\nService statement: %s\nAccount: %s | %s\nBilling address: %s\nConnection: %s | %s\nService address: %s\n",
+		b.Config.Name, service.ID, account.ID, account.Payee, strings.Join(account.BillingAddress.Lines, ", "),
 		connection.ID, connection.Name, strings.Join(connection.ServiceAddress.Lines, ", "))
 	through := "open"
 	if service.ServiceThrough != nil {
@@ -151,7 +151,7 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 		}
 		fmt.Fprintf(&out, "Closing balance: %s\n", closing)
 	}
-	out.WriteString("\nLedger signs: positive receivable = owed to utility; negative liability = owed to customer.\n")
+	out.WriteString("\nLedger signs: positive receivable = owed to utility; negative liability = owed to the account holder.\n")
 	out.WriteString("A receivable credit requires review; it is not automatically income, a security deposit, or settlement.\n")
 	out.WriteString("Ledger activity alone does not establish billing completeness or final settlement.\n")
 	return out.String(), nil
@@ -159,7 +159,7 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 
 // ServicePaymentDraft revises one existing receipt; it never creates another bank posting.
 func (b *Books) ServicePaymentDraft(id string, allocations []string) (*Draft, string, error) {
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return nil, "", err
 	}
@@ -198,7 +198,7 @@ func (b *Books) ServicePaymentDraft(id string, allocations []string) (*Draft, st
 	for _, allocation := range allocations {
 		selector, amount, ok := strings.Cut(allocation, "=")
 		if !ok {
-			return nil, "", fmt.Errorf("allocation must use SA-ID[:receivable|credit|deposit]=AMOUNT")
+			return nil, "", fmt.Errorf("allocation must use S-ID[:receivable|credit|deposit]=AMOUNT")
 		}
 		serviceID, role, hasRole := strings.Cut(selector, ":")
 		if !hasRole {

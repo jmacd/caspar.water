@@ -108,7 +108,7 @@ func (b *Books) newDraft(target string) (*Draft, error) {
 		)
 	}
 	if b.registry != nil {
-		for _, service := range b.registry.ServiceAccounts {
+		for _, service := range b.registry.Services {
 			label := b.registry.serviceLabel(service)
 			for _, account := range service.accounts() {
 				accountSearch[account] += " " + label

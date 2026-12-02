@@ -27,7 +27,7 @@ func payeeKey(name string) string {
 	return strings.ToLower(strings.Join(strings.Fields(name), " "))
 }
 
-func (r *PayeeRegistry) validate(customers []string) error {
+func (r *PayeeRegistry) validate(accounts []string) error {
 	if r.Version != 1 || r.Payees == nil {
 		return fmt.Errorf("payee registry requires version 1 and a payees array")
 	}
@@ -54,15 +54,15 @@ func (r *PayeeRegistry) validate(customers []string) error {
 			owners[key], r.names[key] = i, record.Name
 		}
 	}
-	for _, customer := range customers {
-		if canonical, ok := r.names[payeeKey(customer)]; ok && canonical != customer {
-			return fmt.Errorf("payee alias conflicts with customer name %q", customer)
+	for _, account := range accounts {
+		if canonical, ok := r.names[payeeKey(account)]; ok && canonical != account {
+			return fmt.Errorf("payee alias conflicts with account name %q", account)
 		}
 	}
 	return nil
 }
 
-func decodePayeeRegistry(data []byte, customers []string) (*PayeeRegistry, error) {
+func decodePayeeRegistry(data []byte, accounts []string) (*PayeeRegistry, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var registry PayeeRegistry
@@ -73,7 +73,7 @@ func decodePayeeRegistry(data []byte, customers []string) (*PayeeRegistry, error
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("payee registry must contain exactly one YAML document")
 	}
-	if err := registry.validate(customers); err != nil {
+	if err := registry.validate(accounts); err != nil {
 		return nil, err
 	}
 	return &registry, nil

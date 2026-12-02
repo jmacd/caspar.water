@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCustomerCommandsDirectFileMilestone(t *testing.T) {
+func TestAccountCommandsDirectFileMilestone(t *testing.T) {
 	if _, err := exec.LookPath("hledger"); err != nil {
 		t.Skip("requires hledger")
 	}
@@ -28,7 +28,7 @@ bank_accounts:
   - Bank:131.200:Checking
 `
 	chart := strings.Replace(testAccountChart, "  Equity:", `    - number: "141"
-      name: Customer-Receivables
+      name: Account-Receivables
   Equity:`, 1) + `  Income:
     - number: "460.1"
       name: Unmetered-Units
@@ -45,27 +45,27 @@ bank_accounts:
 		err := cmd.Execute()
 		return output.String(), err
 	}
-	output, err := run("customer", "init")
+	output, err := run("account", "init")
 	require.NoError(t, err)
-	require.Contains(t, output, "customer_registry: true")
+	require.Contains(t, output, "account_registry: true")
 	require.NoDirExists(t, filepath.Join(root, "books"), "registry initialization must not prepare or change journals")
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	require.Equal(t, config, string(data))
-	_, err = run("customer", "init")
+	_, err = run("account", "init")
 	require.ErrorContains(t, err, "will not overwrite")
-	require.ErrorContains(t, err, "Set customer_registry: true")
-	require.NoError(t, os.WriteFile(configPath, []byte(config+"customer_registry: true\n"), 0600))
-	_, err = run("customer", "init")
+	require.ErrorContains(t, err, "Set account_registry: true")
+	require.NoError(t, os.WriteFile(configPath, []byte(config+"account_registry: true\n"), 0600))
+	_, err = run("account", "init")
 	require.ErrorIs(t, err, os.ErrExist)
-	require.ErrorContains(t, err, "Open 'wat customer' with the same --config")
-	require.NotContains(t, err.Error(), "Set customer_registry: true")
+	require.ErrorContains(t, err, "Open 'wat account' with the same --config")
+	require.NotContains(t, err.Error(), "Set account_registry: true")
 	require.NoDirExists(t, filepath.Join(root, "books"), "reinitializing an enabled registry must not open or modify the books")
 	for _, args := range [][]string{
 		{"payee", "add", "Deposit"},
-		{"customer", "add", "--payee", "Example Customer", "--address", "100 Example Street", "--address", "Exampletown, CA"},
+		{"account", "add", "--payee", "Example Account", "--address", "100 Example Street", "--address", "Exampletown, CA"},
 		{"connection", "add", "--name", "House", "--address", "100 Example Street"},
-		{"service", "open", "--customer", "C-0001", "--connection", "House", "--from", "2021-01-01"},
+		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},
 	} {
 		output, err := run(args...)
 		require.NoError(t, err, "%v: %s", args, output)
@@ -77,84 +77,98 @@ bank_accounts:
 	payeesPath := filepath.Join(root, "books", "payees.journal")
 	manualPayees, err := os.ReadFile(payeesPath)
 	require.NoError(t, err)
-	require.NotContains(t, string(manualPayees), "Example Customer")
-	customerPayees, err := os.ReadFile(filepath.Join(root, "books", "customers.journal"))
+	require.NotContains(t, string(manualPayees), "Example Account")
+	accountPayees, err := os.ReadFile(filepath.Join(root, "books", "account-payees.journal"))
 	require.NoError(t, err)
-	require.Contains(t, string(customerPayees), "payee Example Customer\n")
+	require.Contains(t, string(accountPayees), "payee Example Account\n")
 	for _, args := range [][]string{
-		{"customer", "list"}, {"connection", "list"}, {"service", "list"},
-		{"customer", "show", "Example Customer", "--as-of", "2021-02-01"},
-		{"connection", "show", "CN-0001", "--as-of", "2021-02-01"},
-		{"service", "statement", "SA-0001", "--as-of", "2021-02-01"},
+		{"account", "list"}, {"connection", "list"}, {"service", "list"},
+		{"account", "show", "Example Account", "--as-of", "2021-02-01"},
+		{"connection", "show", "C-0001", "--as-of", "2021-02-01"},
+		{"service", "statement", "S-0001", "--as-of", "2021-02-01"},
 		{"check"},
 	} {
 		output, err := run(args...)
 		require.NoError(t, err, "%v: %s", args, output)
 		require.NotEmpty(t, output)
 	}
-	original := `2021-01-15 Example Customer | Service charge
+	original := `2021-01-15 Example Account | Service charge
     ; id: charge-1
-    Asset:141.000:Customers:SA-0001  $150.00
+    Asset:141.000:Accounts:S-0001  $150.00
     Income:460.100:Service  $-150.00
 
-2021-02-01 Deposit | Customer payment
+2021-02-01 Deposit | Account payment
     ; id: receipt-1
     Bank:131.200:Checking  $100.00
     Equity:218.000:Owner  $-100.00
 `
 	require.NoError(t, os.WriteFile(manual, []byte(original), 0600))
-	output, err = run("service", "allocate", "receipt-1", "--to", "SA-0001=100")
+	output, err = run("service", "allocate", "receipt-1", "--to", "S-0001=100")
 	require.NoError(t, err)
 	require.Contains(t, output, "Preview only")
 	data, err = os.ReadFile(manual)
 	require.NoError(t, err)
 	require.Equal(t, original, string(data))
-	_, err = run("service", "allocate", "receipt-1", "--to", "SA-0001=100", "--save")
+	_, err = run("service", "allocate", "receipt-1", "--to", "S-0001=100", "--save")
 	require.NoError(t, err)
 	data, err = os.ReadFile(manual)
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(data), "id: receipt-1"))
 	require.Equal(t, 1, strings.Count(string(data), "Bank:131.200:Checking"))
-	output, err = run("service", "statement", "SA-0001", "--from", "2021-02-01", "--as-of", "2021-02-28")
+	output, err = run("service", "statement", "S-0001", "--from", "2021-02-01", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "Opening balance: $150.00")
 	require.Contains(t, output, "Closing balance: $50.00")
-	_, err = run("customer", "edit", "C-0001", "--address", "New mailing address")
+	for _, args := range [][]string{
+		{"account", "browse", "A-0001", "--as-of", "2021-02-01", "--plain"},
+		{"connection", "browse", "C-0001", "--as-of", "2021-02-01"},
+	} {
+		output, err = run(args...)
+		require.NoError(t, err)
+		for _, want := range []string{"A-0001", "C-0001", "S-0001", "receivable $50.00"} {
+			require.Contains(t, output, want)
+		}
+	}
+	_, err = run("account", "browse", "C-0001")
+	require.ErrorContains(t, err, "unknown account ID")
+	_, err = run("connection", "browse", "--as-of", "2021-02-30")
+	require.ErrorContains(t, err, "as-of")
+	_, err = run("account", "edit", "A-0001", "--address", "New mailing address")
 	require.NoError(t, err)
-	output, err = run("customer", "show", "C-0001", "--as-of", "2021-02-28")
+	output, err = run("account", "show", "A-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "New mailing address")
 	require.Contains(t, output, "Closing balance: $50.00")
-	_, err = run("service", "open", "--customer", "C-0001", "--connection", "CN-0001", "--from", "2021-02-01")
+	_, err = run("service", "open", "--account", "A-0001", "--connection", "C-0001", "--from", "2021-02-01")
 	require.ErrorContains(t, err, "overlaps")
-	_, err = run("customer", "add", "--payee", "Undeclared", "--address", "Somewhere")
-	require.NoError(t, err, "customer names are declared automatically from the registry")
+	_, err = run("account", "add", "--payee", "Undeclared", "--address", "Somewhere")
+	require.NoError(t, err, "account names are declared automatically from the registry")
 	data, err = os.ReadFile(payeesPath)
 	require.NoError(t, err)
 	require.Equal(t, manualPayees, data)
 
-	_, err = run("service", "close", "SA-0001", "--through", "2021-01-31")
+	_, err = run("service", "close", "S-0001", "--through", "2021-01-31")
 	require.NoError(t, err)
-	output, err = run("service", "settle", "SA-0001", "--as-of", "2021-02-28")
+	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "NOT SETTLED")
 	require.Contains(t, output, "not been confirmed")
-	_, err = run("service", "statement", "SA-0001", "--as-of", "2021-02-28", "--issue")
+	_, err = run("service", "statement", "S-0001", "--as-of", "2021-02-28", "--issue")
 	require.ErrorContains(t, err, "cannot issue")
-	output, err = run("service", "adjust", "SA-0001", "--date", "2021-02-28", "--through", "2021-01-31",
+	output, err = run("service", "adjust", "S-0001", "--date", "2021-02-28", "--through", "2021-01-31",
 		"--amount", "-50", "--account", "Income:460.100:Service", "--reference", "Reviewed final service credit")
 	require.NoError(t, err)
 	require.Contains(t, output, "Preview only")
-	_, err = run("service", "adjust", "SA-0001", "--date", "2021-02-28", "--through", "2021-01-31",
+	_, err = run("service", "adjust", "S-0001", "--date", "2021-02-28", "--through", "2021-01-31",
 		"--amount", "-50", "--account", "Income:460.100:Service", "--reference", "Reviewed final service credit", "--save")
 	require.NoError(t, err)
-	_, err = run("service", "confirm-billing", "SA-0001", "--through", "2021-01-31",
+	_, err = run("service", "confirm-billing", "S-0001", "--through", "2021-01-31",
 		"--date", "2021-02-28", "--review", "Reviewed all service and final credit; no further unbilled service")
 	require.NoError(t, err)
-	output, err = run("service", "settle", "SA-0001", "--as-of", "2021-02-28")
+	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
-	require.Contains(t, output, "SA-0001 as of 2021-02-28: SETTLED")
-	output, err = run("service", "statement", "SA-0001", "--as-of", "2021-02-28", "--issue")
+	require.Contains(t, output, "S-0001 as of 2021-02-28: SETTLED")
+	output, err = run("service", "statement", "S-0001", "--as-of", "2021-02-28", "--issue")
 	require.NoError(t, err)
 	require.Contains(t, output, "statement-0001.txt")
 }

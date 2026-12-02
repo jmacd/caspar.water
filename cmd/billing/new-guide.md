@@ -2,10 +2,10 @@
 
 > **Historical design, not the current Wat operator guide.** For the implemented
 > file-authoritative CLI/TUI, use
-> [Water Accounting Terminal](../wat/README.md#customers-and-service-accounts-direct-files).
+> [Water Accounting Terminal](../wat/README.md#accounts-and-services-direct-files).
 > The `pond run /accounts` commands below are not Wat commands and are not an
 > operational prerequisite. Current metadata lives in `registry.yaml` with
-> `C-`, `CN-` and `SA-` IDs; balances remain in native hledger journals.
+> `A-`, `C-` and `S-` IDs; balances remain in native hledger journals.
 > Service dates are inclusive, and closing does not settle or transfer debt.
 > Proration, automatic billing/payment classification and duplicate detection
 > described below must not be assumed to be implemented or approved policy.

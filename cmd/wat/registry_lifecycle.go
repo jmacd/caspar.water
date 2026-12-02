@@ -105,7 +105,7 @@ func serviceLifecycleCommands(getBooks func() *wat.Books) []*cobra.Command {
 		}
 		if action == "adjust" {
 			cmd.Flags().StringVar(&through, "through", "", "inclusive end of service actually covered by this charge/credit")
-			cmd.Flags().StringVar(&account, "account", "", "explicit approved nonbank counteraccount; no customer transfers")
+			cmd.Flags().StringVar(&account, "account", "", "explicit approved nonbank counteraccount; no account transfers")
 			mustRequireFlags(cmd, "through", "account")
 		} else {
 			cmd.Flags().StringVar(&role, "role", "", "deposit or credit; refund also permits a receivable credit")

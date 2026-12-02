@@ -31,7 +31,7 @@ func validServiceDate(date string) bool {
 	return err == nil && date != "9999-12-31"
 }
 
-func (s ServiceAccount) validateBillingConfirmation() error {
+func (s Service) validateBillingConfirmation() error {
 	c := s.FinalBilling
 	if c == nil {
 		return nil
@@ -56,7 +56,7 @@ func accountWithin(account, parent string) bool {
 	return account == parent || strings.HasPrefix(account, parent+":")
 }
 
-func (s ServiceAccount) owns(account string) bool {
+func (s Service) owns(account string) bool {
 	for _, role := range s.roles() {
 		if accountWithin(account, role.account) {
 			return true
@@ -65,7 +65,7 @@ func (s ServiceAccount) owns(account string) bool {
 	return false
 }
 
-func (s ServiceAccount) touches(tx journalTransaction) bool {
+func (s Service) touches(tx journalTransaction) bool {
 	for _, posting := range tx.Postings {
 		if s.owns(posting.Account) {
 			return true
@@ -74,42 +74,42 @@ func (s ServiceAccount) touches(tx journalTransaction) bool {
 	return false
 }
 
-func checkServiceTransactions(registry *CustomerRegistry, transactions []journalTransaction) error {
+func checkServiceTransactions(registry *AccountRegistry, transactions []journalTransaction) error {
 	if registry == nil {
 		return nil
 	}
-	for _, service := range registry.ServiceAccounts {
+	for _, service := range registry.Services {
 		for _, tx := range transactions {
 			if !service.touches(tx) {
 				continue
 			}
 			noncash := false
-			hasBank, onlyCustomerAccounts := false, true
+			hasBank, onlyServices := false, true
 			for _, posting := range tx.Postings {
 				if service.owns(posting.Account) {
 					if posting.Type != "RegularPosting" || posting.Date != nil || posting.Date2 != nil {
-						return fmt.Errorf("%s: customer postings require regular postings without separate posting dates", service.ID)
+						return fmt.Errorf("%s: account postings require regular postings without separate posting dates", service.ID)
 					}
 					if _, err := usdAmountsCents(posting.Amounts); err != nil {
-						return fmt.Errorf("%s: customer posting %w", service.ID, err)
+						return fmt.Errorf("%s: account posting %w", service.ID, err)
 					}
 					for _, amount := range posting.Amounts {
 						if presentJSON(amount.Cost) || presentJSON(amount.CostBasis) {
-							return fmt.Errorf("%s: customer postings cannot have commodity costs", service.ID)
+							return fmt.Errorf("%s: account postings cannot have commodity costs", service.ID)
 						}
 					}
 				} else if strings.HasPrefix(posting.Account, "Bank:") {
 					hasBank = true
 				} else {
 					noncash = true
-					customerAccount := false
-					for _, other := range registry.ServiceAccounts {
-						customerAccount = customerAccount || other.owns(posting.Account)
+					servicePosting := false
+					for _, other := range registry.Services {
+						servicePosting = servicePosting || other.owns(posting.Account)
 					}
-					onlyCustomerAccounts = onlyCustomerAccounts && customerAccount
+					onlyServices = onlyServices && servicePosting
 				}
 			}
-			if hasBank && onlyCustomerAccounts {
+			if hasBank && onlyServices {
 				noncash = false
 			}
 			through := ""
@@ -136,7 +136,7 @@ func checkServiceTransactions(registry *CustomerRegistry, transactions []journal
 	return nil
 }
 
-func serviceEvidence(service ServiceAccount, transactions []journalTransaction) ([]BillingEvidence, error) {
+func serviceEvidence(service Service, transactions []journalTransaction) ([]BillingEvidence, error) {
 	evidence := []BillingEvidence{}
 	ids := make(map[string]int)
 	for _, tx := range transactions {
@@ -175,9 +175,9 @@ func (d *RegistryDraft) CloseService(id, through string) error {
 	if !validServiceDate(through) || through < service.ServiceFrom {
 		return fmt.Errorf("through must be a valid date on or after service_from")
 	}
-	for i := range d.Registry.ServiceAccounts {
-		if d.Registry.ServiceAccounts[i].ID == id {
-			d.Registry.ServiceAccounts[i].ServiceThrough = &through
+	for i := range d.Registry.Services {
+		if d.Registry.Services[i].ID == id {
+			d.Registry.Services[i].ServiceThrough = &through
 		}
 	}
 	return nil
@@ -203,9 +203,9 @@ func (d *RegistryDraft) ConfirmServiceBilling(id, through, date, review string) 
 	if err := service.validateBillingConfirmation(); err != nil {
 		return err
 	}
-	for i := range d.Registry.ServiceAccounts {
-		if d.Registry.ServiceAccounts[i].ID == id {
-			d.Registry.ServiceAccounts[i].FinalBilling = service.FinalBilling
+	for i := range d.Registry.Services {
+		if d.Registry.Services[i].ID == id {
+			d.Registry.Services[i].FinalBilling = service.FinalBilling
 		}
 	}
 	return nil
@@ -217,7 +217,7 @@ type ServiceBalance struct {
 }
 
 type ServiceSettlement struct {
-	Service      ServiceAccount
+	Service      Service
 	AsOf         string
 	Balances     []ServiceBalance
 	BillingValid bool
@@ -251,7 +251,7 @@ func (b *Books) serviceBalance(account, asOf string) (int64, error) {
 
 func (b *Books) ServiceSettlement(id, asOf string) (ServiceSettlement, error) {
 	var status ServiceSettlement
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return status, err
 	}
@@ -311,31 +311,31 @@ func (s ServiceSettlement) String() string {
 	for _, balance := range s.Balances {
 		fmt.Fprintf(&out, "%s: $%s [%s]\n", balance.Role, formatCents(balance.Cents), balance.Account)
 	}
-	out.WriteString("Positive receivable is owed to the utility; negative liability is owed to the customer.\n")
+	out.WriteString("Positive receivable is owed to the utility; negative liability is owed to the account holder.\n")
 	out.WriteString("This review makes no financial posting and stores no financial status.\n")
 	return out.String()
 }
 
-func (b *Books) serviceDraft(id, date, reference string) (*Draft, ServiceAccount, Customer, error) {
-	var service ServiceAccount
-	var customer Customer
-	registry, err := b.Customers()
+func (b *Books) serviceDraft(id, date, reference string) (*Draft, Service, Account, error) {
+	var service Service
+	var holder Account
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
-		return nil, service, customer, err
+		return nil, service, holder, err
 	}
 	service, err = registry.Service(id)
 	if err != nil {
-		return nil, service, customer, err
+		return nil, service, holder, err
 	}
-	customer, err = registry.Customer(service.Customer)
+	holder, err = registry.Account(service.Account)
 	if err != nil {
-		return nil, service, customer, err
+		return nil, service, holder, err
 	}
 	if !validServiceDate(date) || !validRegistryText(reference) {
-		return nil, service, customer, fmt.Errorf("a valid posting date and explicit review/approval reference are required")
+		return nil, service, holder, fmt.Errorf("a valid posting date and explicit review/approval reference are required")
 	}
 	draft, err := b.NewDraft()
-	return draft, service, customer, err
+	return draft, service, holder, err
 }
 
 func previewServiceDraft(draft *Draft, entry Entry) (*Draft, string, error) {
@@ -350,7 +350,7 @@ func previewServiceDraft(draft *Draft, entry Entry) (*Draft, string, error) {
 }
 
 func (b *Books) ServiceAdjustmentDraft(id, date, through, amount, counteraccount, reference string) (*Draft, string, error) {
-	draft, service, customer, err := b.serviceDraft(id, date, reference)
+	draft, service, holder, err := b.serviceDraft(id, date, reference)
 	if err != nil {
 		return nil, "", err
 	}
@@ -362,20 +362,20 @@ func (b *Books) ServiceAdjustmentDraft(id, date, through, amount, counteraccount
 	if strings.HasPrefix(counteraccount, "Bank:") {
 		return nil, "", fmt.Errorf("a charge/credit cannot create a bank movement")
 	}
-	for _, other := range b.registry.ServiceAccounts {
+	for _, other := range b.registry.Services {
 		if other.owns(counteraccount) {
-			return nil, "", fmt.Errorf("a charge/credit cannot transfer another customer obligation")
+			return nil, "", fmt.Errorf("a charge/credit cannot transfer another account obligation")
 		}
 	}
 	return previewServiceDraft(draft, Entry{
-		Date: date, Payee: customer.Payee, Description: "Reviewed service charge/credit " + id, Reference: reference,
+		Date: date, Payee: holder.Payee, Description: "Reviewed service charge/credit " + id, Reference: reference,
 		comments: []string{"service-through: " + through},
 		Postings: []Posting{{service.ReceivableAccount, formatCents(cents)}, {counteraccount, formatCents(-cents)}},
 	})
 }
 
 func (b *Books) ServiceApplyDraft(id, role, amount, date, reference string) (*Draft, string, error) {
-	draft, service, customer, err := b.serviceDraft(id, date, reference)
+	draft, service, holder, err := b.serviceDraft(id, date, reference)
 	if err != nil {
 		return nil, "", err
 	}
@@ -407,14 +407,14 @@ func (b *Books) ServiceApplyDraft(id, role, amount, date, reference string) (*Dr
 		return nil, "", fmt.Errorf("application exceeds the available liability or outstanding receivable")
 	}
 	return previewServiceDraft(draft, Entry{
-		Date: date, Payee: customer.Payee, Description: "Approved " + role + " application " + id, Reference: reference,
+		Date: date, Payee: holder.Payee, Description: "Approved " + role + " application " + id, Reference: reference,
 		Postings: []Posting{{account, formatCents(cents)}, {service.ReceivableAccount, formatCents(-cents)}},
 	})
 }
 
 // ServiceRefundDraft allocates an actual recorded disbursement, never a planned refund.
 func (b *Books) ServiceRefundDraft(transaction, id, role string) (*Draft, string, error) {
-	registry, err := b.Customers()
+	registry, err := b.ReadAccountRegistry()
 	if err != nil {
 		return nil, "", err
 	}
@@ -508,7 +508,7 @@ func (b *Books) IssueClosingStatement(id, asOf string) (path string, err error) 
 				transactionTag(tx, "source"), transactionTag(tx, "bank-row"))
 		}
 	}
-	directory := filepath.Join(b.Config.Sources, "customer-statements", id)
+	directory := filepath.Join(b.Config.Sources, "account-statements", id)
 	for _, dir := range []string{b.Config.Sources, filepath.Dir(directory), directory} {
 		if err := ensureDirectory(dir); err != nil {
 			return "", err

@@ -5,7 +5,7 @@ transaction entry, journal review, strict validation, bank-statement
 reconciliation checkpoints, reports, and billing at operator-selected cutoffs. It does
 not issue recurring invoices or lock a fiscal year.
 The application uses ordinary local files and has no database, server, or
-browser. Customer and service-account workflows do not require a Watertown Pond.
+browser. Account and service-account workflows do not require a Watertown Pond.
 Keep the private filesystem workspace authoritative.
 
 ## Start a direct-file workspace
@@ -49,7 +49,7 @@ the complete original PDF through `bankstatementparser`, and opens the result
 for review. A failed extraction returns to the statement list and leaves the
 PDF pending; the inbox remains untouched.
 
-Customer setup, manual journal entry and reports do not need model
+Account setup, manual journal entry and reports do not need model
 credentials or a statement parser. New PDF extraction uses the configured
 `statement.python` and the dependencies in `requirements-statement.txt`, plus
 the configured model service. `WAT_STATEMENT_PYTHON` explicitly overrides the
@@ -87,13 +87,13 @@ The live books layout is fixed; the reference chart path is configured:
 - additional reference YAML files may be added to `chart_defs`; account numbers
   must remain unique across the merged definitions.
 - `books/accounts.journal` is generated from `accounts`, `billable_expenses`, `bank_accounts`, and
-  enabled registry-owned service accounts.
+  the enabled registry's service accounts and class revenue accounts.
 - `books/payees.journal` is an ordinary hledger journal containing native
   `payee NAME` directives. With `payee_registry: true`, it is generated from
   canonical names and aliases in `payees.yaml`; otherwise it remains manually
   maintained and may include other declaration journals.
-- `books/customers.journal`, when the customer registry is enabled, is generated
-  from customer names in `registry.yaml`. Do not edit it or duplicate those
+- `books/account-payees.journal`, when the account registry is enabled, is generated
+  from account names in `registry.yaml`. Do not edit it or duplicate those
   names in `books/payees.journal`.
 - `books/books.journal` is the generated hledger include file.
 - `manual_journal` names the active writable journal that receives ordinary
@@ -111,9 +111,9 @@ The live books layout is fixed; the reference chart path is configured:
 - each bank account receives a derived all-years journal, such as
   `books/bank-sbmc-0000.journal`.
 - `sources/statements` holds Wat-managed statement sources and caches.
-- `registry.yaml`, when enabled, holds customer/connection/service metadata.
+- `registry.yaml`, when enabled, holds account/connection/service metadata.
 - `payees.yaml`, when enabled, holds canonical counterparty names and explicit aliases.
-- `sources/customer-statements` holds immutable issued closing statements.
+- `sources/account-statements` holds immutable issued closing statements.
 
 Generated files carry a do-not-edit header and are refreshed when Wat opens the
 workspace. The generated account declarations include `commodity $` and declare
@@ -168,9 +168,9 @@ transaction starts with its recorded payee.
 
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
-canonical payee. Customer names still come from `registry.yaml` and
-`books/customers.journal`; do not duplicate them in the payee registry. Aliases
-cannot redirect a customer name to a different canonical name.
+canonical payee. Account names still come from `registry.yaml` and
+`books/account-payees.journal`; do not duplicate them in the payee registry. Aliases
+cannot redirect an account name to a different canonical name.
 
 The journal browser and `wat history --search "POWER ONLINE"` show canonical
 labels and match any registered alias. The unfiltered bank running balances
@@ -243,68 +243,169 @@ remain editable, and only Save records an entry. Model failures are displayed
 explicitly and allow manual entry. Esc cancels an in-progress request and opens
 the statement for manual review.
 
-## Customers and service accounts (direct files)
+## Accounts and services (direct files)
 
-Customer workflows do not require a Pond. Their authoritative metadata lives in
+Account workflows do not require a Pond. Their authoritative metadata lives in
 one private `registry.yaml`, alongside `wat.yaml`. It contains versioned YAML
-lists named `customers`, `connections`, and `service_accounts`; monetary balances
+lists named `accounts`, `connections`, and `services` (registry version 2); monetary balances
 remain exclusively in the hledger journals.
 
 Initialize the file, then separately enable it in your workspace configuration:
 
 ```sh
-go run ./cmd/wat --config wat/wat.yaml customer init
+go run ./cmd/wat --config wat/wat.yaml account init
 ```
 
 ```yaml
-customer_registry: true
+account_registry: true
 ```
 
 Initialization refuses to overwrite a registry and does not change configuration
 or journals. Once enabled, a missing, malformed, or symlinked registry is an
-error, not an empty customer list. Keep the registry in the private books'
+error, not an empty account list. Keep the registry in the private books'
 version-control and backup boundary, never the public application repository.
 
-Run `customer init` only once. If `registry.yaml` already exists and
-`customer_registry: true` is enabled, open the existing customer menu instead:
+Run `account init` only once. If `registry.yaml` already exists and
+`account_registry: true` is enabled, open the existing account menu instead:
 
 ```sh
-go run ./cmd/wat customer --config wat/wat.yaml
+go run ./cmd/wat account --config wat/wat.yaml
 ```
 
-A **customer** is the responsible party. Its name and billing address are
+An **account** identifies the responsible party. Its name and billing address are
 maintained in `registry.yaml`; Wat generates native hledger payee declarations
-in `books/customers.journal` and includes that file automatically. Names are
-generated for all retained customers, not just those with open service.
-A **connection** is the physical service point. A **service account** links them
-for an explicit date range. IDs are stable (`C-0001`, `CN-0001`, `SA-0001`);
-changing a mailing address does not rename ledger accounts. One customer may
+in `books/account-payees.journal` and includes that file automatically. Names are
+generated for all retained accounts, not just those with open service.
+A **connection** is the physical service point. A **service** links the two
+for an explicit date range. IDs are stable (`A-0001`, `C-0001`, `S-0001`);
+changing a mailing address does not rename ledger accounts. One account may
 have several connections. Responsibility periods on one connection cannot
 overlap; `service_through` is inclusive. Historical records remain in the
 registry. Closing ends responsibility, not the associated debt or refund
-obligation. The next occupant always receives a new service account.
+obligation. The next occupant always receives a new service.
 
-Create the records directly; no separate customer payee declaration is needed:
+#### Browse current links and balances
+
+From the repository root, open either side of the read-only directory:
 
 ```sh
-wat customer add --payee "Example Customer" \
+go run ./cmd/wat --config wat/wat.yaml connection browse
+go run ./cmd/wat --config wat/wat.yaml account browse A-0002
+go run ./cmd/wat --config wat/wat.yaml connection browse C-0005 --as-of 2022-03-31 --plain
+```
+
+By connection, see the responsible account and service; by account, see the
+current connections, their separate balances, and totals by role. **Enter**
+opens a record or follows the selected link to the other side. **a** and **c**
+switch lists; **Esc** returns to the list and **q** exits the directory. In
+the Accounts / services menu, **1** and **2** open the same views. `--plain`
+or redirected stdout prints the listing without the TUI.
+
+The default is today; `--as-of` uses that day inclusively for both service
+responsibility and posted ledger balances. Vacant connections and accounts
+with no active service are shown explicitly. Receivables, credits and deposits
+are signed USD, not netted together. Zero does **not** establish payment.
+Only active services contribute to these totals. Use `account show`,
+`connection show` or `service statement` for historical services, including
+debt retained by a former occupant.
+
+#### Updating an existing registry by hand
+
+Stop Wat and back up your private workspace. There is no migration command,
+and `account init` is for new workspaces only. Change `customer_registry: true`
+to `account_registry: true` in `wat.yaml` (keep its configuration version).
+In **`registry.yaml` only**, set `version: 2` and update records by type:
+
+| Old field or ID | New field or ID |
+|---|---|
+| `customers` list; record `id: C-0001` | `accounts` list; `id: A-0001` |
+| `connections` list; record `id: CN-0001` | `connections` list; `id: C-0001` |
+| `service_accounts` list; record `id: SA-0001` | `services` list; `id: S-0001` |
+| Within a service: `customer: C-0001`, `connection: CN-0001` | `account: A-0001`, `connection: C-0001` |
+
+Keep the numeric suffixes, classes, dates and links to the **same records**.
+Do not globally replace `C-`: its meaning changed. **Leave `receivable_account`,
+`credit_account` and `deposit_account` values byte-for-byte unchanged**, even
+when a path contains `Customers:SA-0001`. The registry keys identify records;
+the ledger account paths carry the balances. Do not rename those paths in
+`wat.yaml` or rewrite postings, billing markers, confirmation evidence or
+issued statements. Update ID arguments in scripts, including `--weight
+C-0009=0`, `--to S-0001=…`, and any `revenue_by_connection` keys in legacy
+billing policies. The old registry schema, CLI names and selectors are not aliases.
+
+Reopen with `wat account list`, `wat connection list` and `wat service list`
+to verify the links and refresh generated files. `wat accounts` (plural)
+still lists *ledger posting accounts*. Run `wat check` and compare
+`wat service statement S-0001 --as-of YYYY-MM-DD` to the pre-edit balance
+at the same date. The new generated `books/account-payees.journal` replaces
+the old master include of `books/customers.journal`; do not rename a transaction
+journal. Previously issued statements remain in their original directories.
+
+#### Connection billing classes
+
+For shared revenue accounts, add an undated `billing_classes` mapping to the
+private `registry.yaml`, and add a single `billing_class` to **each existing
+connection record**. Example excerpt (retain the other records and fields):
+
+```yaml
+billing_classes:
+  normal: Income:460.100:Water-Service
+  commercial: Income:460.200:Commercial
+connections:
+  - id: C-0001
+    name: Example shop
+    service_address: {lines: [Market Street]}
+    billing_class: commercial
+```
+
+Classes belong to the physical connection, not its current occupant. They
+choose the revenue credit only. The debit and subsequent receipt allocation
+still use the responsible service's `141` receivable. Two normal connections
+can share an income account and still have independent balances. An undated
+class applies to every reconstructed period for that connection; changing
+metadata does not rewrite posted entries.
+
+Class names are not hard-coded. Use chart-valid `Income:460.xxx:…` accounts
+for unmetered water; later you can add a class such as `metered_normal:
+Income:470.100:Metered-Water` when appropriate. This routes revenue, not
+meter readings or usage-based rates. Neither a commercial nor a metered
+class implies a different weight. Do not repoint an existing unmetered class
+to `470` for a later conversion: this undated mapping does not encode when
+metered service began. `wat connection show C-0001 --as-of 2022-07-08`
+shows the connection's service activity and balances.
+
+To migrate, back up the private files and stop Wat. Define all classes and
+assign them to all connections together; unknown or missing classes are
+errors. Remove `billing.revenue_account` and `billing.revenue_by_connection`
+from `wat.yaml` (keep `billing.bill_from`), and leave service dates unchanged
+unless separately correcting responsibility. Reopen normally (`wat connection
+list`) to refresh declarations before using the read-only billing commands.
+Registries without classes retain the legacy policy-based revenue settings.
+
+Create the records directly; no separate account payee declaration is needed:
+
+```sh
+wat account add --payee "Example Account" \
   --address "100 Example Street" --address "Exampletown, CA 00000"
-wat connection add --name "Example house" --address "100 Example Street"
-wat service open --customer C-0001 --connection CN-0001 --from 2026-07-01
+wat connection add --name "Example house" --address "100 Example Street" --billing-class normal
+wat service open --account A-0001 --connection C-0001 --from 2026-07-01
 ```
 
 These examples assume `wat` is installed and the workspace is the current
 directory; otherwise use `go run ./cmd/wat --config wat/wat.yaml` as above.
-The `--payee` flag sets the customer's transaction name in the registry.
-Use `customer list`, `connection list`, and `service list` to look up IDs.
-`customer edit ID --address ...` updates mailing information; `connection edit`
+The `--payee` flag sets the account's transaction name in the registry.
+Use `account list`, `connection list`, and `service list` to look up IDs.
+`account edit ID --address ...` updates mailing information; `connection edit`
 updates the name or service address. Names must match exactly and unambiguously,
 or select the record by ID.
-Changing a customer name updates its generated declaration, not historical
+When class mappings are enabled, select one in the connection form or use
+`--billing-class NAME` on `connection add` (required) or `connection edit`.
+Omit that flag in a legacy workspace without class mappings.
+Changing an account name updates its generated declaration, not historical
 transaction descriptions. Old payee names still used by transactions must
 remain declared.
 
-Opening service normally creates `Asset:141.000:Customers:SA-0001`. Use
+Opening service normally creates `Asset:141.000:Accounts:S-0001`. Use
 `--receivable ACCOUNT` only to explicitly adopt an appropriate existing `141`
 account after reviewing its history. Optional `--credit ACCOUNT` and
 `--deposit ACCOUNT` select approved liability accounts; the latter must map to
@@ -313,10 +414,10 @@ Distinct service accounts cannot own overlapping ledger account subtrees.
 Declarations are generated from configured accounts and the registry together;
 do not edit `books/accounts.journal`.
 
-In the TUI, choose **Customers / service accounts (c)** for setup, edits, and
+In the TUI, choose **Accounts / services (a)** for setup, edits, and
 reports. Address inputs use semicolons to separate address lines. Each F2 saves
 one authoritative file immediately. Cancelling a later step does not undo an
-earlier registry save. Registry saves refresh the derived account and customer
+earlier registry save. Registry saves refresh the derived account and account
 declarations without editing `books/payees.journal`. Missing or outdated
 generated declarations are also rebuilt when Wat opens the workspace;
 if that refresh fails, Wat reports that metadata was saved and blocks further
@@ -359,7 +460,7 @@ account for the full interval; the monthly breakdown does not split the bill.
 For nonbank assets and liabilities it shows debit and credit counts plus
 opening/change/closing balances. CPUC 3xx plant accounts are omitted from this
 worksheet, not from the books. Those balances are for
-review, not amounts passed through to customers. A debit to operator expense
+review, not amounts passed through to accounts. A debit to operator expense
 and credit to the operator payable counts as an expense in the month it is
 posted. A later payment debiting the payable does not bill the expense again.
 Review debit balances on payables, missing accruals, prepaid insurance and
@@ -383,20 +484,21 @@ billable_expenses:
   - Expense:650.200:Operations:Operator
 billing:
   bill_from: "2021-10"
-  revenue_account: Income:460.100:Water-Service
-  # Optional: revenue_by_connection: {CN-0002: Income:460.200:Commercial}
 ```
 
 The split alone is enough for `billing review`: until `billing.bill_from` is
 set, it shows *selected expenses*, not a time-qualified billing base. To
-`close`, also set the first billable month and reviewed income account under
-`billing`. With neither billing setting nor a split, old workspaces continue
+`close`, also set the first billable month and configure [class revenue
+accounts in the registry](#connection-billing-classes), or use the legacy
+`billing.revenue_account` if the registry has no classes.
+With neither billing setting nor a split, old workspaces continue
 to show the unclassified worksheet; no expenses become billable by default.
 Moving an existing account between lists does not change transactions.
 
 For a historical scenario, pass a [standalone policy](examples/billing-policy.yaml)
-to either command. It replaces the workspace billing selections and settings
-for that invocation only; nothing is merged or written back. For example:
+to either command. It replaces the workspace expense selections and effective
+month for that invocation only. Registry classes still select the income
+account: do not specify competing revenue settings in the override. For example:
 
 ```sh
 go run ./cmd/wat --config wat/wat.yaml billing review --from 2021-01-15 --through 2021-12-31 \
@@ -421,14 +523,7 @@ scope.
 The old CSV expense totals, V1 billing estimates and bank deposits are **not**
 inputs to these calculations.
 
-With the customer registry enabled, preview the proposed hledger journal
-(example weights and markup, not historical rates):
-
-```sh
-go run ./cmd/wat --config wat/wat.yaml billing close --from 2021-01-15 --through 2021-12-31 \
-  --margin-percent 5 \
-  --default-weight 1 --weight CN-0002=2 --unbilled-weight 1
-```
+For a complete command sequence, see [Post the first irregular bill](#post-the-first-irregular-bill).
 
 **Previewing does not advance coverage.** For a hypothetical reconstruction,
 add `--output /private/path/2021-12.journal` to create a new file outside
@@ -459,7 +554,7 @@ without charging anyone. An explicit weight for a vacant connection also
 stays unassigned. No share is silently transferred to a later occupant.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,
 even if the review spans the start of billing. At a move, use the outgoing
-service's last day as the cutoff. Continuing customers accumulate charges on
+service's last day as the cutoff. Continuing accounts accumulate charges on
 their existing receivables; the next occupant gets a different service account.
 Wat does not prorate one pool across two occupants; if a weighted service
 changes within the billable interval, split the interval at that boundary.
@@ -475,30 +570,109 @@ nonoverlapping cutoffs. For example, `hledger -f oct.journal -f nov.journal
 -f dec.journal balance 'acct:^Asset:141\.' --flat` totals those files by
 service. Compare the **sum
 over the invoice's full coverage** to the actual new charge, not its balance
-forward or the customer's payments. Calculated minus originally charged is
+forward or the account's payments. Calculated minus originally charged is
 the underbilling (positive) or overbilling (negative) under the selected
 policy. Do not book the reconstructed gross charge on top of a charge already
 recorded; a reconciled difference is a separate, reviewed adjustment.
 
+### Post the first irregular bill
+
+This example covers **January 15, 2021 through March 31, 2022**, in one
+close, not one close per month. It posts assessments to account receivables;
+it does not send invoices, record a deposit, or write off a balance.
+For a reconstruction, reconcile previously issued bills and any charges
+already in the ledger before deciding what to post.
+
+**Prepare the live workspace.** Back up or checkpoint the private books.
+Keep `account_registry: true` and the reviewed `billable_expenses` in
+`wat/wat.yaml`. For this example the workspace billing settings are:
+
+```yaml
+billing:
+  bill_from: "2021-01"
+```
+
+In `registry.yaml`, use the [shared class map](#connection-billing-classes):
+assign `commercial` to the commercial connection and `normal` to each
+ordinary connection. This does not assign a per-connection revenue number.
+
+`bill_from` selects the first eligible **month**; `--from` below selects the
+exact first **day**. Check `service_from` in `wat/registry.yaml` for the
+opening cohort. If the import used the first regular billing cycle instead
+of the start of actual service responsibility, correct only the verified
+opening records with Wat stopped, then inspect the private diff. There is
+no CLI command to edit an existing service start. Keep service IDs, later
+move-ins and ownership changes intact. If responsibility really changed
+within this interval, split the billing period rather than backdating anyone.
+
+**Preview.** From the repository root (one level above `wat/`), run:
+
+```sh
+watbook() { go run ./cmd/wat --config wat/wat.yaml "$@"; }
+watbook service list
+watbook billing review --plain --from 2021-01-15 --through 2022-03-31
+
+first_bill() {
+  watbook billing close --from 2021-01-15 --through 2022-03-31 \
+    --margin-percent 0 --default-weight 1 --weight C-0009=0 \
+    --unbilled-weight 5 "$@"
+}
+first_bill
+```
+
+The review should show **no applied cutoff**. Inspect the close preview's
+`Billable cost`, every `C-…` to `S-…` assignment, and `Assessed` and
+`unassigned` totals. With nine opening connections in this example, eight
+have one share each, `C-0009` has zero, and five shares remain unbilled:
+**13 shares in the denominator, eight receivable entries**. With zero markup,
+assessed plus unassigned must equal billable cost. Check each debit to the
+service's `141` account and the corresponding revenue credit. No part of the
+five unbilled shares should appear as account debt. Stop if the preview
+leaves early costs outside the allocation unexpectedly or identifies a move.
+
+**Apply once, after review.** Copy the `Review token:` value from that
+**live close preview**, not from `billing review`, an old export or a test
+copy. Run the same command with just the token added:
+
+```sh
+first_bill --apply 'PASTE_LIVE_REVIEW_TOKEN_HERE'
+```
+
+If the token does not match, run `first_bill` again and review the new
+preview. On success Wat prints the recovery-copy path and next unbilled day.
+Verify both the cutoff and a service balance:
+
+```sh
+watbook billing review --plain --through 2022-04-01
+watbook service statement S-0001 --as-of 2022-03-31
+```
+
+The next unbilled day should be **April 1, 2022**. For the next close, omit
+`--from`, supply the new `--through`, and review the weights and margin for
+that period. A later combined deposit is a [separate receipt allocation](#allocate-an-existing-deposited-payment):
+record the bank row once and credit only the services that actually paid.
+Unbilled shares need no receivable write-off; reconcile actual invoices and
+receipts before recording any adjustment to an account's balance.
+
 ### Allocate an existing deposited payment
 
 Open the original bank-statement row or working journal entry. Focus its
-**nonbank** posting row and press **F3** to choose a service account and accounting
+**nonbank** posting row and press **F3** to choose a service and accounting
 role. This changes only the account; review the amount and classification before
-F2. Account completion also searches customer names, connection addresses, and
+F2. Account completion also searches account names, connection addresses, and
 service IDs. Existing split-posting controls support combined receipts.
 
 For a simple recorded receipt, the CLI provides a preview-first equivalent:
 
 ```sh
-wat service allocate TRANSACTION-ID --to SA-0001=100.00
-wat service allocate TRANSACTION-ID --to SA-0001=100.00 --save
+wat service allocate TRANSACTION-ID --to S-0001=100.00
+wat service allocate TRANSACTION-ID --to S-0001=100.00 --save
 # A combined deposit:
-wat service allocate TRANSACTION-ID --to SA-0001=60.00 --to SA-0002=40.00
+wat service allocate TRANSACTION-ID --to S-0001=60.00 --to S-0002=40.00
 ```
 
 The default role is receivable; explicitly select an approved liability with
-`--to SA-0001:credit=100.00` or `--to SA-0001:deposit=100.00`. Every allocation
+`--to S-0001:credit=100.00` or `--to S-0001:deposit=100.00`. Every allocation
 must be positive and the sum must equal the original bank receipt. This command
 replaces the receipt's credit counterpostings, not its bank posting, and previews
 the entire revised transaction. Receipts containing debit-side fees or other
@@ -510,20 +684,20 @@ workflow before revision.
 Do not treat a bank deposit as automatically earned revenue or a security
 deposit. Review existing charges before crediting receivables; use an explicitly
 approved liability treatment for advances. No opening balance or missing charge
-is invented by customer setup or allocation.
+is invented by account setup or allocation.
 
-### Customer statements
+### Account statements
 
 ```sh
-wat service statement SA-0001 --from 2026-07-01 --as-of 2026-11-16
-wat customer show C-0001 --as-of 2026-11-16
-wat connection show CN-0001 --as-of 2026-11-16
+wat service statement S-0001 --from 2026-07-01 --as-of 2026-11-16
+wat account show A-0001 --as-of 2026-11-16
+wat connection show C-0001 --as-of 2026-11-16
 ```
 
 Reports are read-only text, using hledger's opening balances, dated registers,
 and closing balances. The end date is inclusive; the default start is the
 service start (or the as-of date for service not yet begun). Earlier postings
-remain in the opening balance. Customer/connection reports keep each service
+remain in the opening balance. Account/connection reports keep each service
 account and liability separate, rather than silently transferring or netting
 balances. A credit balance needs review; neither a zero balance nor this report
 certifies complete billing or final settlement. Use the explicit lifecycle steps
@@ -532,20 +706,20 @@ below for closing statements; PDF output remains deferred.
 ### Close service and review settlement
 
 ```sh
-wat service close SA-0001 --through 2026-11-16
-wat service settle SA-0001 --as-of 2026-11-16
+wat service close S-0001 --through 2026-11-16
+wat service settle S-0001 --as-of 2026-11-16
 ```
 
 `close` saves only the inclusive end date in `registry.yaml`. It neither zeros
-balances nor transfers them to a new occupant. A new service account at that
+balances nor transfers them to a new occupant. A new service at that
 connection may start the following day. The application does not reopen closed
-service, change a saved end date, or reassign its customer/ledger accounts.
+service, change a saved end date, or reassign its account/ledger accounts.
 `settle` is a read-only review, not a financial posting or a stored status flag.
 
 Save any reviewed final charge or credit as a separate journal step:
 
 ```sh
-wat service adjust SA-0001 --date 2026-11-17 --through 2026-11-16 \
+wat service adjust S-0001 --date 2026-11-17 --through 2026-11-16 \
   --amount 25.00 --account Income:460.100:Service \
   --reference "Approved final-charge calculation and service coverage"
 # Inspect the preview, then repeat with --save.
@@ -555,14 +729,14 @@ Amounts and counteraccounts are explicit operator decisions: positive amounts
 increase receivables, negative amounts credit them. Wat does not calculate
 proration, interest, vacancy responsibility, or write-offs. The example income
 account must already be declared and appropriate to the approved treatment.
-The adjustment helper cannot create bank movements or transfer customer debt.
+The adjustment helper cannot create bank movements or transfer account debt.
 
 Later-posted noncash charges/adjustments require a transaction-level
 `; service-through: YYYY-MM-DD` tag within the closed service period. The helper
 adds it; the ordinary ledger editor can also supply it. Unsupported postclosure
 charges are rejected, including when attempting to close an account with such
 entries already present. Later receipts, actual refunds, and applications
-between that service account's own roles remain possible. Customer postings
+between that service account's own roles remain possible. Account postings
 must use exact USD regular postings without commodity costs or separate posting
 dates.
 
@@ -570,9 +744,9 @@ After reviewing all service coverage and saved financial activity, separately
 confirm billing completion:
 
 ```sh
-wat service confirm-billing SA-0001 --through 2026-11-16 --date 2026-11-17 \
+wat service confirm-billing S-0001 --through 2026-11-16 --date 2026-11-17 \
   --review "Reviewed full service coverage, final charge and approved policy evidence"
-wat service settle SA-0001 --as-of 2026-11-17
+wat service settle S-0001 --as-of 2026-11-17
 ```
 
 This registry save records the covered end date, review date and explanation,
@@ -596,7 +770,7 @@ An application needs an explicitly configured liability role, an approved
 reference, sufficient liability, and sufficient outstanding receivable:
 
 ```sh
-wat service apply SA-0001 --role deposit --amount 20.00 --date 2026-11-18 \
+wat service apply S-0001 --role deposit --amount 20.00 --date 2026-11-18 \
   --reference "Approved deposit application; policy/evidence reference"
 # Review, then repeat with --save. Use --role credit for an approved credit liability.
 ```
@@ -610,7 +784,7 @@ through the existing bank-statement/manual workflow, then allocate that recorded
 payment:
 
 ```sh
-wat service refund SA-0001 --transaction EXISTING-DISBURSEMENT-ID --role deposit
+wat service refund S-0001 --transaction EXISTING-DISBURSEMENT-ID --role deposit
 # Review, then repeat with --save.
 ```
 
@@ -625,13 +799,13 @@ until explicitly reopened. Reconfirm final billing after saved activity.
 ### Issue a closing statement
 
 ```sh
-wat service statement SA-0001 --as-of 2026-11-18 --issue
+wat service statement S-0001 --as-of 2026-11-18 --issue
 ```
 
 Issuance requires closed service and valid billing confirmation; debt or a refund
 may still be outstanding and is shown explicitly. It writes a complete,
 read-only text artifact to
-`sources/customer-statements/SA-0001/statement-0001.txt`. Subsequent issues use
+`sources/account-statements/S-0001/statement-0001.txt`. Subsequent issues use
 new numbered files and never overwrite an earlier issue. Include this private
 directory in backups and version control.
 
@@ -652,15 +826,15 @@ claim. These tools enforce bookkeeping constraints, not tariff approval.
 
 ### Private rollout, checkpoints and restore
 
-Customer workflows and failure cases are covered by automated unit and
+Account workflows and failure cases are covered by automated unit and
 integration tests; a manual rehearsal or private-copy pilot is not required.
 Use the existing direct-file installation with operator-managed private Git
 checkpoints and review saved changes there. Initializing a registry does not import old
-customer identities or reconstruct balances. Review the customer, connection,
+account identities or reconstruct balances. Review the account, connection,
 service dates and any adopted `141`/liability accounts yourself. Do not run
-another `customer init` over an existing registry or fabricate opening entries
+another `account init` over an existing registry or fabricate opening entries
 to make an adoption balance. Workspace copies are an optional recovery aid, not
-a prerequisite for using the customer commands.
+a prerequisite for using the account commands.
 
 Stop Wat and other workspace writers before making a backup or Git checkpoint.
 A closed account with debt, an unapplied deposit, or a stale billing
@@ -702,9 +876,9 @@ From the application checkout, open the copy explicitly:
 
 ```sh
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml check
-go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml customer list
-go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service settle SA-0001 --as-of 2026-11-18
-go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service statement SA-0001 --as-of 2026-11-18
+go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml account list
+go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service settle S-0001 --as-of 2026-11-18
+go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service statement S-0001 --as-of 2026-11-18
 hledger --no-conf -f /private/restores/wat-0001/books/books.journal balance
 ```
 
@@ -1286,7 +1460,7 @@ Enter the actual transaction date in `YYYY-MM-DD` form. Enter the payee,
 description/memo, reference, and source reference. The form renders new entries
 as `PAYEE | MEMO`; `wat check` also accepts native descriptions without a memo.
 The payee must be declared in the books, either manually in `books/payees.journal`
-or automatically from the customer registry in `books/customers.journal`.
+or automatically from the account registry in `books/account-payees.journal`.
 Every saved entry also receives a stable random `id` tag. Reference/source tags cannot contain
 commas; fields cannot contain control characters. Payee/description cannot
 contain journal delimiters `;` or `|`.

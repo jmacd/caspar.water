@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	booksDirectory        = "books"
-	masterJournal         = "books.journal"
-	chartJournal          = "chart.journal"
-	accountsJournal       = "accounts.journal"
-	payeesJournal         = "payees.journal"
-	customerPayeesJournal = "customers.journal"
-	manualJournal         = "manual.journal"
-	sourcesDirectory      = "sources"
+	booksDirectory       = "books"
+	masterJournal        = "books.journal"
+	chartJournal         = "chart.journal"
+	accountsJournal      = "accounts.journal"
+	payeesJournal        = "payees.journal"
+	accountPayeesJournal = "account-payees.journal"
+	manualJournal        = "manual.journal"
+	sourcesDirectory     = "sources"
 )
 
 var (
@@ -42,14 +42,14 @@ type Config struct {
 	ChartDefPaths          []string            `yaml:"chart_defs,omitempty"`
 	ManualJournalPath      string              `yaml:"manual_journal,omitempty"`
 	HistoricalJournalPaths []string            `yaml:"historical_journals,omitempty"`
-	CustomerRegistry       bool                `yaml:"customer_registry,omitempty"`
+	AccountRegistry        bool                `yaml:"account_registry,omitempty"`
 	PayeeRegistry          bool                `yaml:"payee_registry,omitempty"`
 	Statement              StatementConfig     `yaml:"statement"`
 	Journal                string              `yaml:"-"`
 	ChartDefs              []string            `yaml:"-"`
 	LocalAccounts          string              `yaml:"-"`
 	Payees                 string              `yaml:"-"`
-	CustomerPayees         string              `yaml:"-"`
+	AccountPayees          string              `yaml:"-"`
 	ManualJournal          string              `yaml:"-"`
 	HistoricalJournals     []string            `yaml:"-"`
 	Sources                string              `yaml:"-"`
@@ -176,7 +176,7 @@ func LoadConfig(path string) (Config, error) {
 	cfg.Journal = filepath.Join(books, masterJournal)
 	cfg.LocalAccounts = filepath.Join(books, accountsJournal)
 	cfg.Payees = filepath.Join(books, payeesJournal)
-	cfg.CustomerPayees = filepath.Join(books, customerPayeesJournal)
+	cfg.AccountPayees = filepath.Join(books, accountPayeesJournal)
 	manualPath := cfg.ManualJournalPath
 	if manualPath == "" {
 		manualPath = filepath.Join(booksDirectory, manualJournal)
@@ -231,6 +231,9 @@ func LoadConfig(path string) (Config, error) {
 	journals := map[string]bool{
 		cfg.Journal:       true,
 		cfg.LocalAccounts: true,
+	}
+	if cfg.AccountRegistry {
+		journals[cfg.AccountPayees] = true
 	}
 	if journals[cfg.ManualJournal] {
 		return cfg, fmt.Errorf("manual_journal conflicts with a generated workspace journal")

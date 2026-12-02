@@ -49,9 +49,9 @@ func TestPayeeRegistryRejectsAmbiguousAliases(t *testing.T) {
 		})
 	}
 	_, err := decodePayeeRegistry([]byte(valid), []string{"POWER ONLINE"})
-	require.ErrorContains(t, err, "conflicts with customer")
+	require.ErrorContains(t, err, "conflicts with account")
 	registry, err := decodePayeeRegistry([]byte(valid), []string{"Power company"})
-	require.NoError(t, err, "a customer and vendor may share the same canonical name")
+	require.NoError(t, err, "an account and vendor may share the same canonical name")
 	books := &Books{payeeRegistry: registry}
 	books.Config.Statement.TransactionPrompts = []StatementTransactionPrompt{
 		{Payee: "Power company", Prompt: "First rule"},
@@ -162,21 +162,21 @@ func TestPayeeAliasesApplyToStatementDraftsNotBankEvidence(t *testing.T) {
 	require.True(t, statuses[1].Recorded, "canonical naming must preserve the original bank-row match")
 }
 
-func TestPayeeRegistryDoesNotDuplicateOrRedirectCustomers(t *testing.T) {
-	books := enableTestPayees(t, customerFixture(t))
+func TestPayeeRegistryDoesNotDuplicateOrRedirectAccounts(t *testing.T) {
+	books := enableTestPayees(t, accountFixture(t))
 	registry, err := books.Payees()
 	require.NoError(t, err)
-	require.NotContains(t, registry.declarations(), "Example Customer")
-	_, _, err = books.AddPayeeAlias("Electric company", "Example Customer")
-	require.ErrorContains(t, err, "conflicts with customer")
+	require.NotContains(t, registry.declarations(), "Example Account")
+	_, _, err = books.AddPayeeAlias("Electric company", "Example Account")
+	require.ErrorContains(t, err, "conflicts with account")
 	_, _, err = books.AddPayeeAlias("Electric company", "POWER ONLINE")
 	require.NoError(t, err)
 	draft, err := books.NewRegistryDraft()
 	require.NoError(t, err)
-	_, err = draft.AddCustomer("POWER ONLINE", []string{"Example address"})
+	_, err = draft.AddAccount("POWER ONLINE", []string{"Example address"})
 	require.NoError(t, err)
 	_, err = draft.Save()
-	require.ErrorContains(t, err, "conflicts with customer")
+	require.ErrorContains(t, err, "conflicts with account")
 	require.NoError(t, books.Check())
 }
 
@@ -205,7 +205,7 @@ func TestPayeeAliasesMatchHistoryWithoutGuessingAccounts(t *testing.T) {
 
 func TestPayeeAliasHistorySearchInTerminal(t *testing.T) {
 	books := payeeAliasFixture(t)
-	frame, key := customerTestTerminal(t, books, func(ui *terminal) { ui.journalEntries() })
+	frame, key := registryTestTerminal(t, books, func(ui *terminal) { ui.journalEntries() })
 	require.Contains(t, frame.text, "Electric company")
 	require.NotContains(t, frame.text, "POWER ONLINE")
 	key(tcell.KeyRune, '/')
