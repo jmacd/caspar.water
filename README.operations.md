@@ -47,7 +47,7 @@ and builds the Noyo Harbor subsite from it.
 | File | Purpose |
 |------|---------|
 | `config/scripts/pond.sh` | Podman wrapper — runs `pond` in a container with the right volumes, env, and image |
-| `config/scripts/run.sh` | Systemd timer entrypoint — dispatches by pond type (git-pull/ingest/collect/pull/sitegen) |
+| `config/scripts/run.sh` | Systemd timer entrypoint — dispatches by pond type (git-pull/ingest/collect/pull/sitegen). When a site step fails, it republishes the last successful pages with current pond statuses and a "Site build" alarm, runs maintenance, and exits 1 |
 | `config/scripts/reset.sh` | Erases a staging S3 bucket for an instance — reads credentials from an env file |
 | `config/systemd/pond@.service` | Systemd template unit — runs `run.sh %i` for each instance |
 

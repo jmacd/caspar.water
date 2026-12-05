@@ -45,6 +45,61 @@ case "${TYPE}" in
         ;;
 esac
 
+# Site build steps run through site_step. After the first failure it skips the
+# remaining build steps, and the site case republishes the last successful
+# pages with current pond statuses and a failing "Site build" check.
+# Maintenance still runs, and the script then exits non-zero.
+SITE_FAILURE=""
+site_step() {
+    local name=$1 rc
+    shift
+    if [ -n "${SITE_FAILURE}" ]; then
+        return 0
+    fi
+    set +e
+    "$@"
+    rc=$?
+    set -e
+    if [ "${rc}" -ne 0 ]; then
+        SITE_FAILURE="${name} exited ${rc}"
+        echo "ERROR: site step '${name}' failed (rc=${rc})" >&2
+    fi
+}
+
+# Adds this run's "Site build" check to a published site report, dates the
+# report to this run, and derives its state with the rule of Watertown's
+# monitor. The status page shows the check as an alarm while builds fail and as
+# stale when publication stops.
+add_site_build_check() {
+    python3 - "$@" <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+
+path, failure = sys.argv[1:]
+with open(path, encoding="utf-8") as report:
+    status = json.load(report)
+now = datetime.now(timezone.utc)
+when = now.strftime("%Y-%m-%d %H:%M UTC")
+if failure:
+    state = "alarm"
+    description = (f"The site build failed at {when}: {failure}. This site shows "
+                   "the last successful build with current pond statuses.")
+else:
+    state = "healthy"
+    description = f"The site build completed at {when}."
+status["checks"].append(
+    {"label": "Site build", "description": description, "href": "/", "state": state})
+states = {check["state"] for check in status["checks"]}
+status["state"] = ("alarm" if "alarm" in states
+                   else "unknown" if "unknown" in states else "healthy")
+status["generated_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(path, "w", encoding="utf-8") as report:
+    json.dump(status, report, indent=2)
+    report.write("\n")
+PY
+}
+
 case "${TYPE}" in
     noyo)
         ${EXE} "${INSTANCE}" run /laketech/data pull
@@ -67,47 +122,67 @@ case "${TYPE}" in
         exit 2
         ;;
     site)
-        ${EXE} "${INSTANCE}" run /content pull
-        ${EXE} "${INSTANCE}" run /templates pull
-        ${EXE} "${INSTANCE}" run /img pull
-        ${EXE} "${INSTANCE}" run /assets pull
-        ${EXE} "${INSTANCE}" run /history-src pull
+        site_step "content pull" "${EXE}" "${INSTANCE}" run /content pull
+        site_step "templates pull" "${EXE}" "${INSTANCE}" run /templates pull
+        site_step "img pull" "${EXE}" "${INSTANCE}" run /img pull
+        site_step "assets pull" "${EXE}" "${INSTANCE}" run /assets pull
+        site_step "history-src pull" "${EXE}" "${INSTANCE}" run /history-src pull
         # A migrated pond may be published from its copied snapshot before its
         # remote URL watermarks are safely transferred.  This is a temporary,
         # explicit cutover mode; normal scheduled instances always pull.
         if [ "${SKIP_REMOTE_PULLS:-0}" != "1" ]; then
-            ${EXE} "${INSTANCE}" pull water
-            ${EXE} "${INSTANCE}" pull noyo
-            ${EXE} "${INSTANCE}" pull septic
+            site_step "water pull" "${EXE}" "${INSTANCE}" pull water
+            site_step "noyo pull" "${EXE}" "${INSTANCE}" pull noyo
+            site_step "septic pull" "${EXE}" "${INSTANCE}" pull septic
         fi
         # Build site with atomic deploy
         DEPLOY_BASE="${SITE_DEPLOY_BASE:-${BASE_DIR}/www/${INSTANCE}}"
         TIMESTAMP=$(date +%Y%m%d-%H%M%S)
         DEPLOY_DIR="${DEPLOY_BASE}/build-${TIMESTAMP}"
-        mkdir -p "${DEPLOY_DIR}"
-        # Seed every site's data/ from the previous build so the parent and
-        # subsites can reconcile per-partition. Unchanged partitions are reused
-        # as hardlinks and changed partitions are published via
-        # temp-then-rename, never modified through a shared inode.
         CURRENT_DIR=$(readlink -f "${DEPLOY_BASE}/current" 2>/dev/null || true)
-        if [ -n "${CURRENT_DIR}" ] && [ -d "${CURRENT_DIR}" ]; then
-            while IFS= read -r -d '' DATA_DIR; do
-                RELATIVE_DATA_DIR=${DATA_DIR#"${CURRENT_DIR}/"}
-                DEST_DATA_DIR="${DEPLOY_DIR}/${RELATIVE_DATA_DIR}"
-                mkdir -p "$(dirname "${DEST_DATA_DIR}")"
-                cp -al "${DATA_DIR}" "${DEST_DATA_DIR}"
-            done < <(
-                find -H "${CURRENT_DIR}" -type d -name data -prune -print0
-            )
+        if [ -z "${SITE_FAILURE}" ]; then
+            mkdir -p "${DEPLOY_DIR}"
+            # Seed every site's data/ from the previous build so the parent and
+            # subsites can reconcile per-partition. Unchanged partitions are
+            # reused as hardlinks and changed partitions are published via
+            # temp-then-rename, never modified through a shared inode.
+            if [ -n "${CURRENT_DIR}" ] && [ -d "${CURRENT_DIR}" ]; then
+                while IFS= read -r -d '' DATA_DIR; do
+                    RELATIVE_DATA_DIR=${DATA_DIR#"${CURRENT_DIR}/"}
+                    DEST_DATA_DIR="${DEPLOY_DIR}/${RELATIVE_DATA_DIR}"
+                    mkdir -p "$(dirname "${DEST_DATA_DIR}")"
+                    cp -al "${DATA_DIR}" "${DEST_DATA_DIR}"
+                done < <(
+                    find -H "${CURRENT_DIR}" -type d -name data -prune -print0
+                )
+            fi
+            SITE_OUTPUT=/www
+            if [ "${POND_RUNTIME:-container}" = "native" ]; then
+                SITE_OUTPUT="${DEPLOY_DIR}"
+            fi
+            site_step sitegen env SITE_BUILD_DIR="${DEPLOY_DIR}" \
+                "${EXE}" "${INSTANCE}" run /system/etc/90-sitegen build "${SITE_OUTPUT}"
         fi
-        SITE_OUTPUT=/www
-        if [ "${POND_RUNTIME:-container}" = "native" ]; then
-            SITE_OUTPUT="${DEPLOY_DIR}"
+        if [ -n "${SITE_FAILURE}" ]; then
+            # Republish the last successful pages so the current pond statuses
+            # and the failing "Site build" check reach the browser. The copy
+            # hardlinks every page, and pond-status is recreated below with new
+            # files, so the previous build keeps its own bytes.
+            rm -rf "${DEPLOY_DIR}"
+            if [ -z "${CURRENT_DIR}" ] || [ ! -d "${CURRENT_DIR}" ]; then
+                echo "ERROR: ${SITE_FAILURE}, and no previous site build exists to republish" >&2
+                exit 1
+            fi
+            cp -al "${CURRENT_DIR}" "${DEPLOY_DIR}"
+            rm -rf "${DEPLOY_DIR}/pond-status"
+            # cp -a copies the previous build's mtime, and the cleanup below
+            # keeps the newest builds by mtime.
+            touch "${DEPLOY_DIR}"
         fi
-        SITE_BUILD_DIR="${DEPLOY_DIR}" ${EXE} "${INSTANCE}" run /system/etc/90-sitegen build "${SITE_OUTPUT}"
 
-        # Publish the exact authoritative reports from this environment with
-        # the atomic site build. The browser never reaches Watershop directly.
+        # Publish the exact authoritative pond reports from this environment
+        # with the atomic site build; the site report also gains this run's
+        # "Site build" check. The browser never reaches Watershop directly.
         ENVIRONMENT="${INSTANCE##*-}"
         MONITOR_ROOT=$(dirname "${MONITOR_OUTPUT_DIR}")
         for POND_TYPE in noyo septic water site; do
@@ -120,6 +195,7 @@ case "${TYPE}" in
             mkdir -p "$(dirname "${STATUS_DESTINATION}")"
             cp "${STATUS_SOURCE}" "${STATUS_DESTINATION}"
         done
+        add_site_build_check "${DEPLOY_DIR}/pond-status/site/status.json" "${SITE_FAILURE}"
 
         ln -sfn "${DEPLOY_DIR}" "${DEPLOY_BASE}/current"
         # Clean old builds (keep last 3)
@@ -141,10 +217,17 @@ case "${TYPE}" in
         ;;
 esac
 
-# Automatic maintenance after each successful run: checkpoint + vacuum
+# Automatic maintenance after each run: checkpoint + vacuum
 # (both internally gated to run periodically).  Also collapse data:series
 # files with more than 100 live versions into one merged version; the
 # threshold self-gates so only noisy files are touched.  --compact merges
 # the data table's add-files (self-gated to noisy partitions) and is recorded
 # as a pushable Compact bundle, so the data volume stays maintained on remotes.
+# A site run whose build failed maintains too: skipping maintenance on every
+# failed tick lets versions accumulate (see run-selfmon.sh).
 ${EXE} "${INSTANCE}" maintain --compact --collapse-versions 100
+
+if [ -n "${SITE_FAILURE}" ]; then
+    echo "ERROR: site build failed (${SITE_FAILURE}); republished the last successful pages with current pond statuses" >&2
+    exit 1
+fi
