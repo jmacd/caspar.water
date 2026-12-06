@@ -17,6 +17,21 @@ type Books struct {
 	chart                  accountChart
 	chartStates            map[string]fileState
 	quickBooksRegisterYear map[int][]quickBooksRecord
+	registry               *AccountRegistry
+	registryState          fileState
+	registryError          error
+	payeeRegistry          *PayeeRegistry
+	payeeRegistryState     fileState
+}
+
+type ledgerAmount struct {
+	Cost      json.RawMessage `json:"acost"`
+	CostBasis json.RawMessage `json:"acostbasis"`
+	Commodity string          `json:"acommodity"`
+	Quantity  struct {
+		Mantissa json.Number `json:"decimalMantissa"`
+		Places   int         `json:"decimalPlaces"`
+	} `json:"aquantity"`
 }
 
 type journalTransaction struct {
@@ -42,15 +57,7 @@ type journalTransaction struct {
 		Original  json.RawMessage `json:"poriginal"`
 		Account   string          `json:"paccount"`
 		Type      string          `json:"ptype"`
-		Amounts   []struct {
-			Cost      json.RawMessage `json:"acost"`
-			CostBasis json.RawMessage `json:"acostbasis"`
-			Commodity string          `json:"acommodity"`
-			Quantity  struct {
-				Mantissa json.Number `json:"decimalMantissa"`
-				Places   int         `json:"decimalPlaces"`
-			} `json:"aquantity"`
-		} `json:"pamount"`
+		Amounts   []ledgerAmount  `json:"pamount"`
 	} `json:"tpostings"`
 }
 
@@ -70,6 +77,15 @@ func (b *Books) transactions(journal string, options ...string) ([]journalTransa
 }
 
 func Open(cfg Config) (*Books, error) {
+	return openBooks(cfg, prepareWorkspace)
+}
+
+// OpenPrepared never refreshes declarations or creates missing journals.
+func OpenPrepared(cfg Config) (*Books, error) {
+	return openBooks(cfg, verifyBillingWorkspace)
+}
+
+func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 	binary, err := exec.LookPath("hledger")
 	if err != nil {
 		return nil, fmt.Errorf("wat requires hledger on PATH: %w", err)
@@ -113,7 +129,30 @@ func Open(cfg Config) (*Books, error) {
 		}
 		chartStates[path] = state
 	}
-	for _, name := range cfg.Accounts {
+	var registry *AccountRegistry
+	var registryState fileState
+	if cfg.AccountRegistry {
+		registry, registryState, err = loadAccountRegistry(cfg.Registry, chart)
+		if err != nil {
+			return nil, err
+		}
+		cfg.registryAccounts = registry.accounts()
+		cfg.registryPayees = registry.payees()
+	}
+	var payeeRegistry *PayeeRegistry
+	var payeeState fileState
+	if cfg.PayeeRegistry {
+		payeeState, err = readNonsymlinkFileState(cfg.PayeeRegistryFile, "payee registry")
+		if err != nil {
+			return nil, err
+		}
+		payeeRegistry, err = decodePayeeRegistry(payeeState.data, cfg.registryPayees)
+		if err != nil {
+			return nil, err
+		}
+		cfg.payeeDeclarations = payeeRegistry.declarations()
+	}
+	for _, name := range cfg.postingAccounts() {
 		account, _ := parsePostingAccount(name)
 		if _, err := chart.resolve(account); err != nil {
 			return nil, err
@@ -125,12 +164,14 @@ func Open(cfg Config) (*Books, error) {
 			return nil, err
 		}
 	}
-	if err := prepareWorkspace(cfg); err != nil {
+	if err := prepare(cfg); err != nil {
 		return nil, err
 	}
 	books := &Books{
 		Config: cfg, binary: binary, chart: chart, chartStates: chartStates,
 		quickBooksRegisterYear: make(map[int][]quickBooksRecord),
+		registry:               registry, registryState: registryState,
+		payeeRegistry: payeeRegistry, payeeRegistryState: payeeState,
 	}
 	if err := books.checkSyntax(cfg.Journal); err != nil {
 		return nil, err
@@ -149,6 +190,11 @@ func Open(cfg Config) (*Books, error) {
 	}
 	if err := books.verifyReconciliations(); err != nil {
 		return nil, fmt.Errorf("verify reconciliations: %w", err)
+	}
+	if registry != nil {
+		if err := books.checkAccountPayees(*registry); err != nil {
+			return nil, err
+		}
 	}
 	return books, nil
 }
@@ -171,14 +217,26 @@ func (b *Books) run(journal string, args ...string) (string, error) {
 }
 
 func (b *Books) Check() error {
-	if err := b.checkSyntax(b.Config.Journal); err != nil {
+	if err := b.checkInputs(); err != nil {
 		return err
 	}
 	accounts, err := b.Accounts()
 	if err != nil {
 		return err
 	}
-	transactions, err := b.transactions(b.Config.Journal)
+	if b.registry != nil {
+		if err := b.checkAccountPayees(*b.registry); err != nil {
+			return err
+		}
+	}
+	return b.checkJournal(b.Config.Journal, accounts)
+}
+
+func (b *Books) checkJournal(journal string, accounts []string) error {
+	if err := b.checkSyntax(journal); err != nil {
+		return err
+	}
+	transactions, err := b.transactions(journal)
 	if err != nil {
 		return err
 	}
@@ -188,7 +246,10 @@ func (b *Books) Check() error {
 	if err := checkTransactionDescriptions(transactions); err != nil {
 		return err
 	}
-	_, err = b.run(b.Config.Journal, "check", "--strict", "payees")
+	if err := checkServiceTransactions(b.registry, transactions); err != nil {
+		return err
+	}
+	_, err = b.run(journal, "check", "--strict", "payees")
 	return err
 }
 
@@ -259,6 +320,9 @@ func checkPostingAccounts(transactions []journalTransaction, accounts []string) 
 }
 
 func (b *Books) Report(name string) (string, error) {
+	if err := b.checkInputs(); err != nil {
+		return "", err
+	}
 	commands := map[string][]string{
 		"journal":          {"print"},
 		"trial-balance":    {"balance", "--flat", "--no-elide"},

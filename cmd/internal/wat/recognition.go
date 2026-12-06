@@ -1,0 +1,392 @@
+package wat
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type recognitionRule struct {
+	asset, expense, liability string
+	months                    int
+}
+
+func recognitionFor(asset string) (recognitionRule, bool) {
+	const prefix = "Asset:174.001:Prepaid:Taxes:Plant:"
+	if parcel, ok := strings.CutPrefix(asset, prefix); ok && parcel != "" {
+		return recognitionRule{asset, "Expense:408.101:Tax:Property:Plant:" + parcel, "Liability:236.001:Tax:Accrued:Plant:" + parcel, 6}, true
+	}
+	if asset == "Asset:174.001:Prepaid:Insurance" {
+		return recognitionRule{asset, "Expense:684.000:Insurance:General", "", 12}, true
+	}
+	return recognitionRule{}, false
+}
+
+type recognitionLine struct {
+	date, debit, credit, purpose string
+	cents                        int64
+}
+
+func (r recognitionRule) schedule(date, coverage, method string, cents int64) (billingSpan, []recognitionLine, error) {
+	month := coverage
+	if r.months == 6 {
+		year, half, ok := strings.Cut(coverage, "-")
+		if !ok || (half != "H1" && half != "H2") {
+			return billingSpan{}, nil, fmt.Errorf("select calendar tax coverage YYYY-H1 or YYYY-H2")
+		}
+		month = year + "-01"
+		if half == "H2" {
+			month = year + "-07"
+		}
+	}
+	start, err := parseBillingMonth(month)
+	if err != nil {
+		return billingSpan{}, nil, err
+	}
+	span := billingSpan{start.Format(time.DateOnly), start.AddDate(0, r.months, -1).Format(time.DateOnly)}
+	if !span.valid() {
+		return span, nil, fmt.Errorf("unsupported coverage dates")
+	}
+	if cents < int64(r.months) {
+		return span, nil, fmt.Errorf("the selected debit must cover at least one cent per month")
+	}
+	if method != "asset" && !(r.liability != "" && method == "accrual") {
+		if r.liability == "" {
+			return span, nil, fmt.Errorf("insurance uses the asset accounting method (--method asset)")
+		}
+		return span, nil, fmt.Errorf("unknown tax accounting method %q; omit --method to use accrual", method)
+	}
+	var lines []recognitionLine
+	var accrued int64
+	for i := 0; i < r.months; i++ {
+		end := start.AddDate(0, i+1, -1).Format(time.DateOnly)
+		n := cents / int64(r.months)
+		if int64(i) < cents%int64(r.months) {
+			n++
+		}
+		credit := r.asset
+		if method == "accrual" && end < date {
+			accrued += n
+			credit = r.liability
+		}
+		lines = append(lines, recognitionLine{end, r.expense, credit, "Monthly recognition", n})
+	}
+	if accrued > 0 {
+		lines = append(lines, recognitionLine{date, r.liability, r.asset, "Clear recognized accrual", accrued})
+	}
+	slices.SortStableFunc(lines, func(a, b recognitionLine) int { return cmp.Compare(a.date, b.date) })
+	return span, lines, nil
+}
+
+type recognitionSource struct {
+	draft  *Draft
+	txs    []journalTransaction
+	tx     journalTransaction
+	id     string
+	digest string
+}
+
+func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
+	if id == "" || !singleLine(id) || strings.ContainsAny(id, ",;") {
+		return nil, fmt.Errorf("spread requires one saved transaction with an unambiguous id")
+	}
+	d, err := b.NewDraft()
+	if err != nil {
+		return nil, err
+	}
+	txs, err := b.transactions(b.Config.Journal)
+	if err != nil {
+		return nil, err
+	}
+	var source *journalTransaction
+	for i, tx := range txs {
+		for _, t := range tx.Tags {
+			if t[0] == "id" && t[1] == id {
+				if _, err := transactionID(tx); err != nil || source != nil {
+					return nil, fmt.Errorf("ambiguous transaction id %q", id)
+				}
+				source = &txs[i]
+			}
+		}
+	}
+	if source == nil {
+		return nil, fmt.Errorf("saved transaction %q not found", id)
+	}
+	paid := false
+	for i, p := range source.Postings {
+		if _, ok := b.Config.bankAccount(p.Account); !ok {
+			continue
+		}
+		n, err := recognitionCents(*source, i)
+		if err != nil {
+			return nil, err
+		}
+		if n < 0 && p.Date != nil && *p.Date != source.Date {
+			return nil, fmt.Errorf("bank credit dated %s differs from payment date %s; review dates before spreading", *p.Date, source.Date)
+		}
+		paid = paid || n < 0
+	}
+	if !paid {
+		return nil, fmt.Errorf("select an original bank payment with a credit to a configured bank account")
+	}
+	digest, err := transactionDigest(*source)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.unchanged(); err != nil {
+		return nil, err
+	}
+	return &recognitionSource{d, txs, *source, id, digest}, nil
+}
+
+func recognitionCents(tx journalTransaction, i int) (int64, error) {
+	p := tx.Postings[i]
+	if p.Type != "RegularPosting" || len(p.Amounts) != 1 || presentJSON(p.Amounts[0].Cost) || presentJSON(p.Amounts[0].CostBasis) {
+		return 0, fmt.Errorf("%s %s: recognition requires a regular exact USD posting without commodity costs", tx.Date, p.Account)
+	}
+	return usdAmountsCents(p.Amounts)
+}
+
+type recognitionPlan struct {
+	snapshot                *Draft
+	journal, preview, token string
+	existing, warnings      bool
+}
+
+func (s *recognitionSource) plan(number int, coverage, method string) (*recognitionPlan, error) {
+	if number < 1 || number > len(s.tx.Postings) {
+		return nil, fmt.Errorf("select a posting number from 1 to %d", len(s.tx.Postings))
+	}
+	p := s.tx.Postings[number-1]
+	r, ok := recognitionFor(p.Account)
+	if !ok {
+		return nil, fmt.Errorf("posting %d is not a supported prepaid insurance or plant property-tax asset", number)
+	}
+	cents, err := recognitionCents(s.tx, number-1)
+	if err != nil {
+		return nil, err
+	}
+	if cents <= 0 || p.Date != nil || p.Date2 != nil {
+		return nil, fmt.Errorf("select a positive asset debit dated with the original payment")
+	}
+	key := fmt.Sprintf("spread-%x-%d", sha256.Sum256([]byte(s.id)), number)
+	if method == "" {
+		method = "asset"
+		if r.liability != "" {
+			method = "accrual"
+		}
+	}
+	stored := map[string]journalTransaction{}
+	for _, tx := range s.txs {
+		id := transactionTag(tx, "id")
+		sameSource := transactionTag(tx, "recognition-source") == s.id
+		if sameSource && transactionTag(tx, "recognition-digest") != s.digest {
+			return nil, fmt.Errorf("the saved source of an existing recognition schedule changed; reconcile it before creating another")
+		}
+		if !strings.HasPrefix(id, key+"-") && !(sameSource && transactionTag(tx, "recognition-posting") == strconv.Itoa(number)) {
+			continue
+		}
+		if _, err := transactionID(tx); err != nil || !sameSource || transactionTag(tx, "recognition-posting") != strconv.Itoa(number) {
+			return nil, fmt.Errorf("conflicting recognition entry %q; nothing will be posted", id)
+		}
+		if _, dup := stored[id]; dup {
+			return nil, fmt.Errorf("duplicate recognition entry %q", id)
+		}
+		priorCoverage, priorMethod := transactionTag(tx, "recognition-coverage"), transactionTag(tx, "recognition-method")
+		if len(stored) != 0 && (coverage != priorCoverage || method != priorMethod) {
+			return nil, fmt.Errorf("existing schedule has inconsistent coverage or accounting method")
+		}
+		coverage, method = priorCoverage, priorMethod
+		stored[id] = tx
+	}
+	span, lines, err := r.schedule(s.tx.Date, coverage, method, cents)
+	if err != nil {
+		return nil, err
+	}
+	plan := &recognitionPlan{snapshot: s.draft, existing: len(stored) != 0}
+	if plan.existing && len(stored) != len(lines) {
+		return nil, fmt.Errorf("existing recognition schedule is incomplete; reconcile it rather than generating duplicates")
+	}
+	var out, journal strings.Builder
+	fmt.Fprintf(&out, "Source %s on %s | posting %d: %s  $%s\nCoverage %s through %s | accounting method: %s | %d months\n",
+		s.id, s.tx.Date, number, r.asset, formatCents(cents), span.first, span.last, method, r.months)
+	if method == "accrual" {
+		fmt.Fprintf(&out, "Month ends before %s credit taxes payable (236). The payment clears any amount accrued; month ends on or after payment use the prepaid tax asset (174). No second bank payment is recorded.\n", s.tx.Date)
+	}
+	for i, l := range lines {
+		id := fmt.Sprintf("%s-%02d", key, i+1)
+		if plan.existing {
+			tx, found := stored[id]
+			if !found || !matchesRecognition(tx, l) {
+				return nil, fmt.Errorf("existing recognition entry %s does not match the saved schedule; reconcile it manually", id)
+			}
+		}
+		entry := Entry{Date: l.date, Payee: "Journal", Description: l.purpose + " " + coverage,
+			comments: []string{"recognition-source: " + s.id, "recognition-posting: " + strconv.Itoa(number),
+				"recognition-digest: " + s.digest, "recognition-coverage: " + coverage, "recognition-method: " + method},
+			Postings: []Posting{{l.debit, formatCents(l.cents)}, {l.credit, formatCents(-l.cents)}}}
+		text, err := entry.render(s.draft.accounts, id)
+		if err != nil {
+			return nil, err
+		}
+		journal.WriteString(text + "\n")
+		fmt.Fprintf(&out, "%s  Dr %s  Cr %s  $%s\n", l.date, l.debit, l.credit, formatCents(l.cents))
+	}
+	if plan.existing {
+		plan.preview = "Already recorded; no new entries.\n" + out.String()
+		return plan, nil
+	}
+	payees, err := s.draft.books.declaredPayees()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(payees, "Journal") {
+		return nil, fmt.Errorf("declare the Journal payee before creating a recognition schedule")
+	}
+	reviewHash := sha256.New()
+	plan.warnings, err = s.reviewWarnings(&out, reviewHash, r, span, lines)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&out, "Target: %s\n", s.draft.target)
+	plan.journal, plan.preview = journal.String(), out.String()
+	io.WriteString(reviewHash, plan.preview)
+	io.WriteString(reviewHash, plan.journal)
+	plan.token = fmt.Sprintf("%x", reviewHash.Sum(nil)[:16])
+	return plan, nil
+}
+
+func matchesRecognition(tx journalTransaction, l recognitionLine) bool {
+	if tx.Date != l.date || len(tx.Postings) != 2 || tx.Postings[0].Account != l.debit || tx.Postings[1].Account != l.credit {
+		return false
+	}
+	for i, want := range []int64{l.cents, -l.cents} {
+		got, err := recognitionCents(tx, i)
+		if err != nil || got != want || tx.Postings[i].Date != nil || tx.Postings[i].Date2 != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *recognitionSource) reviewWarnings(out *strings.Builder, evidence io.Writer, r recognitionRule, span billingSpan, lines []recognitionLine) (bool, error) {
+	type activity struct {
+		date, label, account string
+		cents                int64
+		proposed             bool
+	}
+	var events []activity
+	first, last := min(span.first, s.tx.Date), max(span.last, s.tx.Date)
+	for _, tx := range s.txs {
+		for i, p := range tx.Postings {
+			date := tx.Date
+			if p.Date != nil {
+				date = *p.Date
+			}
+			if date > last || (p.Account != r.asset && p.Account != r.liability && !(p.Account == r.expense && date >= first)) {
+				continue
+			}
+			n, err := recognitionCents(tx, i)
+			if err != nil {
+				return false, err
+			}
+			events = append(events, activity{date, tx.Description, p.Account, n, false})
+		}
+	}
+	for _, l := range lines {
+		if l.debit == r.liability {
+			events = append(events, activity{l.date, l.purpose, l.debit, l.cents, true})
+		}
+		events = append(events, activity{l.date, l.purpose, l.credit, -l.cents, true})
+	}
+	slices.SortStableFunc(events, func(a, b activity) int { return cmp.Compare(a.date, b.date) })
+	spans, err := appliedBillingSpans(s.txs)
+	if err != nil {
+		return false, err
+	}
+	warn := false
+	for _, billed := range spans {
+		if billed.first <= span.last && billed.last >= span.first {
+			fmt.Fprintf(out, "WARNING: applied billing %s overlaps coverage; reconcile any difference, do not bill it twice.\n", billed.key())
+			warn = true
+		}
+	}
+	bal := map[string]int64{}
+	var priorCount int
+	var firstPrior, firstNegative string
+	for _, e := range events {
+		// Bind the review token to booked activity, even when a change leaves the warning text identical.
+		if !e.proposed {
+			fmt.Fprintf(evidence, "%q %q %q %d\n", e.date, e.account, e.label, e.cents)
+		}
+		if e.account == r.asset || e.account == r.liability {
+			bal[e.account], err = addBillingCents(bal[e.account], e.cents)
+			if err != nil {
+				return false, err
+			}
+		}
+		if e.date < first {
+			continue
+		}
+		if !e.proposed && (e.account == r.expense || (e.account == r.asset && e.cents < 0) || e.account == r.liability) {
+			priorCount++
+			if firstPrior == "" {
+				firstPrior = e.date + " " + e.label
+			}
+		}
+		if e.proposed && bal[r.asset] < 0 && firstNegative == "" {
+			firstNegative = e.date
+		}
+	}
+	if priorCount > 0 {
+		fmt.Fprintf(out, "WARNING: check for prior recognition in existing expense, asset-release or payable activity (postings: %d; first: %s).\n", priorCount, firstPrior)
+	}
+	if firstNegative != "" {
+		fmt.Fprintf(out, "WARNING: the asset would have a credit balance on %s; review the accounting method before applying.\n", firstNegative)
+	}
+	return warn || priorCount > 0 || firstNegative != "", nil
+}
+
+func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error) {
+	if p.existing || p.token == "" || token != p.token {
+		return "", fmt.Errorf("preview the current unsaved schedule and confirm its review token")
+	}
+	if p.warnings && !acknowledged {
+		return "", fmt.Errorf("review and explicitly acknowledge the schedule warnings before applying")
+	}
+	d := p.snapshot
+	data := d.proposedText(p.journal)
+	backup, _, err := saveSingleFile(d.target, d.files[d.target], data, d.unchanged, func() error {
+		return d.withProposedBooks(map[string][]byte{d.target: data}, d.books.checkSyntax)
+	})
+	return backup, err
+}
+
+// SpreadPosting previews by default. Applying recomputes the plan, verifies
+// the review token, then saves only if all journal and registry inputs match.
+func (b *Books) SpreadPosting(id string, number int, coverage, method, token string, acknowledge bool) (string, error) {
+	s, err := b.recognitionSource(id)
+	if err != nil {
+		return "", err
+	}
+	p, err := s.plan(number, coverage, method)
+	if err != nil {
+		return "", err
+	}
+	if p.existing {
+		return p.preview, nil
+	}
+	if token == "" {
+		return p.preview + "Review token: " + p.token + "\n", nil
+	}
+	backup, err := p.apply(token, acknowledge)
+	if err != nil {
+		return "", err
+	}
+	return "Saved recognition schedule. Recovery copy: " + backup + "\n", nil
+}
