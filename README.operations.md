@@ -714,8 +714,10 @@ tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 ### Status freshness and failed runs
 
 The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
-last evaluation against committed data. Water, septic and Noyo reevaluate
-on their hourly tick if no post-commit monitor replaced the report.
+last evaluation against committed data. Water, septic and Noyo publish after
+each commit, and `pond-monitor@<instance>.timer` reevaluates the last commit
+every five minutes with `run-monitor.sh`, independently of producer ticks.
+Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
 `run.json` is written by systemd after the service exits, including image-pull,
 ingest and maintenance failures. The first failure alarms until the next
 successful run. Neither publishing a report nor finishing a run changes the

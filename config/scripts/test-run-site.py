@@ -36,10 +36,6 @@ fi
 if [[ "$*" == "run /system/etc/90-sitegen build "* ]]; then
     echo new > "${SITE_BUILD_DIR}/index.html"
 fi
-if [[ "$*" == "run /etc/ingest" && -n "${STUB_REPORT:-}" ]]; then
-    cp "${STUB_REPORT}" "${STUB_REPORT}.new"
-    mv "${STUB_REPORT}.new" "${STUB_REPORT}"
-fi
 """
 
 
@@ -174,27 +170,6 @@ class SitePublication(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual((current / "index.html").read_text(), "previous\n")
         self.assertEqual(len(list(self.www.glob("build-*"))), 3)
-
-    def test_idle_producer_refreshes_without_masking_failed_ingest(self):
-        directory = self.root / "monitor/septic-staging"
-        (self.root / "watertown/env/septic-staging.env").write_text(
-            f"POND_RUNTIME=native\nREFRESH_IDLE_MONITOR=1\nMONITOR_OUTPUT_DIR={directory}\n"
-        )
-        refresh = "run --read-only /system/run/00-monitor push"
-        for committed, failure, expected_code, expected_refresh in [
-            (False, "", 0, True), (True, "", 0, False),
-            (False, "run /etc/ingest", 3, True), (False, refresh, 3, True),
-        ]:
-            with self.subTest(committed=committed, failure=failure):
-                calls = self.root / "calls"
-                calls.write_text("")
-                result = subprocess.run(["bash", self.run_sh, "septic-staging"], env={
-                    **os.environ, "XDG_RUNTIME_DIR": str(self.root), "STUB_CALLS": str(calls),
-                    "STUB_REPORT": str(directory / "status.json") if committed else "",
-                    "FAIL_STEP": failure,
-                }, capture_output=True, text=True)
-                self.assertEqual(result.returncode, expected_code, result.stderr)
-                self.assertEqual(refresh in calls.read_text().splitlines(), expected_refresh)
 
     def test_first_failure_and_recovery_leave_sensor_evidence_untouched(self):
         directory = self.root / "monitor/septic-staging"

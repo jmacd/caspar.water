@@ -163,6 +163,10 @@ locals {
   selfmon_instance_names = [for n in local.instance_names :
     n if lookup(local.instances[n], "selfmon", false)
   ]
+  # Producer ponds whose monitor pond-monitor@ reevaluates between commits.
+  monitor_instance_names = [for n in local.container_instance_names :
+    n if contains(["water", "septic", "noyo"], split("-", n)[0])
+  ]
   instance_volumes = {
     for name, instance in local.instances :
     name => lookup(instance, "volume", "pond-${name}")
@@ -255,7 +259,6 @@ resource "local_file" "env_files" {
     "POND=${local.home}/pond-${each.key}",
     "POND_INSTANCE=${each.key}",
     "MONITOR_OUTPUT_DIR=/var/www/monitor/${each.key}",
-    contains(["water", "septic", "noyo"], split("-", each.key)[0]) ? "REFRESH_IDLE_MONITOR=1" : "",
     "SELFMON_METRICS_DIR=/var/log/watertown-selfmon/${each.key}",
     "S3_URL=${each.value.s3_url}",
     "S3_ENDPOINT=${each.value.s3.endpoint}",
@@ -472,6 +475,7 @@ resource "null_resource" "watershop" {
         "cp ${local.base_dir}/config/systemd/pond-email-report@.service ${local.home}/.config/systemd/user/",
         "cp ${local.base_dir}/config/systemd/pond-email-report@.timer ${local.home}/.config/systemd/user/",
         "cp ${local.base_dir}/config/systemd/pond-prod-status.service ${local.base_dir}/config/systemd/pond-prod-status.timer ${local.home}/.config/systemd/user/",
+        "cp ${local.base_dir}/config/systemd/pond-monitor@.service ${local.base_dir}/config/systemd/pond-monitor@.timer ${local.home}/.config/systemd/user/",
         # Drop ONLY units whose instance name is no longer in the
         # configured set (e.g. retired watershop-selfmon-{staging,prod}
         # split).  Configured-but-not-deployed instances (e.g. -prod
@@ -489,6 +493,9 @@ resource "null_resource" "watershop" {
           ],
           [for name in local.selfmon_instance_names :
             "systemctl --user stop pond-selfmon@${name}.timer pond-selfmon@${name}.service 2>/dev/null || true"
+          ],
+          [for name in local.monitor_instance_names :
+            "systemctl --user stop pond-monitor@${name}.timer pond-monitor@${name}.service 2>/dev/null || true"
           ],
           [for name in local.container_instance_names :
             "systemctl --user stop pond-email-report@${name}.timer pond-email-report@${name}.service 2>/dev/null || true"
@@ -729,6 +736,11 @@ resource "null_resource" "watershop" {
         ? "systemctl --user disable --now pond@${name}.timer 2>/dev/null || true"
         : "systemctl --user enable --now pond@${name}.timer"
         if !startswith(name, "site-")
+      ],
+      [for name in local.monitor_instance_names :
+        endswith(name, "-prod") && !var.activate_production_timers
+        ? "systemctl --user disable --now pond-monitor@${name}.timer 2>/dev/null || true"
+        : "systemctl --user enable --now pond-monitor@${name}.timer"
       ],
       [for name in local.selfmon_instance_names :
         "systemctl --user enable --now pond-selfmon@${name}.timer"
