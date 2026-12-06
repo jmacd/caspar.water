@@ -97,10 +97,39 @@ which branch each repo of the pair is on, and whether each is behind its
 - The **human merges PRs**. The agent opens/pushes branches and leaves merging to the
   human.
 
-## 7. Quick checklist for agents
+## 7. Change discipline
+
+These rules come from jmacd/watertown#232, whose review rounds kept fixing one
+copy of a rule while missing others (see
+`watertown/docs/watertown-otlp-retrospective.md`).
+
+- **One concern per PR.** A correctness fix merges on its own, before any
+  optimization or feature that builds on it.
+- **Contract first.** Before writing code, state in the PR description what
+  behavior changes and name one case the change must leave alone.
+- **Fix the class.** When review finds a defect, list every place that
+  implements the same rule before changing any of them, and put the list in
+  the PR description. If a second review round finds the same class of
+  defect, stop patching and give the rule a single owner.
+- **Red means not ready.** Check `gh pr checks` and read every failing
+  required check before calling a PR ready. Diagnose a failing test as a
+  code bug or a test bug, and state which in the commit message.
+- **Mechanical guards over prose.** Enforce rules with a type, a Clippy
+  lint (for example `disallowed-methods`), or a differential test rather
+  than a comment or a doc instruction.
+- **Every `config/` change is a production change.** Every Watershop apply
+  pushes all of `config/`, and staging and production share `run.sh`. Order
+  cross-repo rollouts explicitly; an image must be published before
+  configuration that depends on it is applied.
+- **Validate with compile checks locally.** Agents run `cargo check` and
+  `cargo clippy`, not tests or benchmarks; CI runs the tests.
+
+## 8. Quick checklist for agents
 
 - [ ] Am I inside the intended pair directory (not a sibling clone)? 
 - [ ] Did I report current branch state before touching git?
 - [ ] Am I working on the already-checked-out branch (not creating one)?
 - [ ] Did I avoid amend/rebase and any silent submodule-pointer bump?
+- [ ] Does this PR carry one concern, with its contract in the description?
+- [ ] Are all required checks green, with any failure diagnosed?
 - [ ] Am I leaving the PR merge to the human?
