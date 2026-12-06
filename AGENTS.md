@@ -103,10 +103,14 @@ These rules come from jmacd/watertown#232, whose review rounds kept fixing one
 copy of a rule while missing others (see
 `watertown/docs/watertown-otlp-retrospective.md`).
 
-- **One concern per PR.** A correctness fix merges on its own, before any
-  optimization or feature that builds on it.
-- **Contract first.** Before writing code, state in the PR description what
-  behavior changes and name one case the change must leave alone.
+- **One concern per commit.** A branch may carry several concerns, because
+  each PR costs a full CI and image cycle. Each commit holds one concern, and
+  a correctness fix is its own commit, ahead of any optimization or feature
+  that builds on it. Watertown squash-merges, so its PR description also
+  lists each concern with one line.
+- **Contract first.** Before writing code, state what behavior changes and
+  name one case the change must leave alone, in the commit message and the
+  PR description.
 - **Fix the class.** When review finds a defect, list every place that
   implements the same rule before changing any of them, and put the list in
   the PR description. If a second review round finds the same class of
@@ -130,6 +134,6 @@ copy of a rule while missing others (see
 - [ ] Did I report current branch state before touching git?
 - [ ] Am I working on the already-checked-out branch (not creating one)?
 - [ ] Did I avoid amend/rebase and any silent submodule-pointer bump?
-- [ ] Does this PR carry one concern, with its contract in the description?
+- [ ] Does each commit carry one concern, with its contract stated?
 - [ ] Are all required checks green, with any failure diagnosed?
 - [ ] Am I leaving the PR merge to the human?
