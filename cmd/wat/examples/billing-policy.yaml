@@ -1,0 +1,21 @@
+# Standalone --policy override, not a wat.yaml fragment. For the workspace
+# default, declare billable_expenses in wat.yaml and put bill_from under billing.
+# The connection's billing_class selects its revenue account in registry.yaml.
+# For an override, review the accounts and effective month.
+version: 1
+bill_from: "2021-10"
+billable_expenses:
+  - Expense:615.000:Electricity
+  - Expense:640.000:Chemical:Chlorine
+  - Expense:650.200:Operations:Operator
+  - Expense:684.000:Insurance:General
+review_accounts:
+  - Asset:174.001:Prepaid:Insurance
+  - Liability:231.001:Payable:Treatment
+excluded_accounts:
+  - Expense:426.011:Non-Utility:Penalty
+# Legacy registries WITHOUT billing_classes: uncomment a reviewed default;
+# optional legacy overrides can then be specified per connection.
+# revenue_account: Income:460.100:Water-Service
+# revenue_by_connection:
+#   C-0002: Income:460.200:Commercial

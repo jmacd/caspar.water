@@ -45,10 +45,15 @@ func command() *cobra.Command {
 					return err
 				}
 			}
-			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" {
+			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" ||
+				(cmd.Name() == "init" && (cmd.Parent().Name() == "account" || cmd.Parent().Name() == "payee")) {
 				return nil
 			}
-			books, err = wat.Open(cfg)
+			if cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+				books, err = wat.OpenPrepared(cfg)
+			} else {
+				books, err = wat.Open(cfg)
+			}
 			if err != nil {
 				return err
 			}
@@ -207,6 +212,26 @@ func command() *cobra.Command {
 			return err
 		},
 	})
+	var historySearch string
+	history := &cobra.Command{
+		Use: "history", Short: "Show canonical transaction names; search names, aliases, dates and memos",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			entries, err := books.JournalEntries()
+			if err != nil {
+				return err
+			}
+			output := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			for _, entry := range wat.FilterJournalEntries(entries, historySearch) {
+				if _, err := fmt.Fprintf(output, "%s\t%s\t%s\n", entry.Date, entry.ID, entry.Description); err != nil {
+					return err
+				}
+			}
+			return output.Flush()
+		},
+	}
+	history.Flags().StringVar(&historySearch, "search", "", "match canonical names, aliases or transaction text")
+	root.AddCommand(history)
 	quickBooks := &cobra.Command{
 		Use:   "quickbooks [FILE...]",
 		Short: "Generate an editable journal from QuickBooks reports",
@@ -266,6 +291,30 @@ func command() *cobra.Command {
 		panic(err)
 	}
 	root.AddCommand(quickBooks)
+	var number int
+	var coverage, method, token string
+	var acknowledge bool
+	spread := &cobra.Command{
+		Use: "spread TRANSACTION-ID", Args: cobra.ExactArgs(1),
+		Short: "Preview monthly recognition for one saved plant-tax or prepaid insurance posting",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			text, err := books.SpreadPosting(args[0], number, coverage, method, token, acknowledge)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
+			return err
+		},
+	}
+	spread.Flags().IntVar(&number, "posting", 0, "source posting number (first row is 1)")
+	spread.Flags().StringVar(&coverage, "coverage", "", "tax YYYY-H1/H2 or insurance policy's first month YYYY-MM")
+	spread.Flags().StringVar(&method, "method", "", "override the automatic accounting method (property tax: accrual; prepaid insurance: asset)")
+	spread.Flags().StringVar(&token, "apply", "", "apply the exact preview with this review token")
+	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
+	mustRequireFlags(spread, "posting")
+	root.AddCommand(spread)
+	root.AddCommand(billingCommand(func() *wat.Books { return books }))
+	root.AddCommand(registryCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
 	return root
 }
 

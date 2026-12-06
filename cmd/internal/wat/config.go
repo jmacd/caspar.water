@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -14,13 +15,14 @@ import (
 )
 
 const (
-	booksDirectory   = "books"
-	masterJournal    = "books.journal"
-	chartJournal     = "chart.journal"
-	accountsJournal  = "accounts.journal"
-	payeesJournal    = "payees.journal"
-	manualJournal    = "manual.journal"
-	sourcesDirectory = "sources"
+	booksDirectory       = "books"
+	masterJournal        = "books.journal"
+	chartJournal         = "chart.journal"
+	accountsJournal      = "accounts.journal"
+	payeesJournal        = "payees.journal"
+	accountPayeesJournal = "account-payees.journal"
+	manualJournal        = "manual.journal"
+	sourcesDirectory     = "sources"
 )
 
 var (
@@ -34,20 +36,32 @@ type Config struct {
 	Version                int                 `yaml:"version"`
 	Name                   string              `yaml:"name"`
 	Accounts               []string            `yaml:"accounts"`
+	BillableExpenses       []string            `yaml:"billable_expenses,omitempty"`
+	Billing                *BillingSettings    `yaml:"billing,omitempty"`
 	BankAccounts           []BankAccountConfig `yaml:"bank_accounts"`
 	ChartDefPaths          []string            `yaml:"chart_defs,omitempty"`
 	ManualJournalPath      string              `yaml:"manual_journal,omitempty"`
 	HistoricalJournalPaths []string            `yaml:"historical_journals,omitempty"`
+	AccountRegistry        bool                `yaml:"account_registry,omitempty"`
+	PayeeRegistry          bool                `yaml:"payee_registry,omitempty"`
 	Statement              StatementConfig     `yaml:"statement"`
 	Journal                string              `yaml:"-"`
 	ChartDefs              []string            `yaml:"-"`
 	LocalAccounts          string              `yaml:"-"`
 	Payees                 string              `yaml:"-"`
+	AccountPayees          string              `yaml:"-"`
 	ManualJournal          string              `yaml:"-"`
 	HistoricalJournals     []string            `yaml:"-"`
 	Sources                string              `yaml:"-"`
 	QuickBooksMappings     string              `yaml:"-"`
+	Registry               string              `yaml:"-"`
+	PayeeRegistryFile      string              `yaml:"-"`
 	root                   string
+	configPath             string
+	configState            fileState
+	registryAccounts       []string
+	registryPayees         []string
+	payeeDeclarations      []string
 }
 
 type BankAccountConfig struct {
@@ -85,7 +99,15 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, fmt.Errorf("open configuration: %w", err)
 	}
 	defer file.Close()
-	decoder := yaml.NewDecoder(file)
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return cfg, fmt.Errorf("read configuration: %w", err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return cfg, err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
 		return cfg, fmt.Errorf("decode configuration: %w", err)
@@ -140,10 +162,21 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("resolve configuration directory: %w", err)
 	}
+	cfg.configPath = filepath.Join(cfg.root, filepath.Base(absolute))
+	cfg.configState = fileState{data: data, mode: info.Mode().Perm()}
+	cfg.Registry = filepath.Join(cfg.root, "registry.yaml")
+	cfg.PayeeRegistryFile = filepath.Join(cfg.root, "payees.yaml")
+	if cfg.configPath == cfg.Registry {
+		return cfg, fmt.Errorf("configuration must not use the reserved registry.yaml path")
+	}
+	if cfg.configPath == cfg.PayeeRegistryFile {
+		return cfg, fmt.Errorf("configuration must not use the reserved payees.yaml path")
+	}
 	books := filepath.Join(cfg.root, booksDirectory)
 	cfg.Journal = filepath.Join(books, masterJournal)
 	cfg.LocalAccounts = filepath.Join(books, accountsJournal)
 	cfg.Payees = filepath.Join(books, payeesJournal)
+	cfg.AccountPayees = filepath.Join(books, accountPayeesJournal)
 	manualPath := cfg.ManualJournalPath
 	if manualPath == "" {
 		manualPath = filepath.Join(booksDirectory, manualJournal)
@@ -199,6 +232,9 @@ func LoadConfig(path string) (Config, error) {
 		cfg.Journal:       true,
 		cfg.LocalAccounts: true,
 	}
+	if cfg.AccountRegistry {
+		journals[cfg.AccountPayees] = true
+	}
 	if journals[cfg.ManualJournal] {
 		return cfg, fmt.Errorf("manual_journal conflicts with a generated workspace journal")
 	}
@@ -224,6 +260,16 @@ func LoadConfig(path string) (Config, error) {
 		}
 		if accounts[name] {
 			return cfg, fmt.Errorf("account %q is configured more than once", name)
+		}
+		accounts[name] = true
+	}
+	for i, name := range cfg.BillableExpenses {
+		account, ok := parsePostingAccount(name)
+		if !ok || account.Category != "Expense" {
+			return cfg, fmt.Errorf("billable_expenses[%d] must be an exact Expense:xxx.yyy:local-name account: %q", i, name)
+		}
+		if accounts[name] {
+			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across accounts and billable_expenses", name)
 		}
 		accounts[name] = true
 	}
@@ -261,6 +307,7 @@ func LoadConfig(path string) (Config, error) {
 			cfg.Payees,
 			cfg.ManualJournal,
 			cfg.QuickBooksMappings,
+			cfg.Registry,
 		},
 		cfg.HistoricalJournals...,
 	)
@@ -280,6 +327,22 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func (c Config) postingAccounts() []string {
+	accounts := append([]string(nil), c.Accounts...)
+	accounts = append(accounts, c.BillableExpenses...)
+	seen := make(map[string]bool, len(accounts))
+	for _, account := range accounts {
+		seen[account] = true
+	}
+	for _, account := range c.registryAccounts {
+		if !seen[account] {
+			accounts = append(accounts, account)
+			seen[account] = true
+		}
+	}
+	return accounts
 }
 
 func validStatementTransactionPrompt(prompt string) bool {

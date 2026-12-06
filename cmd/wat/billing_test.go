@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "wat.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("version: 3\nname: Test\nchart_defs: [chart.yaml]\naccounts: [Equity:218.000:Owner]\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "chart.yaml"), []byte(testAccountChart), 0600))
+	run := func(args ...string) (string, error) {
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err := run("billing")
+	require.ErrorContains(t, err, "interactive billing needs a terminal")
+	require.NoDirExists(t, filepath.Join(dir, "books"), "a redirected menu command must not initialize a workspace")
+	_, err = run("billing", "review", "2021-12")
+	require.ErrorContains(t, err, "billing workspace")
+	require.NoDirExists(t, filepath.Join(dir, "books"), "review must not initialize missing source journals")
+	_, err = run("payee", "add", "Journal")
+	require.NoError(t, err)
+	out, err := run("billing", "review", "2021-12")
+	require.NoError(t, err)
+	require.Contains(t, out, "2021-12-01 through 2021-12-31")
+	out, err = run("billing", "review", "--from", "2021-01-15", "--through", "2021-12-31")
+	require.NoError(t, err)
+	require.Contains(t, out, "No applied billing cutoff")
+	require.Contains(t, out, "2021-01-15 through 2021-12-31")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "books", "accounts.journal"), []byte("; wrong accounts\n"), 0600))
+	_, err = run("billing", "review", "2021-12")
+	require.ErrorContains(t, err, "is stale")
+	_, err = run("payee", "add", "Another Payee")
+	require.NoError(t, err)
+	master := filepath.Join(dir, "books", "books.journal")
+	require.NoError(t, os.WriteFile(master, []byte("; stale master\n"), 0600))
+	_, err = run("billing", "close", "2021-12", "--policy", "rates.yaml", "--margin-percent", "5")
+	require.ErrorContains(t, err, "is stale")
+	data, err := os.ReadFile(master)
+	require.NoError(t, err)
+	require.Equal(t, "; stale master\n", string(data))
+}
+
+func TestBillingReviewWithPolicy(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	config := filepath.Join(dir, "wat.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`version: 3
+name: Test
+chart_defs: [chart.yaml]
+accounts:
+  - Equity:218.000:Owner
+  - Expense:684.000:Insurance
+  - Expense:684.001:Nonutility
+  - Asset:174.001:Prepaid:Insurance
+  - Asset:174.001:Prepaid:Other
+  - Asset:174.001:Prepaid:Idle
+`), 0600))
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"174\"\n      name: Prepaid\n  Equity:", 1) + `  Expense:
+    - number: "684"
+      name: Insurance
+  Income:
+    - number: "460.1"
+      name: Service
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "chart.yaml"), []byte(chart), 0600))
+	run := func(args ...string) (string, error) {
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err = run("payee", "add", "Journal")
+	require.NoError(t, err)
+	const journal = `2021-11-30 Journal | Prepay insurance
+    Asset:174.001:Prepaid:Insurance  $120
+    Equity:218.000:Owner  $-120
+
+2021-12-01 Journal | Recognize one month
+    Expense:684.000:Insurance  $10
+    Asset:174.001:Prepaid:Insurance  $-10
+
+2021-12-02 Journal | Other activity
+    Asset:174.001:Prepaid:Other  $25
+    Expense:684.001:Nonutility  $5
+    Equity:218.000:Owner  $-30
+`
+	manual := filepath.Join(dir, "books", "manual.journal")
+	require.NoError(t, os.WriteFile(manual, []byte(journal), 0600))
+	policy := filepath.Join(dir, "policy.yaml")
+	const rates = `version: 1
+bill_from: 2021-12
+revenue_account: Income:460.100:Service
+billable_expenses: [Expense:684.000:Insurance]
+review_accounts: [Asset:174.001:Prepaid:Insurance, Asset:174.001:Prepaid:Idle]
+excluded_accounts: [Expense:684.001:Nonutility]
+`
+	require.NoError(t, os.WriteFile(policy, []byte(rates), 0600))
+	report, err := run("billing", "review", "2021-12", "--policy", policy)
+	require.NoError(t, err)
+	plain, err := run("billing", "review", "2021-12", "--policy", policy, "--plain")
+	require.NoError(t, err)
+	require.Equal(t, report, plain, "redirected output must preserve the plain worksheet")
+	for _, line := range []string{
+		"2021-12 billable before markup: 10.00",
+		"Expense:684.000:Insurance  10.00 billable",
+		"Asset:174.001:Prepaid:Insurance  120.00 / -10.00 / 110.00 review only",
+		"Asset:174.001:Prepaid:Idle  0.00 / 0.00 / 0.00 review only",
+		"Asset:174.001:Prepaid:Other  0.00 / 25.00 / 25.00 unclassified (not billed)",
+	} {
+		require.Contains(t, report, line)
+	}
+	require.NotContains(t, report, "Expense:684.001:Nonutility")
+	require.NoError(t, os.WriteFile(policy, []byte(rates+"revenue_by_connection: {C-0001: Income:460.100:Service}\n"), 0600))
+	_, err = run("billing", "review", "2021-12", "--policy", policy)
+	require.ErrorContains(t, err, "requires the account registry")
+	data, err := os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Equal(t, journal, string(data))
+}
+
+func TestBillingConfigSplitAndOverride(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	config := filepath.Join(root, "wat.yaml")
+	const base = `version: 3
+name: Test
+chart_defs: [chart.yaml]
+accounts:
+  - Expense:615.000:Power
+  - Expense:615.001:Other
+  - Equity:218.000:Owner
+`
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Account-Receivables\n  Equity:", 1) + `  Expense:
+    - number: "615"
+      name: Power
+  Income:
+    - number: "460.1"
+      name: Unmetered-Units
+`
+	require.NoError(t, os.WriteFile(config, []byte(base), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err = run("account", "init")
+	require.NoError(t, err)
+	mode := base + "account_registry: true\n"
+	require.NoError(t, os.WriteFile(config, []byte(mode), 0600))
+	for _, args := range [][]string{
+		{"payee", "add", "Journal"},
+		{"account", "add", "--payee", "Example", "--address", "Test house"},
+		{"connection", "add", "--name", "House", "--address", "Test house"},
+		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},
+	} {
+		_, err := run(args...)
+		require.NoError(t, err)
+	}
+	manual := filepath.Join(root, "books", "manual.journal")
+	const ledger = `2021-12-07 Journal | Two costs
+    Expense:615.000:Power  $30
+    Expense:615.001:Other  $7
+    Equity:218.000:Owner  $-37
+`
+	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
+	declarations := filepath.Join(root, "books", "accounts.journal")
+	original, err := os.ReadFile(declarations)
+	require.NoError(t, err)
+	split := strings.Replace(mode, "  - Expense:615.000:Power\n", "", 1) + "billable_expenses: [Expense:615.000:Power]\n"
+	require.NoError(t, os.WriteFile(config, []byte(split), 0600))
+	out, err := run("billing", "review", "2021-12", "--plain")
+	require.NoError(t, err, "moving an existing account must not require regenerating journals before review")
+	require.Contains(t, out, "selected expenses: 30.00")
+	require.Contains(t, out, "Expense:615.000:Power  30.00 billable")
+	require.NotContains(t, out, "Expense:615.001:Other")
+	require.NotContains(t, out, "37.00")
+	out, err = run("billing", "review", "2021-12", "--plain", "--all-expenses")
+	require.NoError(t, err)
+	require.Contains(t, out, "37.00 (all expenses); selected expenses: 30.00")
+	require.Contains(t, out, "Expense:615.001:Other  7.00 not billed")
+	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0"}
+	_, err = run(closeArgs...)
+	require.ErrorContains(t, err, "billing.bill_from")
+	require.NoError(t, os.WriteFile(config, []byte(split+"billing:\n  bill_from: '2021-10'\n  revenue_account: Income:460.100:Service\n"), 0600))
+	out, err = run(closeArgs...)
+	require.NoError(t, err)
+	require.Contains(t, out, "No eligible connections")
+	require.Contains(t, out, "Assessed: 0.00; unassigned: 30.00")
+	require.Contains(t, out, "billing-count: 0")
+	after, err := os.ReadFile(declarations)
+	require.NoError(t, err)
+	require.Equal(t, original, after, "read-only review and close do not regenerate the reordered declarations")
+	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-32")
+	require.ErrorContains(t, err, "C-0001: billing_start")
+	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-31")
+	require.NoError(t, err)
+	original, err = os.ReadFile(declarations) // the registry command refreshed generated files
+	require.NoError(t, err)
+	_, err = run(append(closeArgs, "--apply", token)...)
+	require.ErrorContains(t, err, "token does not match")
+	out, err = run(closeArgs...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Fixed shares: 14 = 1 billed + 13 unbilled")
+	require.Contains(t, out, "Assessed: 2.14; unassigned: 27.86")
+	for _, flag := range []string{"--bill", "--effective-connections", "--default-weight", "--unbilled-weight", "--weight"} {
+		_, err := run(append(closeArgs, flag, "1")...)
+		require.ErrorContains(t, err, "unknown flag: "+flag)
+	}
+	policy := filepath.Join(root, "alternate.yaml")
+	require.NoError(t, os.WriteFile(policy, []byte("version: 1\nbill_from: 2021-12\nrevenue_account: Income:460.100:Service\nbillable_expenses: [Expense:615.001:Other]\n"), 0600))
+	out, err = run(append(closeArgs, "--policy", policy)...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Assessed: 0.50; unassigned: 6.50")
+	after, err = os.ReadFile(declarations)
+	require.NoError(t, err)
+	require.Equal(t, original, after, "billing review and previews do not refresh declarations")
+	after, err = os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Equal(t, ledger, string(after))
+	_, err = run("check")
+	require.NoError(t, err)
+	after, err = os.ReadFile(declarations)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(after), "account Expense:615.000:Power\n"))
+	require.Equal(t, 1, strings.Count(string(after), "account Expense:615.001:Other\n"))
+}
+
+func TestBillingRegistryClasses(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	config := filepath.Join(root, "wat.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`version: 3
+name: Test
+account_registry: true
+chart_defs: [chart.yaml]
+accounts: [Equity:218.000:Owner]
+billable_expenses: [Expense:615.000:Power]
+billing: {bill_from: 2021-12}
+`), 0600))
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Account-Receivables\n  Equity:", 1) + `  Expense:
+    - number: "615"
+      name: Power
+  Income:
+    - {number: "460.1", name: Unmetered-Units}
+    - {number: "460.2", name: Unmetered-Commercial}
+    - {number: "470.1", name: Metered-Units}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "registry.yaml"), []byte(`version: 2
+billing_classes:
+  normal: Income:460.100:Service
+  commercial: Income:460.200:Commercial
+  metered_normal: Income:470.100:Metered
+accounts: []
+connections: []
+services: []
+`), 0600))
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err = run("payee", "add", "Journal")
+	require.NoError(t, err)
+	_, err = run("account", "add", "--payee", "Example", "--address", "Example house")
+	require.NoError(t, err)
+	_, err = run("connection", "add", "--name", "Unclassified", "--address", "Example street")
+	require.ErrorContains(t, err, "billing_class")
+	for _, row := range []struct{ name, class string }{
+		{"House A", "normal"}, {"House B", "normal"}, {"Shop", "commercial"}, {"Metered unit", "metered_normal"},
+	} {
+		_, err := run("connection", "add", "--name", row.name, "--address", "Example street", "--billing-class", row.class, "--billing-start", "2021-12-01")
+		require.NoError(t, err)
+		_, err = run("service", "open", "--account", "A-0001", "--connection", row.name, "--from", "2021-12-01")
+		require.NoError(t, err)
+	}
+	manual := filepath.Join(root, "books", "manual.journal")
+	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $280\n    Equity:218.000:Owner  $-280\n"
+	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
+	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0"}
+	out, err := run(closeArgs...)
+	require.NoError(t, err)
+	for id, income := range map[string]string{
+		"S-0001": "Income:460.100:Service", "S-0002": "Income:460.100:Service",
+		"S-0003": "Income:460.200:Commercial", "S-0004": "Income:470.100:Metered",
+	} {
+		require.Contains(t, out, "Asset:141.000:Accounts:"+id+"  $20.00\n    "+income+"  $-20.00")
+	}
+	decls, err := os.ReadFile(filepath.Join(root, "books", "accounts.journal"))
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
+	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	_, err = run("connection", "edit", "Shop", "--billing-class", "normal")
+	require.NoError(t, err)
+	_, err = run(append(closeArgs, "--apply", token)...)
+	require.ErrorContains(t, err, "token does not match")
+	policy := filepath.Join(root, "alternate.yaml")
+	const overrides = "version: 1\nbill_from: 2021-12\nbillable_expenses: [Expense:615.000:Power]\n"
+	require.NoError(t, os.WriteFile(policy, []byte(overrides+"revenue_account: Income:460.100:Service\n"), 0600))
+	_, err = run(append(closeArgs, "--policy", policy)...)
+	require.ErrorContains(t, err, "registry billing_classes already define revenue")
+	require.NoError(t, os.WriteFile(policy, []byte(overrides), 0600))
+	out, err = run(append(closeArgs, "--policy", policy)...)
+	require.NoError(t, err)
+	require.Equal(t, 3, strings.Count(out, "Income:460.100:Service  $-20.00"))
+	data, err := os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Equal(t, ledger, string(data))
+}

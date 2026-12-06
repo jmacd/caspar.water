@@ -162,11 +162,13 @@ func (ui *terminal) menu() {
 			ui.message(" Check books ", "The books pass hledger strict/payee checks and CPUC account-mapping checks.\nThis does not establish bank reconciliation or completeness.", ui.menu)
 		}).
 		AddItem("Record a transaction", "Balanced postings with a live balance", '5', ui.entry).
+		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
+		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).
 		AddItem("Quit", "Leave all saved journal files in place", 'q', ui.app.Stop)
-	footer := "Enter Select | 1-5 Shortcut | q Quit"
+	footer := "Enter Select | 1-5 Shortcut | a Accounts | b Billing close | q Quit"
 	if ui.statement != nil {
 		list.AddItem("Continue bank statement", "Return to the current statement review", '6', ui.statementList)
-		footer = "Enter Select | 1-6 Shortcut | q Quit"
+		footer = "Enter Select | 1-6 Shortcut | a Accounts | b Billing close | q Quit"
 	}
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
@@ -227,6 +229,7 @@ func (ui *terminal) entry() {
 
 func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int) {
 	ui.entryBack = back
+	initial := entry.journalText(draft.id)
 	var showForm func()
 	showForm = func() {
 		discard := func() {
@@ -278,7 +281,48 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			form.SetTitle(" Revise existing transaction - UNSAVED ")
 		}
 		navigate := form.GetInputCapture()
+		payerSplit := draft.statement != nil && draft.revision == nil && ui.books.Config.AccountRegistry &&
+			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if payerSplit && event.Key() == tcell.KeyF6 {
+				ui.splitStatementReceipt(draft, entry, func(postings []Posting) {
+					entry.Postings = postings
+					focus = 7 // first nonbank account
+					showForm()
+				}, showForm)
+				return nil
+			}
+			if event.Key() == tcell.KeyF5 {
+				switch {
+				case draft.revision == nil || entry.journalText(draft.id) != initial:
+					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
+				case focus < 5 || focus >= 5+2*len(entry.Postings):
+					ui.message(" Spread posting ", "Focus the account or amount of the asset posting first.", showForm)
+				default:
+					if err := draft.unchanged(); err != nil {
+						ui.message(" Source changed ", err.Error(), back)
+					} else {
+						ui.spreadPosting(draft.id, 1+(focus-5)/2, showForm, back)
+					}
+				}
+				return nil
+			}
+			if event.Key() == tcell.KeyF3 {
+				if focus < 5 || focus >= 5+2*len(entry.Postings) {
+					ui.message(" Service ", "Focus a nonbank posting row first.", showForm)
+					return nil
+				}
+				index := (focus - 5) / 2
+				if strings.HasPrefix(entry.Postings[index].Account, "Bank:") {
+					ui.message(" Service ", "Select a counterposting, not the bank posting.", showForm)
+					return nil
+				}
+				ui.chooseServicePosting(draft, func(account string) {
+					entry.Postings[index].Account = account
+					showForm()
+				}, showForm)
+				return nil
+			}
 			if event.Key() == tcell.KeyF4 {
 				ui.edit(draft, entry.journalText(draft.id), showForm)
 				return nil
@@ -294,8 +338,11 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			return navigate(event)
 		})
 		target := focus
-		ui.screen(title, form,
-			"Esc Back (confirm discard) | F2 Save | F4 Ledger editor\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
+		hint := "Esc Back (confirm discard) | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting"
+		if payerSplit {
+			hint = "F6 Split deposit by payer | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting | Esc Back"
+		}
+		ui.screen(title, form, hint+"\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()
