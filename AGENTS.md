@@ -94,8 +94,10 @@ which branch each repo of the pair is on, and whether each is behind its
 
 - **Never** `git amend` or `git rebase`. Reconcile diverged branches by **merging**
   from origin (`git merge origin/main`), never by rewriting history.
-- The **human merges PRs**. The agent opens/pushes branches and leaves merging to the
-  human.
+- The agent pushes commits to the checked-out branch. The **human decides when a
+  branch becomes a PR** and **merges PRs**; the agent opens a PR only when asked.
+  Branches are long and PRs are few, because each PR costs a full CI and image
+  cycle and every branch switch must be repeated across the pair.
 
 ## 7. Change discipline
 
@@ -136,4 +138,4 @@ copy of a rule while missing others (see
 - [ ] Did I avoid amend/rebase and any silent submodule-pointer bump?
 - [ ] Does each commit carry one concern, with its contract stated?
 - [ ] Are all required checks green, with any failure diagnosed?
-- [ ] Am I leaving the PR merge to the human?
+- [ ] Am I leaving PR creation and merging to the human?
