@@ -36,6 +36,10 @@ fi
 if [[ "$*" == "run /system/etc/90-sitegen build "* ]]; then
     echo new > "${SITE_BUILD_DIR}/index.html"
 fi
+if [[ "$*" == "run /etc/ingest" && -n "${STUB_REPORT:-}" ]]; then
+    cp "${STUB_REPORT}" "${STUB_REPORT}.new"
+    mv "${STUB_REPORT}.new" "${STUB_REPORT}"
+fi
 """
 
 
@@ -170,6 +174,64 @@ class SitePublication(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual((current / "index.html").read_text(), "previous\n")
         self.assertEqual(len(list(self.www.glob("build-*"))), 3)
+
+    def test_idle_producer_refreshes_without_masking_failed_ingest(self):
+        directory = self.root / "monitor/septic-staging"
+        (self.root / "watertown/env/septic-staging.env").write_text(
+            f"POND_RUNTIME=native\nREFRESH_IDLE_MONITOR=1\nMONITOR_OUTPUT_DIR={directory}\n"
+        )
+        refresh = "run --read-only /system/run/00-monitor push"
+        for committed, failure, expected_code, expected_refresh in [
+            (False, "", 0, True), (True, "", 0, False),
+            (False, "run /etc/ingest", 3, True), (False, refresh, 3, True),
+        ]:
+            with self.subTest(committed=committed, failure=failure):
+                calls = self.root / "calls"
+                calls.write_text("")
+                result = subprocess.run(["bash", self.run_sh, "septic-staging"], env={
+                    **os.environ, "XDG_RUNTIME_DIR": str(self.root), "STUB_CALLS": str(calls),
+                    "STUB_REPORT": str(directory / "status.json") if committed else "",
+                    "FAIL_STEP": failure,
+                }, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected_code, result.stderr)
+                self.assertEqual(refresh in calls.read_text().splitlines(), expected_refresh)
+
+    def test_first_failure_and_recovery_leave_sensor_evidence_untouched(self):
+        directory = self.root / "monitor/septic-staging"
+        evidence = (directory / "status.json").read_bytes()
+        for result, code, status, state in [
+            ("exit-code", "exited", "3", "alarm"), ("success", "exited", "0", "healthy"),
+            ("signal", "killed", "TERM", "alarm"),
+        ]:
+            subprocess.run(["python3", ROOT / "config/scripts/record-run.py", directory], env={
+                **os.environ, "SERVICE_RESULT": result, "EXIT_CODE": code, "EXIT_STATUS": status,
+            }, check=True)
+            self.assertEqual(json.loads((directory / "run.json").read_text())["state"], state)
+            self.assertEqual((directory / "status.json").read_bytes(), evidence)
+
+    def test_prod_sync_replaces_live_files_without_a_build(self):
+        monitor = self.root / "monitor"
+        remote = self.root / "cloud-monitor"
+        for pond in PONDS:
+            directory = monitor / f"{pond}-prod"
+            directory.mkdir()
+            for name in ("status.json", "run.json", "private.log"):
+                (directory / name).write_text(name)
+
+        def sync():
+            return subprocess.run(["bash", ROOT / "config/scripts/sync-prod-status.sh", remote],
+                                  cwd=monitor, capture_output=True, text=True)
+
+        result = sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((remote / "site-prod/status.json").exists())
+        self.assertFalse(any(remote.rglob("private.log")))
+        self.assertFalse((remote / "water-staging").exists())
+        (monitor / "water-prod/status.json").write_text("fresh")
+        (monitor / "septic-prod/run.json").unlink()
+        self.assertNotEqual(sync().returncode, 0)
+        self.assertEqual((remote / "water-prod/status.json").read_text(), "fresh")
+        self.assertFalse((remote / "septic-prod/run.json").exists())
 
 
 if __name__ == "__main__":

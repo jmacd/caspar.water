@@ -63,6 +63,7 @@ locals {
   teardown_src        = "${path.module}/teardown_script.sh"
   config_src          = "${path.module}/../../../config"
   beacons_src         = "${local.config_src}/caddy/beacons.caddy"
+  pond_status_src     = "${local.config_src}/caddy/pond-status.caddy"
   beacon_log_root     = "/var/log/caddy/beacons/prod"
   analytics_sites     = { caspar = "Caspar Water", noyo = "Noyo Harbor" }
 
@@ -401,6 +402,7 @@ resource "null_resource" "caddyfile" {
   triggers = {
     caddyfile_hash = filesha256(local.caddyfile_src)
     beacons_hash   = filesha256(local.beacons_src)
+    status_hash    = filesha256(local.pond_status_src)
     host_id        = linode_instance.debian12-us-west.id
   }
 
@@ -430,6 +432,11 @@ resource "null_resource" "caddyfile" {
   }
 
   provisioner "file" {
+    source      = local.pond_status_src
+    destination = "/tmp/pond-status.caddy"
+  }
+
+  provisioner "file" {
     source      = local.caddyfile_src
     destination = "/tmp/Caddyfile"
   }
@@ -440,9 +447,10 @@ resource "null_resource" "caddyfile" {
     inline = [
       "set -e",
       "install -o root -g root -m 0644 /tmp/beacons.caddy /etc/caddy/beacons.caddy",
+      "install -o root -g root -m 0644 /tmp/pond-status.caddy /etc/caddy/pond-status.caddy",
       "runuser -u caddy -- caddy validate --config /tmp/Caddyfile --adapter caddyfile",
       "install -o root -g root -m 0644 /tmp/Caddyfile ${local.caddyfile_dst}",
-      "rm /tmp/beacons.caddy /tmp/Caddyfile",
+      "rm /tmp/beacons.caddy /tmp/pond-status.caddy /tmp/Caddyfile",
       "systemctl reload-or-restart caddy",
     ]
   }

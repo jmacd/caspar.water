@@ -50,14 +50,12 @@ function validateStatus(status) {
   return generatedAt;
 }
 
-async function fetchStatus(url) {
+async function fetchJson(url) {
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
-  const status = await response.json();
-  const generatedAt = validateStatus(status);
-  return { status, generatedAt };
+  return response.json();
 }
 
 function stateCard(title, state, headingLevel = "h2", tag = "article") {
@@ -98,7 +96,8 @@ async function renderMonitor(container) {
   const url = container.dataset.statusUrl;
   const fallbackTitle = container.dataset.title || "Monitoring";
   try {
-    const { status, generatedAt } = await fetchStatus(url);
+    const status = await fetchJson(url);
+    const generatedAt = validateStatus(status);
     const stale = Date.now() - generatedAt > STALE_AFTER_MS;
     const grid = append(container, "div", undefined, "monitor-grid");
     for (const check of status.checks) {
@@ -116,6 +115,30 @@ async function renderMonitor(container) {
   container.querySelector("[data-loading]")?.remove();
 }
 
+async function renderRun(container) {
+  const title = "Scheduled run";
+  try {
+    const run = await fetchJson(container.dataset.runUrl);
+    const completed = Date.parse(run.completed_at);
+    if (!Number.isFinite(completed) || !["healthy", "alarm"].includes(run.state)
+        || typeof run.result !== "string") {
+      throw new Error("invalid scheduled-run outcome");
+    }
+    const stale = Date.now() - completed > STALE_AFTER_MS;
+    const state = run.state === "healthy" && stale ? "stale" : run.state;
+    const card = stateCard(title, state);
+    const outcome = run.state === "healthy" ? "Succeeded" :
+      `Failed: ${[run.result, run.exit_code, run.exit_status].filter(Boolean).join(" ")}`;
+    append(card, "p", `${outcome} at ${formatTime(completed)}.`);
+    container.append(card);
+  } catch (error) {
+    container.append(renderFailure(title, error));
+  }
+}
+
 for (const container of document.querySelectorAll("[data-monitor]")) {
   renderMonitor(container);
+  if (container.dataset.runUrl) {
+    renderRun(append(container, "div", undefined, "monitor-grid"));
+  }
 }

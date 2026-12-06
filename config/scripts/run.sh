@@ -32,6 +32,31 @@ fi
 TYPE="${INSTANCE%-staging}"
 TYPE="${TYPE%-prod}"
 
+# The post-commit monitor atomically replaces its report. If nothing replaced
+# it during this producer tick, evaluate the same rules against the committed
+# snapshot: their wall-clock windows can expire even without a new write.
+monitor_generation() {
+    if [ -e "${MONITOR_OUTPUT_DIR:?}/status.json" ]; then
+        stat -c '%d:%i:%y' "${MONITOR_OUTPUT_DIR}/status.json"
+    fi
+}
+finish_producer() {
+    local rc=$? generation
+    generation=$(monitor_generation) || exit 1
+    if [ -z "${generation}" ] || [ "${generation}" = "${monitor_before}" ]; then
+        "${EXE}" "${INSTANCE}" run --read-only /system/run/00-monitor push || exit $?
+    fi
+    exit "${rc}"
+}
+case "${TYPE}" in
+    water|septic|noyo)
+        if [ "${REFRESH_IDLE_MONITOR:-0}" = "1" ]; then
+            monitor_before=$(monitor_generation)
+            trap finish_producer EXIT
+        fi
+        ;;
+esac
+
 # Refresh the container image once per tick.  pond.sh uses --pull=missing for
 # the per-command runs below, so without this the image would never update on a
 # timer tick; with it, exactly one registry check happens per tick (instead of
