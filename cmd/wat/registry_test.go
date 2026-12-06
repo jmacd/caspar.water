@@ -61,6 +61,9 @@ bank_accounts:
 	require.ErrorContains(t, err, "Open 'wat account' with the same --config")
 	require.NotContains(t, err.Error(), "Set account_registry: true")
 	require.NoDirExists(t, filepath.Join(root, "books"), "reinitializing an enabled registry must not open or modify the books")
+	_, err = run("uncollected")
+	require.Error(t, err)
+	require.NoDirExists(t, filepath.Join(root, "books"), "the report must not initialize missing books")
 	for _, args := range [][]string{
 		{"payee", "add", "Deposit"},
 		{"account", "add", "--payee", "Example Account", "--address", "100 Example Street", "--address", "Exampletown, CA"},
@@ -119,6 +122,9 @@ bank_accounts:
 	require.NoError(t, err)
 	require.Contains(t, output, "Opening balance: $150.00")
 	require.Contains(t, output, "Closing balance: $50.00")
+	output, err = run("uncollected", "--as-of", "2021-02-01")
+	require.NoError(t, err)
+	require.Contains(t, output, "Example Account: $50.00\nTotal uncollected: $50.00")
 	for _, args := range [][]string{
 		{"account", "browse", "A-0001", "--as-of", "2021-02-01", "--plain"},
 		{"connection", "browse", "C-0001", "--as-of", "2021-02-01"},
@@ -168,6 +174,10 @@ bank_accounts:
 	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "S-0001 as of 2021-02-28: SETTLED")
+	output, err = run("uncollected")
+	require.NoError(t, err)
+	require.Contains(t, output, "No uncollected balances.\nTotal uncollected: $0.00")
+	require.NotContains(t, output, "Example Account")
 	output, err = run("service", "statement", "S-0001", "--as-of", "2021-02-28", "--issue")
 	require.NoError(t, err)
 	require.Contains(t, output, "statement-0001.txt")

@@ -57,33 +57,8 @@ func (b *Books) registryDirectory(asOf string) (*registryDirectory, error) {
 			sums[role.account] = 0
 		}
 	}
-	txs, err := b.transactions(b.Config.Journal, "--strict", "--end", billingDay(asOf, 1))
-	if err != nil {
+	if err := b.sumServicePostings(&r, asOf, sums); err != nil {
 		return nil, err
-	}
-	if err := checkServiceTransactions(&r, txs); err != nil {
-		return nil, err
-	}
-	for _, tx := range txs {
-		for _, p := range tx.Postings {
-			for path := p.Account; ; {
-				if total, ok := sums[path]; ok {
-					n, err := usdAmountsCents(p.Amounts)
-					if err != nil {
-						return nil, fmt.Errorf("%s %s: %w", tx.Date, path, err)
-					}
-					if sums[path], err = addBillingCents(total, n); err != nil {
-						return nil, err
-					}
-					break
-				}
-				i := strings.LastIndexByte(path, ':')
-				if i < 0 {
-					break
-				}
-				path = path[:i]
-			}
-		}
 	}
 	for _, s := range current {
 		a, c := d.groups["account"][s.Account], d.groups["connection"][s.Connection]
@@ -104,6 +79,121 @@ func (b *Books) registryDirectory(asOf string) (*registryDirectory, error) {
 		slices.SortFunc(a.links, func(l, r directoryLink) int { return strings.Compare(l.other.id, r.other.id) })
 	}
 	return d, nil
+}
+
+// Sum postings under each requested account, including its subaccounts.
+func (b *Books) sumServicePostings(r *AccountRegistry, asOf string, sums map[string]int64) error {
+	txs, err := b.transactions(b.Config.Journal, "--strict", "--end", billingDay(asOf, 1))
+	if err != nil {
+		return err
+	}
+	if err := checkServiceTransactions(r, txs); err != nil {
+		return err
+	}
+	for _, tx := range txs {
+		for _, p := range tx.Postings {
+			for path := p.Account; ; {
+				if total, ok := sums[path]; ok {
+					n, err := usdAmountsCents(p.Amounts)
+					if err != nil {
+						return fmt.Errorf("%s %s: %w", tx.Date, path, err)
+					}
+					if sums[path], err = addBillingCents(total, n); err != nil {
+						return err
+					}
+					break
+				}
+				i := strings.LastIndexByte(path, ':')
+				if i < 0 {
+					break
+				}
+				path = path[:i]
+			}
+		}
+	}
+	return nil
+}
+
+type unpaidAddress struct {
+	service Service
+	address string
+	owed    int64
+}
+
+type unpaidPayer struct {
+	name      string
+	addresses []unpaidAddress
+	owed      int64
+}
+
+func (b *Books) unpaidPayers(asOf string) ([]unpaidPayer, error) {
+	if !validServiceDate(asOf) {
+		return nil, fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")
+	}
+	r, err := b.ReadAccountRegistry()
+	if err != nil {
+		return nil, err
+	}
+	receivables := map[string]int64{}
+	for _, s := range r.Services {
+		receivables[s.ReceivableAccount] = 0
+	}
+	if err := b.sumServicePostings(&r, asOf, receivables); err != nil {
+		return nil, err
+	}
+	byAccount := map[string][]unpaidAddress{}
+	for _, s := range r.Services {
+		// An overpayment on another service is not an applied payment on this one.
+		if n := receivables[s.ReceivableAccount]; n > 0 {
+			c, err := r.Connection(s.Connection)
+			if err != nil {
+				return nil, err
+			}
+			address := strings.Join(c.ServiceAddress.Lines, ", ")
+			if s.ServiceThrough != nil && *s.ServiceThrough < asOf {
+				address += " (service ended " + *s.ServiceThrough + ")"
+			}
+			byAccount[s.Account] = append(byAccount[s.Account], unpaidAddress{s, address, n})
+		}
+	}
+	var payers []unpaidPayer
+	for _, a := range r.Accounts {
+		addresses := byAccount[a.ID]
+		if len(addresses) == 0 {
+			continue
+		}
+		slices.SortFunc(addresses, func(l, r unpaidAddress) int { return strings.Compare(l.service.ID, r.service.ID) })
+		p := unpaidPayer{name: a.Payee, addresses: addresses}
+		for _, address := range addresses {
+			if p.owed, err = addBillingCents(p.owed, address.owed); err != nil {
+				return nil, err
+			}
+		}
+		payers = append(payers, p)
+	}
+	return payers, nil
+}
+
+func (b *Books) Uncollected(asOf string, out io.Writer) error {
+	payers, err := b.unpaidPayers(asOf)
+	if err != nil {
+		return err
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "Uncollected balances as of %s\n", asOf)
+	var total int64
+	for _, p := range payers {
+		if total, err = addBillingCents(total, p.owed); err != nil {
+			return err
+		}
+		fmt.Fprintf(&text, "%s: %s\n", p.name, closeUSD(p.owed))
+	}
+	if total == 0 {
+		text.WriteString("No uncollected balances.\n")
+	}
+	fmt.Fprintf(&text, "Total uncollected: %s\n", closeUSD(total))
+	_, err = io.WriteString(out, text.String())
+	return err
 }
 
 func directoryBalances(balances map[string]int64) string {

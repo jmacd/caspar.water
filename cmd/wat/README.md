@@ -284,6 +284,14 @@ overlap; `service_through` is inclusive. Historical records remain in the
 registry. Closing ends responsibility, not the associated debt or refund
 obligation. The next occupant always receives a new service.
 
+#### Who still owes money?
+
+From the repository root, run `go run ./cmd/wat --config wat/wat.yaml uncollected`.
+This read-only report prints one amount per account holder and a grand total.
+It includes unpaid charges on closed services. Payments reduce the balance
+when posted to that service's receivable; unapplied credits and deposits do not.
+The default is today. Add `--as-of 2022-03-31` for balances on billing day.
+
 #### Browse current links and balances
 
 From the repository root, open either side of the read-only directory:
@@ -694,6 +702,19 @@ Unbilled shares need no receivable write-off; reconcile actual invoices and
 receipts before recording any adjustment to an account's balance.
 
 ### Allocate an existing deposited payment
+
+For a **new statement deposit**, keep the bank payee (for example, `Deposit`)
+and press **F6 — Split deposit by payer** anywhere in the transaction form.
+Enter one payment total beside each payer's **name**, leaving everyone else
+blank. Only addresses with a positive receivable on the deposit date are
+offered, including unpaid balances from a prior occupancy.
+
+Press **F2** to review the suggested equal split by street address. Edit any
+amount, or enter `0` to skip that address. Address amounts must add up to
+their payer's payment; the payer totals must match the deposit. An amount
+above an address's balance requires confirmation before leaving a credit on
+that receivable. **Use split in draft** replaces the single nonbank posting;
+only **F2 Save** back on the transaction records the one original bank row.
 
 Open the original bank-statement row or working journal entry. Focus its
 **nonbank** posting row and press **F3** to choose a service and accounting

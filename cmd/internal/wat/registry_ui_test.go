@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,6 +242,92 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 	receivable, err := bankAmount(transactions[0], "Asset:141.000:Accounts:S-0001")
 	require.NoError(t, err)
 	require.Equal(t, int64(-10000), receivable)
+}
+
+func TestStatementSplitDepositByPayer(t *testing.T) {
+	books, statement, _ := statementFixture(t) // first row is one $100 deposit
+	books = enableTestAccounts(t, books)
+	r, err := books.NewRegistryDraft()
+	require.NoError(t, err)
+	first, err := r.AddAccount("First payer", []string{"Mail A"})
+	require.NoError(t, err)
+	second, err := r.AddAccount("Second payer", []string{"Mail B"})
+	require.NoError(t, err)
+	for i, owner := range []string{first, first, first, first, second, second} {
+		address := fmt.Sprintf("%d Example Street", i+1)
+		c, err := r.AddConnection(address, []string{address}, "", "2021-01-01")
+		require.NoError(t, err)
+		_, err = r.OpenService(Service{Account: owner, Connection: c, ServiceFrom: "2021-01-01"})
+		require.NoError(t, err)
+	}
+	_, err = r.Save()
+	require.NoError(t, err)
+	var charges []Posting
+	for i, amount := range []string{"20", "20", "20", "20", "39.98"} {
+		charges = append(charges, Posting{r.Registry.Services[i].ReceivableAccount, amount})
+	}
+	saveAccountEntry(t, books, "2021-03-31", "Journal", "Charges", append(charges, Posting{"Income:460.100:Service", "-119.98"}))
+	saveAccountEntry(t, books, "2021-04-02", "Journal", "After deposit", []Posting{
+		{r.Registry.Services[5].ReceivableAccount, "10"}, {"Income:460.100:Service", "-10"},
+	})
+	d, entry, err := books.StatementDraft(statement, 0)
+	require.NoError(t, err)
+	entry.Payee, entry.Description, entry.Reference = "Deposit", "Combined receipt", "Slip 7"
+	entry.Postings[1].Account = "Equity:218.000:Owner"
+	journal := bankJournal(t, books, statement.BankAccount)
+	before := read(t, journal)
+	frame, key := registryTestTerminal(t, books, func(ui *terminal) {
+		ui.statement = statement
+		ui.entryForm(d, entry, ui.menu, 0)
+	})
+	typeIn := func(text string) {
+		for _, ch := range text {
+			key(tcell.KeyRune, ch)
+		}
+	}
+	require.Contains(t, frame.text, "F6 Split deposit by payer")
+	require.Contains(t, key(tcell.KeyF6, 0).text, "First payer | owes $80.00")
+	typeIn("2")
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Equity:218.000:Owner")
+	require.Contains(t, key(tcell.KeyF6, 0).text, "Second payer | owes $39.98")
+	typeIn("60.01")
+	frame = key(tcell.KeyF2, 0)
+	require.Contains(t, frame.text, "payer amounts add to $60.01")
+	require.Contains(t, frame.text, "$100.00")
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyTab, 0)
+	typeIn("39.99")
+	frame = key(tcell.KeyF2, 0)
+	require.Contains(t, frame.text, "First payer paid $60.01")
+	require.Contains(t, frame.text, "5 Example Street")
+	require.NotContains(t, frame.text, "6 Example Street", "future charges must not participate")
+	require.Equal(t, "15.01", frame.value)
+	key(tcell.KeyCtrlU, 0)
+	typeIn("14")
+	require.Contains(t, key(tcell.KeyF2, 0).text, "address amounts add to $59.00")
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyTab, 0)
+	key(tcell.KeyCtrlU, 0)
+	typeIn("16.01")
+	frame = key(tcell.KeyF2, 0)
+	require.Contains(t, frame.text, "$0.01")
+	require.Contains(t, frame.text, "Keep credit")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Review payments by address", "do not silently keep a receivable credit")
+	key(tcell.KeyF2, 0)
+	key(tcell.KeyTab, 0)
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Statement row 1/3 - UNSAVED")
+	require.NotContains(t, frame.text, "Equity:218.000:Owner")
+	require.Equal(t, before, read(t, journal))
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved and validated")
+	written := read(t, journal)
+	for _, want := range []string{statement.key(0), entry.Source, entry.BankDescription, "Slip 7", "Deposit | Combined receipt", statement.BankAccount + "  $100.00"} {
+		require.Contains(t, written, want)
+	}
+	require.Equal(t, 1, strings.Count(written, "bank-row:"))
+	for i, want := range []string{"-14.00", "-16.01", "-15.00", "-15.00", "-39.99"} {
+		require.Contains(t, written, r.Registry.Services[i].ReceivableAccount+"  $"+want)
+	}
 }
 
 func registryTestTerminal(t *testing.T, books *Books, start func(*terminal)) (terminalFrame, func(tcell.Key, rune) terminalFrame) {

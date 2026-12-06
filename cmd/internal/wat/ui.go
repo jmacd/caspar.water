@@ -281,7 +281,17 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			form.SetTitle(" Revise existing transaction - UNSAVED ")
 		}
 		navigate := form.GetInputCapture()
+		payerSplit := draft.statement != nil && draft.revision == nil && ui.books.Config.AccountRegistry &&
+			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if payerSplit && event.Key() == tcell.KeyF6 {
+				ui.splitStatementReceipt(draft, entry, func(postings []Posting) {
+					entry.Postings = postings
+					focus = 7 // first nonbank account
+					showForm()
+				}, showForm)
+				return nil
+			}
 			if event.Key() == tcell.KeyF5 {
 				switch {
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
@@ -328,8 +338,11 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			return navigate(event)
 		})
 		target := focus
-		ui.screen(title, form,
-			"Esc Back (confirm discard) | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
+		hint := "Esc Back (confirm discard) | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting"
+		if payerSplit {
+			hint = "F6 Split deposit by payer | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting | Esc Back"
+		}
+		ui.screen(title, form, hint+"\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()

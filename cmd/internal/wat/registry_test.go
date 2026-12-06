@@ -586,6 +586,21 @@ func TestRegistryDirectoryAsOfMove(t *testing.T) {
 	require.Equal(t, map[string]int64{"receivable": 0}, c.totals, "neither prior debt/deposit nor tomorrow's charge belongs here")
 	require.Equal(t, int64(800), after.groups["account"]["A-0001"].totals["receivable"])
 	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+
+	var out strings.Builder
+	require.NoError(t, b.Uncollected("2021-02-01", &out))
+	require.Equal(t, "Uncollected balances as of 2021-02-01\nExample Account: $33.00\nTotal uncollected: $33.00\n", out.String(),
+		"include the closed service and its fee, but not the deposit or tomorrow's charge")
+	const payment = `
+2021-02-02 Journal | Overpayment on second connection
+    Bank:131.200:Checking  $10
+    Asset:141.000:Accounts:S-0002  $-10
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal+payment), 0600))
+	out.Reset()
+	require.NoError(t, b.Uncollected("2021-02-02", &out))
+	require.Equal(t, "Uncollected balances as of 2021-02-02\nExample Account: $25.00\nNext occupant: $60.00\nTotal uncollected: $85.00\n", out.String(),
+		"do not subtract an overpayment on another service or transfer a former occupant's balance")
 }
 
 func TestServicePaymentSplitsAndRetainsReconciliationLock(t *testing.T) {

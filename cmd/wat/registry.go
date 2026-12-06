@@ -305,7 +305,15 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			return err
 		},
 	})
-	return []*cobra.Command{account, connection, service, payee}
+	var uncollectedAsOf string
+	uncollected := &cobra.Command{
+		Use: "uncollected", Short: "Show who still owes money and the total uncollected", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return getBooks().Uncollected(uncollectedAsOf, cmd.OutOrStdout())
+		},
+	}
+	uncollected.Flags().StringVar(&uncollectedAsOf, "as-of", time.Now().Format(time.DateOnly), "include posted charges and payments through YYYY-MM-DD (default today)")
+	return []*cobra.Command{account, connection, service, payee, uncollected}
 }
 
 func mustRequireFlags(cmd *cobra.Command, names ...string) {
