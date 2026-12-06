@@ -17,7 +17,21 @@ func reviewTTY(cmd *cobra.Command) bool {
 }
 
 func billingCommand(getBooks func() *wat.Books) *cobra.Command {
-	root := &cobra.Command{Use: "billing", Short: "Review pending costs and assess service through a chosen cutoff"}
+	root := &cobra.Command{
+		Use: "billing", Short: "Review pending costs and assess service through a chosen cutoff",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return err
+			}
+			if !reviewTTY(cmd) {
+				return fmt.Errorf("interactive billing needs a terminal; use billing review or billing close for plain output")
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return wat.RunBillingCloseTerminal(getBooks())
+		},
+	}
 	var rd, cd wat.BillingDates
 	var reviewPolicy string
 	var plain, allExpenses bool
@@ -52,9 +66,6 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 			if cmd.Flags().Changed("policy") && opt.Policy == "" {
 				return fmt.Errorf("--policy requires a billing-policy YAML file")
 			}
-			if cmd.Flags().Changed("default-weight") && opt.DefaultWeight < 0 {
-				return fmt.Errorf("default-weight must be nonnegative")
-			}
 			if len(args) != 0 {
 				cd.Month = args[0]
 			}
@@ -73,9 +84,6 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	f := closeMonth.Flags()
 	f.StringVar(&opt.Policy, "policy", "", policyHelp)
 	f.StringVar(&opt.MarginPercent, "margin-percent", "", "markup on billable costs, e.g. 5.25 for 5.25%")
-	f.IntVar(&opt.DefaultWeight, "default-weight", -1, "weight for active connections without an override (otherwise specify each)")
-	f.StringArrayVar(&opt.Weights, "weight", nil, "C-ID=integer weight; repeat; zero excludes a connection")
-	f.IntVar(&opt.UnbilledWeight, "unbilled-weight", 0, "additional shares to leave unassigned")
 	f.StringVarP(&opt.Output, "output", "o", "", "new .journal outside the workspace (default: preview on stdout)")
 	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the manual journal)")
 	for cmd, dates := range map[*cobra.Command]*wat.BillingDates{review: &rd, closeMonth: &cd} {

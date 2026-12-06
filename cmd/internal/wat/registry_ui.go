@@ -206,7 +206,7 @@ func (ui *terminal) connectionForm(id string) {
 		ui.message(" Connection ", err.Error(), ui.registryMenu)
 		return
 	}
-	name, address, class := "", "", ""
+	name, address, class, billingStart := "", "", "", ""
 	if id != "" {
 		connection, err := draft.Registry.Connection(id)
 		if err != nil {
@@ -214,10 +214,12 @@ func (ui *terminal) connectionForm(id string) {
 			return
 		}
 		name, address, class = connection.Name, strings.Join(connection.ServiceAddress.Lines, "; "), connection.BillingClass
+		billingStart = connection.BillingStart
 	}
 	form := themedForm().
 		AddInputField("Connection name", name, 48, nil, func(text string) { name = text }).
-		AddInputField("Service address (; separates lines)", address, 60, nil, func(text string) { address = text })
+		AddInputField("Service address (; separates lines)", address, 60, nil, func(text string) { address = text }).
+		AddInputField("Billing start (YYYY-MM-DD; blank = not enrolled)", billingStart, 10, nil, func(text string) { billingStart = text })
 	if draft.Registry.BillingClasses != nil {
 		options := append([]string{"Select billing class"}, slices.Sorted(maps.Keys(draft.Registry.BillingClasses))...)
 		form.AddDropDown("Billing class", options, max(0, slices.Index(options, class)), func(text string, i int) {
@@ -229,13 +231,14 @@ func (ui *terminal) connectionForm(id string) {
 	}
 	ui.registryForm("Connection", form, draft, func() (string, error) {
 		if id == "" {
-			return draft.AddConnection(name, addressLines(address), class)
+			return draft.AddConnection(name, addressLines(address), class, billingStart)
 		}
 		for i := range draft.Registry.Connections {
 			if draft.Registry.Connections[i].ID == id {
 				draft.Registry.Connections[i].Name = name
 				draft.Registry.Connections[i].ServiceAddress = RegistryAddress{addressLines(address)}
 				draft.Registry.Connections[i].BillingClass = class
+				draft.Registry.Connections[i].BillingStart = billingStart
 			}
 		}
 		return id, nil

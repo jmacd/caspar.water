@@ -2,12 +2,90 @@ package wat
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBillingCloseFromMenu(t *testing.T) {
+	b := accountFixture(t)
+	draft, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	c, err := draft.AddConnection("Second house", []string{"Second street"}, "", "")
+	require.NoError(t, err)
+	_, err = draft.OpenService(Service{Account: "A-0001", Connection: c, ServiceFrom: "2021-01-01"})
+	require.NoError(t, err)
+	_, err = draft.Save()
+	require.NoError(t, err)
+	path := b.Config.configPath
+	config := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "  - Expense:615.001:Outside\n", 1) +
+		"\nbillable_expenses: [Expense:615.000:Utility]\nbilling: {bill_from: 2021-01, revenue_account: Income:460.100:Service}\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	const original = "2021-01-15 Journal | Power\n    Expense:615.000:Utility  $20\n    Expense:615.001:Outside  $8\n    Equity:218.000:Owner  $-28\n"
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(original), 0600))
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.menu() })
+	typeIn := func(s string) {
+		t.Helper()
+		for _, r := range s {
+			key(tcell.KeyRune, r)
+		}
+	}
+	require.Contains(t, key(tcell.KeyRune, 'b').text, "Billing terms")
+	typeIn("2021-01-15")
+	key(tcell.KeyTab, 0)
+	typeIn("2021-01-31")
+	key(tcell.KeyTab, 0)
+	typeIn("0")
+	frame := key(tcell.KeyF2, 0)
+	require.Contains(t, frame.text, "Posted expenses: $28.00   |   Included: $20.00   Outside the bill: $8.00")
+	require.Contains(t, frame.text, "Assessed: $1.43   Left unbilled from pool: $18.57")
+	require.Contains(t, frame.text, "1 billed + 13 unbilled = 14 total   |   About $1.43 per share")
+	require.Contains(t, frame.text, "NOT POSTED")
+	require.Contains(t, frame.text, "C-0002")
+	require.Contains(t, frame.text, "No billing start")
+	require.Contains(t, frame.text, "2021-01-01")
+	require.Contains(t, frame.text, "Left unbilled")
+	frame = key(tcell.KeyRune, '2')
+	require.Contains(t, frame.text, "615.000:Utility")
+	require.Contains(t, frame.text, "615.001:Outside")
+	require.NotContains(t, frame.text, "C-0002")
+	require.Contains(t, key(tcell.KeyRune, '3').text, "Full worksheet and proposed journal")
+	require.Contains(t, key(tcell.KeyRune, '1').text, "C-0002")
+	require.Contains(t, key(tcell.KeyRune, 'p').text, "Post 1 assessment")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "NOT POSTED", "confirmation defaults to cancel")
+	require.Equal(t, original, read(t, b.Config.ManualJournal))
+
+	const changed = original + "; journal changed after preview\n"
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	post := func() terminalFrame {
+		key(tcell.KeyRune, 'p')
+		key(tcell.KeyTab, 0)
+		return key(tcell.KeyEnter, 0)
+	}
+	require.Contains(t, post().text, "journal changed")
+	require.Equal(t, changed, read(t, b.Config.ManualJournal))
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Billing terms")
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Assessed: $1.43")
+
+	want, err := b.BillingClosePeriod(BillingDates{From: "2021-01-15", Through: "2021-01-31"}, BillingOptions{
+		MarginPercent: "0",
+	})
+	require.NoError(t, err)
+	frame = post()
+	require.Contains(t, frame.text, "Billing posted")
+	require.Contains(t, frame.text, "2021-02-01")
+	require.True(t, strings.HasSuffix(read(t, b.Config.ManualJournal), want), "TUI posts the same batch the CLI previews")
+	key(tcell.KeyEnter, 0)
+	require.Equal(t, "2021-02-01", key(tcell.KeyRune, 'b').value)
+}
 
 func TestBillingPagerReadsBothSidesAndScrolls(t *testing.T) {
 	list := billingListing{billingSpan: billingSpan{"2021-12-01", "2021-12-31"}, policy: &billingPolicy{BillingSettings: BillingSettings{BillFrom: "2021-12"}}}

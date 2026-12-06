@@ -163,11 +163,12 @@ func (ui *terminal) menu() {
 		}).
 		AddItem("Record a transaction", "Balanced postings with a live balance", '5', ui.entry).
 		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
+		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).
 		AddItem("Quit", "Leave all saved journal files in place", 'q', ui.app.Stop)
-	footer := "Enter Select | 1-5 Shortcut | a Accounts | q Quit"
+	footer := "Enter Select | 1-5 Shortcut | a Accounts | b Billing close | q Quit"
 	if ui.statement != nil {
 		list.AddItem("Continue bank statement", "Return to the current statement review", '6', ui.statementList)
-		footer = "Enter Select | 1-6 Shortcut | a Accounts | q Quit"
+		footer = "Enter Select | 1-6 Shortcut | a Accounts | b Billing close | q Quit"
 	}
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {

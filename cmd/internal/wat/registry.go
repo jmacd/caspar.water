@@ -32,6 +32,7 @@ type Connection struct {
 	Name           string          `yaml:"name"`
 	ServiceAddress RegistryAddress `yaml:"service_address"`
 	BillingClass   string          `yaml:"billing_class,omitempty"`
+	BillingStart   string          `yaml:"billing_start,omitempty"`
 }
 
 type Service struct {
@@ -232,6 +233,9 @@ func (r AccountRegistry) validate(chart accountChart) error {
 		}
 		if err := connection.ServiceAddress.validate(); err != nil {
 			return fmt.Errorf("%s service address: %w", connection.ID, err)
+		}
+		if connection.BillingStart != "" && !validServiceDate(connection.BillingStart) {
+			return fmt.Errorf("%s: billing_start must be a valid YYYY-MM-DD date before 9999-12-31", connection.ID)
 		}
 		if r.BillingClasses != nil || connection.BillingClass != "" {
 			if _, ok := r.BillingClasses[connection.BillingClass]; !ok {
@@ -491,7 +495,7 @@ func (d *RegistryDraft) AddAccount(payee string, address []string) (string, erro
 	return id, nil
 }
 
-func (d *RegistryDraft) AddConnection(name string, address []string, class string) (string, error) {
+func (d *RegistryDraft) AddConnection(name string, address []string, class, billingStart string) (string, error) {
 	var ids []string
 	for _, connection := range d.Registry.Connections {
 		ids = append(ids, connection.ID)
@@ -500,7 +504,7 @@ func (d *RegistryDraft) AddConnection(name string, address []string, class strin
 	if err != nil {
 		return "", err
 	}
-	d.Registry.Connections = append(d.Registry.Connections, Connection{ID: id, Name: name, ServiceAddress: RegistryAddress{address}, BillingClass: class})
+	d.Registry.Connections = append(d.Registry.Connections, Connection{ID: id, Name: name, ServiceAddress: RegistryAddress{address}, BillingClass: class, BillingStart: billingStart})
 	return id, nil
 }
 

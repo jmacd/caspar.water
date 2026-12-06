@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -90,7 +91,14 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
 	policyPath := filepath.Join(b.Config.root, "policy.yaml")
 	require.NoError(t, os.WriteFile(policyPath, []byte(sampleRatePolicy+"review_accounts: ["+liability+"]\n"), 0600))
-	opt := BillingOptions{Policy: policyPath, MarginPercent: "5", DefaultWeight: -1, Weights: []string{"C-0001=2"}, UnbilledWeight: 1}
+	opt := BillingOptions{Policy: policyPath, MarginPercent: "5"}
+	plan, err := b.previewBillingClose(BillingDates{From: "2021-11-01", Through: "2021-12-31"}, opt)
+	require.NoError(t, err)
+	require.Equal(t, []closeExpense{{"Expense:615.000:Utility", 2000}}, plan.expenses.included)
+	require.Equal(t, []closeExpense{{"Expense:615.001:Excluded", 2000}, {"Expense:615.000:Utility (before billing)", 500}}, plan.expenses.outside)
+	require.Equal(t, int64(4500), plan.expenses.posted)
+	require.Equal(t, plan.expenses.posted, plan.cost+plan.expenses.outsideCost)
+	require.Equal(t, "Shares: 1 billed + 13 unbilled = 14 total   |   About $1.50 per share", plan.shareSummary())
 	review, err := b.BillingReview(BillingDates{From: "2021-11-01", Through: "2021-12-31"}, policyPath, false)
 	require.NoError(t, err)
 	require.Contains(t, review, "; 2021-11 billable before markup: 0.00\n; 2021-12 billable before markup: 20.00")
@@ -104,8 +112,8 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.NoError(t, err)
 	for _, line := range []string{
 		liability + "  -5.00 / -30.00 / -35.00 review only", "Expense:615.001:Excluded  20.00 unclassified (not billed)",
-		"Billable cost: 20.00; markup at 5.00%: 1.00; pool: 21.00", "Assessed: 14.00; unassigned: 7.00",
-		"Asset:141.000:Accounts:S-0001  $14.00", "Income:460.100:Reconstruction  $-14.00",
+		"Billable cost: 20.00; markup at 5.00%: 1.00; pool: 21.00", "Assessed: 1.50; unassigned: 19.50",
+		"Asset:141.000:Accounts:S-0001  $1.50", "Income:460.100:Reconstruction  $-1.50",
 	} {
 		require.Contains(t, preview, line)
 	}
@@ -138,38 +146,38 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 
 func TestBillingAllocationEligibilityAndCents(t *testing.T) {
 	end := "2021-11-30"
-	r := AccountRegistry{Connections: []Connection{{ID: "C-0002"}, {ID: "C-0001"}, {ID: "C-0003"}},
+	r := AccountRegistry{Connections: []Connection{
+		{ID: "C-0002", BillingStart: "2021-12-31"}, {ID: "C-0001", BillingStart: "2021-12-10"},
+		{ID: "C-0003", BillingStart: "2021-01-01"}, {ID: "C-0004"}, {ID: "C-0005", BillingStart: "2022-01-01"},
+	},
 		Services: []Service{
-			{ID: "S-0001", Connection: "C-0001", ServiceFrom: "2021-01-01"},
+			{ID: "S-0001", Connection: "C-0001", ServiceFrom: "2021-12-10"},
 			{ID: "S-0002", Connection: "C-0002", ServiceFrom: "2021-11-01"},
 			{ID: "S-0003", Connection: "C-0003", ServiceFrom: "2021-01-01", ServiceThrough: &end},
+			{ID: "S-0004", Connection: "C-0004", ServiceFrom: "2021-01-01"},
+			{ID: "S-0005", Connection: "C-0005", ServiceFrom: "2021-01-01"},
 		}}
 	m := billingSpan{first: "2021-12-01", last: "2021-12-31"}
-	opt := BillingOptions{DefaultWeight: 1, Weights: []string{"C-0003=1"}}
-	shares, err := billingShares(&r, m, opt)
+	shares, err := billingShares(&r, m)
 	require.NoError(t, err)
-	require.Empty(t, shares[2].service.ID, "a weight for a vacant connection stays unassigned")
+	require.Len(t, shares, 6)
+	require.Equal(t, "No active service", shares[2].skip)
+	require.Equal(t, "No billing start", shares[3].skip)
+	require.Equal(t, "Starts after cutoff", shares[4].skip)
 	for _, tc := range []struct {
 		total int64
 		want  []int64
 	}{
-		{5, []int64{2, 2, 1}}, {-2, []int64{-1, -1, 0}}, {0, []int64{0, 0, 0}},
+		{35, []int64{3, 2, 0, 0, 0, 30}}, {-35, []int64{-3, -2, 0, 0, 0, -30}}, {0, []int64{0, 0, 0, 0, 0, 0}},
 	} {
-		require.NoError(t, distributeBilling(tc.total, shares))
-		require.Equal(t, tc.want, []int64{shares[0].cents, shares[1].cents, shares[2].cents})
+		distributeBilling(tc.total, shares)
+		for i, share := range shares {
+			require.Equal(t, tc.want[i], share.cents, share.key)
+		}
 	}
-	for _, specs := range [][]string{{"C-Z=3"}, {"C-0001=1", "C-0001=2"}, {"C-0001=-1"}, {"C-0001=half"}} {
-		opt.Weights = specs
-		_, err := billingShares(&r, m, opt)
-		require.Error(t, err)
-	}
-	opt.Weights, opt.DefaultWeight = nil, -1
-	_, err = billingShares(&r, m, opt)
-	require.ErrorContains(t, err, "missing weight")
-	opt.DefaultWeight = 1
-	r.Services[1].ServiceFrom = "2021-12-15"
-	_, err = billingShares(&r, m, opt)
-	require.ErrorContains(t, err, "--through 2021-12-14")
+	next, err := billingShares(&r, billingSpan{"2022-01-01", "2022-01-31"})
+	require.NoError(t, err)
+	require.Equal(t, "S-0005", next[4].service.ID)
 	for _, n := range []int64{-10, 10} {
 		markup, err := billingMarkup(n, 500)
 		require.NoError(t, err)
@@ -177,6 +185,26 @@ func TestBillingAllocationEligibilityAndCents(t *testing.T) {
 	}
 	_, err = billingMarkup(math.MaxInt64, math.MaxInt64)
 	require.Error(t, err)
+}
+
+func TestBillingFixedShareLimit(t *testing.T) {
+	var r AccountRegistry
+	span := billingSpan{"2022-01-01", "2022-03-31"}
+	for i := 1; i <= 15; i++ {
+		id := fmt.Sprintf("C-%04d", i)
+		r.Connections = append(r.Connections, Connection{ID: id, BillingStart: span.last})
+		r.Services = append(r.Services, Service{ID: fmt.Sprintf("S-%04d", i), Connection: id, ServiceFrom: span.first})
+	}
+	_, err := billingShares(&r, span)
+	require.ErrorContains(t, err, "15 eligible connections exceed the fixed 14")
+	r.Connections = r.Connections[:14]
+	shares, err := billingShares(&r, span)
+	require.NoError(t, err)
+	require.Len(t, shares, 14)
+	distributeBilling(14000, shares)
+	for _, s := range shares {
+		require.Equal(t, int64(1000), s.cents)
+	}
 }
 
 func TestBillingPolicyFailsClosed(t *testing.T) {
@@ -220,7 +248,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(before), 0600))
 	path := filepath.Join(b.Config.root, "policy.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(sampleRatePolicy), 0600))
-	options := BillingOptions{Policy: path, MarginPercent: "0", DefaultWeight: 1}
+	options := BillingOptions{Policy: path, MarginPercent: "0"}
 	d := BillingDates{From: "2021-01-15", Through: "2021-12-15"}
 	_, err := b.BillingReview(BillingDates{Through: d.Through}, "", false)
 	require.ErrorContains(t, err, "no billing cutoff")
@@ -236,7 +264,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	preview, err := b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, preview, "Unassigned cost: 70.00")
-	require.Contains(t, preview, "Assessed: 10.00; unassigned: 0.00")
+	require.Contains(t, preview, "Assessed: 0.71; unassigned: 9.29")
 	require.Contains(t, preview, "billing-count: 1")
 	options.Apply = tokenFrom(preview)
 	options.MarginPercent = "5"
@@ -257,7 +285,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	review, err = b.BillingReview(d, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "2021-12-16 through 2021-12-31")
-	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  10.00 / 0.00 / 10.00")
+	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  0.71 / 0.00 / 0.71")
 	require.NotContains(t, review, "WARNING")
 	original := read(t, b.Config.ManualJournal)
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(original+`
@@ -269,7 +297,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	preview, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, preview, "WARNING: expense postings for applied period")
-	require.Contains(t, preview, "Assessed: 3.00")
+	require.Contains(t, preview, "Assessed: 0.21; unassigned: 2.79")
 	options.Apply = tokenFrom(preview)
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
@@ -284,7 +312,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	review, err = b.BillingReview(BillingDates{Through: "2022-01-08"}, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "Next unbilled day: 2022-01-08")
-	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  13.00 / 0.00 / 13.00")
+	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  0.92 / 0.00 / 0.92")
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(strings.Replace(original, "billing-count: 1", "billing-count: 0", 1)), 0600))
 	_, err = b.BillingReview(d, "", false)
 	require.ErrorContains(t, err, "expects 0 assessments, found 1")
@@ -293,15 +321,14 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 func TestBillingCutoffAtMove(t *testing.T) {
 	move := "2022-01-15"
 	r := AccountRegistry{
-		Connections: []Connection{{ID: "C-0001"}, {ID: "C-0002"}},
+		Connections: []Connection{{ID: "C-0001", BillingStart: "2021-10-01"}, {ID: "C-0002", BillingStart: "2021-10-01"}},
 		Services: []Service{
 			{ID: "S-0001", Connection: "C-0001", ServiceFrom: "2021-10-01", ServiceThrough: &move},
 			{ID: "S-0002", Connection: "C-0002", ServiceFrom: "2021-10-01"},
 			{ID: "S-0003", Connection: "C-0001", ServiceFrom: "2022-01-16"},
 		},
 	}
-	opt := BillingOptions{DefaultWeight: 1}
-	_, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"}, opt)
+	_, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"})
 	require.ErrorContains(t, err, "--through 2022-01-15")
 	for _, tc := range []struct {
 		period billingSpan
@@ -310,10 +337,14 @@ func TestBillingCutoffAtMove(t *testing.T) {
 		{billingSpan{"2021-10-01", move}, "S-0001"},
 		{billingSpan{"2022-01-16", "2022-03-31"}, "S-0003"},
 	} {
-		shares, err := billingShares(&r, tc.period, opt)
+		shares, err := billingShares(&r, tc.period)
 		require.NoError(t, err)
-		require.Len(t, shares, 2)
+		require.Len(t, shares, 3)
 		require.Equal(t, tc.first, shares[0].service.ID)
 		require.Equal(t, "S-0002", shares[1].service.ID)
 	}
+	r.Connections[0].BillingStart = "2022-01-16"
+	shares, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"})
+	require.NoError(t, err)
+	require.Equal(t, "S-0003", shares[0].service.ID, "a move before enrollment does not charge the previous occupant")
 }

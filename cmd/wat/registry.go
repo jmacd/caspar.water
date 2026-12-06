@@ -76,7 +76,7 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 	}
 	for _, root := range []*cobra.Command{account, connection} {
 		for _, action := range []string{"add", "edit"} {
-			var name, class string
+			var name, class, billingStart string
 			var address []string
 			cmd := &cobra.Command{
 				Use: action, Short: action + " " + root.Name() + " metadata in registry.yaml",
@@ -108,7 +108,7 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 							}
 						}
 					} else if action == "add" {
-						id, err = draft.AddConnection(name, address, class)
+						id, err = draft.AddConnection(name, address, class, billingStart)
 					} else {
 						record, lookupErr := draft.Registry.Connection(args[0])
 						if lookupErr != nil {
@@ -122,6 +122,9 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 								}
 								if cmd.Flags().Changed("billing-class") {
 									draft.Registry.Connections[i].BillingClass = class
+								}
+								if cmd.Flags().Changed("billing-start") {
+									draft.Registry.Connections[i].BillingStart = billingStart
 								}
 								if cmd.Flags().Changed("address") {
 									draft.Registry.Connections[i].ServiceAddress.Lines = address
@@ -147,6 +150,7 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 				nameHelp = "account name (declared automatically from the registry)"
 			} else {
 				cmd.Flags().StringVar(&class, "billing-class", "", "undated class from registry billing_classes (required on add when enabled)")
+				cmd.Flags().StringVar(&billingStart, "billing-start", "", "first inclusive billing cutoff date (YYYY-MM-DD); blank means not enrolled")
 			}
 			cmd.Flags().StringVar(&name, nameFlag, "", nameHelp)
 			cmd.Flags().StringArrayVar(&address, "address", nil, "address line (repeat for additional lines)")

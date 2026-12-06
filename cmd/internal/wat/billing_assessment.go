@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"math/big"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -34,9 +32,9 @@ type billingPolicy struct {
 
 type BillingOptions struct {
 	Policy, MarginPercent, Output, Apply string
-	Weights                              []string
-	DefaultWeight, UnbilledWeight        int
 }
+
+const billingShareCount = 14
 
 type billingPolicySource struct {
 	policy billingPolicy
@@ -163,62 +161,107 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 }
 
 type billShare struct {
-	key     string
-	class   string
-	service Service // empty for an unbilled share
-	weight  int64
+	key, name, class, start, skip string
+	service                       Service
+	units, cents                  int64
+}
+
+type billingClosePlan struct {
+	snapshot                     Draft
+	span                         billingSpan
+	journal, token               string
+	shares                       []billShare
+	cost, markup, pool, assessed int64
+	marginBPS, earlyCost         int64
+	earlyThrough                 string
+	count, warnings              int
+	expenses                     closeExpenseComparison
+}
+
+type closeExpense struct {
+	account string
 	cents   int64
 }
 
-func billingShares(registry *AccountRegistry, period billingSpan, options BillingOptions) ([]billShare, error) {
-	if options.DefaultWeight < -1 || options.DefaultWeight > math.MaxInt32 || options.UnbilledWeight < 0 || options.UnbilledWeight > math.MaxInt32 {
-		return nil, fmt.Errorf("weights must be nonnegative integers up to %d", math.MaxInt32)
+type closeExpenseComparison struct {
+	included, outside   []closeExpense
+	posted, outsideCost int64
+}
+
+// Use the same signed account totals and effective dates as the assessment.
+// A selected account may appear on both sides if the interval starts before bill_from.
+func compareCloseExpenses(full, early, eligible map[string]billingRollforward, selected []string) (closeExpenseComparison, error) {
+	var c closeExpenseComparison
+	for _, name := range selected {
+		c.included = append(c.included, closeExpense{name, eligible[name].movement})
 	}
-	overrides := map[string]int64{}
-	for _, spec := range options.Weights {
-		id, raw, ok := strings.Cut(spec, "=")
-		w, err := strconv.ParseUint(raw, 10, 31)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("expected --weight C-ID=nonnegative-integer, got %q", spec)
+	for _, name := range slices.Sorted(maps.Keys(full)) {
+		n := full[name].movement
+		var err error
+		if c.posted, err = addBillingCents(c.posted, n); err != nil {
+			return c, err
 		}
-		c, err := registry.Connection(id)
-		if err != nil || c.ID != id {
-			return nil, fmt.Errorf("unknown connection ID in weight %q", spec)
-		}
-		if _, ok := overrides[id]; ok {
-			return nil, fmt.Errorf("duplicate weight for %s", id)
-		}
-		overrides[id] = int64(w)
-	}
-	var result []billShare
-	for _, c := range registry.Connections {
-		w, explicit := overrides[c.ID]
-		if !explicit {
-			w = int64(options.DefaultWeight)
-		}
-		var active Service
-		for _, s := range registry.Services {
-			if s.Connection != c.ID || s.ServiceFrom > period.last || (s.ServiceThrough != nil && *s.ServiceThrough < period.first) {
+		if slices.Contains(selected, name) {
+			prior, ok := early[name]
+			if !ok {
 				continue
 			}
-			if w < 0 {
-				return nil, fmt.Errorf("missing weight for %s: set --weight or --default-weight", c.ID)
-			}
-			if w != 0 && (s.ServiceFrom > period.first || (s.ServiceThrough != nil && *s.ServiceThrough < period.last)) {
-				date := billingDay(s.ServiceFrom, -1)
-				if s.ServiceFrom <= period.first {
-					date = *s.ServiceThrough
-				}
-				return nil, fmt.Errorf("%s changes service within this interval; split at the move (try --through %s), rather than billing the wrong occupant", c.ID, date)
-			}
-			active = s
+			n, name = prior.movement, name+" (before billing)"
 		}
-		if explicit || active.ID != "" {
-			result = append(result, billShare{key: c.ID, class: c.BillingClass, service: active, weight: w})
+		c.outside = append(c.outside, closeExpense{name, n})
+		if c.outsideCost, err = addBillingCents(c.outsideCost, n); err != nil {
+			return c, err
 		}
 	}
-	if options.UnbilledWeight > 0 {
-		result = append(result, billShare{key: "unbilled", weight: int64(options.UnbilledWeight)})
+	for _, side := range [][]closeExpense{c.included, c.outside} {
+		slices.SortFunc(side, func(a, b closeExpense) int {
+			return cmp.Or(cmp.Compare(b.cents, a.cents), strings.Compare(a.account, b.account))
+		})
+	}
+	return c, nil
+}
+
+func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, error) {
+	var result []billShare
+	var billed int64
+	for _, c := range registry.Connections {
+		share := billShare{key: c.ID, name: c.Name, class: c.BillingClass, start: c.BillingStart}
+		switch {
+		case c.BillingStart == "":
+			share.skip = "No billing start"
+		case c.BillingStart > period.last:
+			share.skip = "Starts after cutoff"
+		default:
+			// The first share is not prorated. Check responsibility only from
+			// enrollment onward; an earlier occupant does not owe this charge.
+			first := max(period.first, c.BillingStart)
+			for _, s := range registry.Services {
+				if s.Connection != c.ID || s.ServiceFrom > period.last || (s.ServiceThrough != nil && *s.ServiceThrough < first) {
+					continue
+				}
+				if s.ServiceFrom > first || (s.ServiceThrough != nil && *s.ServiceThrough < period.last) {
+					date := billingDay(s.ServiceFrom, -1)
+					if s.ServiceFrom <= first {
+						date = *s.ServiceThrough
+					}
+					return nil, fmt.Errorf("%s changes service within this interval; split at the move (try --through %s), rather than billing the wrong occupant", c.ID, date)
+				}
+				share.service = s
+				share.units = 1
+				billed++
+				break // validated registry service periods do not overlap
+			}
+			if share.service.ID == "" {
+				share.skip = "No active service"
+			}
+		}
+		result = append(result, share)
+	}
+	if billed > billingShareCount {
+		return nil, fmt.Errorf("%d eligible connections exceed the fixed %d billing shares at %s; check the connection billing start dates and services", billed, billingShareCount, period.last)
+	}
+	if billed < billingShareCount {
+		result = append(result, billShare{key: "unbilled", units: billingShareCount - billed})
 	}
 	slices.SortFunc(result, func(a, b billShare) int { return strings.Compare(a.key, b.key) })
 	return result, nil
@@ -238,17 +281,7 @@ func billingMarkup(cost, basisPoints int64) (int64, error) {
 	return markup, nil
 }
 
-func distributeBilling(total int64, shares []billShare) error {
-	var weights int64
-	for _, s := range shares {
-		var err error
-		if weights, err = addBillingCents(weights, s.weight); err != nil {
-			return fmt.Errorf("total billing weights out of range")
-		}
-	}
-	if weights == 0 {
-		return nil // No eligible service: the whole pool remains unassigned.
-	}
+func distributeBilling(total int64, shares []billShare) {
 	magnitude := new(big.Int).Abs(big.NewInt(total))
 	type remainder struct {
 		index int
@@ -257,9 +290,9 @@ func distributeBilling(total int64, shares []billShare) error {
 	var remainders []remainder
 	left := magnitude.Int64()
 	for i, s := range shares {
-		product := new(big.Int).Mul(magnitude, big.NewInt(s.weight))
+		product := new(big.Int).Mul(magnitude, big.NewInt(s.units))
 		rem := new(big.Int)
-		product.QuoRem(product, big.NewInt(weights), rem)
+		product.QuoRem(product, big.NewInt(billingShareCount), rem)
 		shares[i].cents = product.Int64()
 		left -= shares[i].cents
 		if rem.Sign() > 0 {
@@ -278,7 +311,16 @@ func distributeBilling(total int64, shares []billShare) error {
 			shares[i].cents = -shares[i].cents
 		}
 	}
-	return nil
+}
+
+func (p *billingClosePlan) billedShares() int {
+	var n int
+	for _, s := range p.shares {
+		if s.service.ID != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func (p billingPolicy) cost(expenses map[string]billingRollforward) (int64, error) {
@@ -292,11 +334,13 @@ func (p billingPolicy) cost(expenses map[string]billingRollforward) (int64, erro
 	return cost, nil
 }
 
-func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy billingPolicy, opt BillingOptions, digest [32]byte) (string, error) {
+func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy billingPolicy, opt BillingOptions, digest [32]byte) (string, error) {
+	b, s := plan.snapshot.books, plan.span
 	bps, err := ParseCents(opt.MarginPercent) // percent with two decimal places = basis points
 	if err != nil || bps < 0 {
 		return "", fmt.Errorf("margin-percent must be a nonnegative percentage with at most two decimal places")
 	}
+	plan.marginBPS = bps
 	m, err := billingTotals(s, txs)
 	if err != nil {
 		return "", err
@@ -309,16 +353,24 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		return "", err
 	}
 	out.WriteString(warnings)
-	worksheet, err := m.review(&policy)
+	list, err := m.listing(&policy)
 	if err != nil {
 		return "", err
 	}
-	out.WriteString(worksheet)
+	out.WriteString(list.journalText())
+	plan.warnings = strings.Count(warnings, "; WARNING:")
+	for _, row := range list.balances {
+		if row.debitLiability() {
+			plan.warnings++
+		}
+	}
 	billFrom := policy.BillFrom + "-01"
 	basis := m.expenseDigest()
 	marker := func(count int) string {
 		return fmt.Sprintf("\n%s Journal | Billing cutoff %s\n    ; id: billing-close-%s\n    ; billing-close: %s\n    ; billing-count: %d\n    ; billing-expenses: %s\n", s.last, s.key(), s.key(), s.key(), count, basis)
 	}
+	allExpenses, eligible := m.expenses, m.expenses
+	var earlyExpenses map[string]billingRollforward
 	if s.first < billFrom {
 		early, err := billingTotals(billingSpan{s.first, min(s.last, billingDay(billFrom, -1))}, txs)
 		if err != nil {
@@ -329,20 +381,31 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 			return "", err
 		}
 		fmt.Fprintf(&out, "; Before billing began (%s). Unassigned cost: %s; no markup or carry-forward.\n", early.key(), formatCents(cost))
-		if s.last < billFrom {
-			return out.String() + marker(0), nil
+		plan.earlyThrough, plan.earlyCost = early.last, cost
+		earlyExpenses = early.expenses
+		if s.last >= billFrom {
+			m, err = billingTotals(billingSpan{billFrom, s.last}, txs)
+			if err != nil {
+				return "", err
+			}
+			eligible = m.expenses
+			fmt.Fprintf(&out, "; Allocation covers %s only.\n", m.key())
+		} else {
+			eligible = nil
 		}
-		m, err = billingTotals(billingSpan{billFrom, s.last}, txs)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&out, "; Allocation covers %s only.\n", m.key())
+	}
+	plan.expenses, err = compareCloseExpenses(allExpenses, earlyExpenses, eligible, policy.Expenses)
+	if err != nil {
+		return "", err
+	}
+	if s.last < billFrom {
+		return out.String() + marker(0), nil
 	}
 	cost, err := policy.cost(m.expenses)
 	if err != nil {
 		return "", err
 	}
-	shares, err := billingShares(b.registry, m.billingSpan, opt)
+	shares, err := billingShares(b.registry, m.billingSpan)
 	if err != nil {
 		return "", err
 	}
@@ -354,11 +417,16 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 	if err != nil {
 		return "", err
 	}
-	if err := distributeBilling(total, shares); err != nil {
-		return "", err
-	}
+	distributeBilling(total, shares)
+	plan.shares = shares
 	fmt.Fprintf(&out, "; Billable cost: %s; markup at %s%%: %s; pool: %s\n",
 		formatCents(cost), formatCents(bps), formatCents(markup), formatCents(total))
+	n := plan.billedShares()
+	fmt.Fprintf(&out, "; Fixed shares: %d = %d billed + %d unbilled (by connection billing start through %s)\n", billingShareCount, n, billingShareCount-n, m.last)
+	if n == 0 {
+		out.WriteString("; WARNING: No eligible connections. Check billing start dates and services before recording this cutoff.\n")
+		plan.warnings++
+	}
 	accounts, err := b.Accounts()
 	if err != nil {
 		return "", err
@@ -374,7 +442,13 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		if label == "" {
 			label = "unassigned"
 		}
-		fmt.Fprintf(&out, ";   %s %s weight=%d  %s", share.key, label, share.weight, formatCents(share.cents))
+		fmt.Fprintf(&out, ";   %s %s shares=%d  %s", share.key, label, share.units, formatCents(share.cents))
+		if share.start != "" {
+			fmt.Fprintf(&out, "  billing_start=%s", share.start)
+		}
+		if share.skip != "" {
+			fmt.Fprintf(&out, "  %s", share.skip)
+		}
 		if share.class != "" {
 			fmt.Fprintf(&out, "  class=%s", share.class)
 		}
@@ -408,6 +482,8 @@ func (b *Books) billingJournal(s billingSpan, txs []journalTransaction, policy b
 		count++
 	}
 	fmt.Fprintf(&out, "; Assessed: %s; unassigned: %s\n", formatCents(billed), formatCents(total-billed))
+	plan.cost, plan.markup, plan.pool = cost, markup, total
+	plan.assessed, plan.count = billed, count
 	for _, income := range slices.Sorted(maps.Keys(decls)) {
 		fmt.Fprintf(&out, "\naccount %s\n", income)
 	}
@@ -420,46 +496,59 @@ func (b *Books) BillingClose(month string, opt BillingOptions) (string, error) {
 	return b.BillingClosePeriod(BillingDates{Month: month}, opt)
 }
 
-func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, error) {
+func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billingClosePlan, error) {
 	if b.registry == nil {
-		return "", fmt.Errorf("billing close requires the account registry")
-	}
-	if opt.Apply != "" && opt.Output != "" {
-		return "", fmt.Errorf("choose either --apply or --output")
+		return nil, fmt.Errorf("billing close requires the account registry")
 	}
 	source, err := b.resolveBillingPolicy(opt.Policy, true)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	files, err := b.snapshot()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	snapshot := Draft{books: b, files: files, inputs: b.inputStates(), target: b.Config.ManualJournal}
 	snapshot.inputs[source.path] = source.state
 	s, _, txs, err := b.billingInputs(d, true)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	text, err := b.billingJournal(s, txs, source.policy, opt, sha256.Sum256(source.state.data))
+	plan := &billingClosePlan{snapshot: snapshot, span: s}
+	text, err := plan.buildJournal(txs, source.policy, opt, sha256.Sum256(source.state.data))
+	if err != nil {
+		return nil, err
+	}
+	if err := snapshot.unchanged(); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(text))
+	plan.token = fmt.Sprintf("%x", sum[:16])
+	plan.journal = "; Review token: " + plan.token + "\n" + text
+	return plan, nil
+}
+
+func (p *billingClosePlan) apply(token string) (string, error) {
+	if token != p.token || token == "" {
+		return "", fmt.Errorf("review token does not match; preview the current charges and balances before applying")
+	}
+	backup, err := p.snapshot.books.applyBilling(&p.snapshot, p.span, p.journal)
 	if err != nil {
 		return "", err
 	}
-	if err := snapshot.unchanged(); err != nil {
+	return fmt.Sprintf("Applied billing %s. Next unbilled day: %s. Recovery copy: %s\n", p.span.key(), billingDay(p.span.last, 1), backup), nil
+}
+
+func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, error) {
+	if opt.Apply != "" && opt.Output != "" {
+		return "", fmt.Errorf("choose either --apply or --output")
+	}
+	plan, err := b.previewBillingClose(d, opt)
+	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(text))
-	token := fmt.Sprintf("%x", sum[:16])
-	text = "; Review token: " + token + "\n" + text
 	if opt.Apply != "" {
-		if opt.Apply != token {
-			return "", fmt.Errorf("review token does not match; preview the current charges and balances before applying")
-		}
-		backup, err := b.applyBilling(&snapshot, s, text)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Applied billing %s. Next unbilled day: %s. Recovery copy: %s\n", s.key(), billingDay(s.last, 1), backup), nil
+		return plan.apply(opt.Apply)
 	}
 	if opt.Output != "" {
 		path, err := filepath.Abs(opt.Output)
@@ -474,9 +563,9 @@ func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, 
 		if within(b.Config.root, path) || filepath.Ext(path) != ".journal" {
 			return "", fmt.Errorf("use a new .journal file outside the live workspace so includes cannot book a hypothetical charge")
 		}
-		if err := createExclusiveFile(path, []byte(text)); err != nil {
+		if err := createExclusiveFile(path, []byte(plan.journal)); err != nil {
 			return "", err
 		}
 	}
-	return text, nil
+	return plan.journal, nil
 }

@@ -329,8 +329,8 @@ Do not globally replace `C-`: its meaning changed. **Leave `receivable_account`,
 when a path contains `Customers:SA-0001`. The registry keys identify records;
 the ledger account paths carry the balances. Do not rename those paths in
 `wat.yaml` or rewrite postings, billing markers, confirmation evidence or
-issued statements. Update ID arguments in scripts, including `--weight
-C-0009=0`, `--to S-0001=…`, and any `revenue_by_connection` keys in legacy
+issued statements. Update ID arguments in scripts, including
+`--to S-0001=…` and any `revenue_by_connection` keys in legacy
 billing policies. The old registry schema, CLI names and selectors are not aliases.
 
 Reopen with `wat account list`, `wat connection list` and `wat service list`
@@ -356,7 +356,18 @@ connections:
     name: Example shop
     service_address: {lines: [Market Street]}
     billing_class: commercial
+    billing_start: "2022-03-15"
 ```
+
+`billing_start` is the first day this **connection** is eligible for billing.
+A March 15 start qualifies for a full share at a March 31 cutoff, but not at a
+March 14 cutoff. Leave the field absent or blank for a connection not yet
+enrolled. This is distinct from the workspace's `billing.bill_from` (when
+costs enter the pool) and the service's `service_from` (who is responsible).
+Wat does not infer billing dates from occupancy or payments. Set the date
+in **Accounts / services → connection → Edit connection**, or with
+`wat connection edit C-0001 --billing-start 2022-03-15`. Registry edits do
+not change charges already posted.
 
 Classes belong to the physical connection, not its current occupant. They
 choose the revenue credit only. The debit and subsequent receipt allocation
@@ -387,7 +398,8 @@ Create the records directly; no separate account payee declaration is needed:
 ```sh
 wat account add --payee "Example Account" \
   --address "100 Example Street" --address "Exampletown, CA 00000"
-wat connection add --name "Example house" --address "100 Example Street" --billing-class normal
+wat connection add --name "Example house" --address "100 Example Street" \
+  --billing-class normal --billing-start 2026-07-01
 wat service open --account A-0001 --connection C-0001 --from 2026-07-01
 ```
 
@@ -545,19 +557,20 @@ expense changes in a marked interval produce a warning, not a second set of bill
 
 The markup is **on cost**: $100.00 of billable expense at `5` makes a $105.00
 pool. The markup is rounded once per billing interval to the nearest cent (ties away
-from zero), then split by relative integer weights using largest remainders,
-ties by connection ID. Negative net expenses produce credits by the same rule.
-`--default-weight` applies only to active connections; omit it to require an
-explicit `--weight` for each one. A zero weight excludes a connection from
-the denominator; `--unbilled-weight` reserves shares in the denominator
-without charging anyone. An explicit weight for a vacant connection also
-stays unassigned. No share is silently transferred to a later occupant.
+from zero), then split into **14 equal shares**. Each connection whose
+`billing_start` is on or before the inclusive cutoff and that has responsible
+service gets one full share, even when billing started partway through the
+period. The remaining shares stay unbilled as a group; cents are distributed
+by largest remainder, ties by connection ID. Negative net expenses produce
+credits by the same rule. More than 14 eligible connections is an error; zero
+eligible connections leaves the entire pool unbilled and produces a warning.
+There are no per-close weights, recipient selections or divisor overrides.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,
 even if the review spans the start of billing. At a move, use the outgoing
 service's last day as the cutoff. Continuing accounts accumulate charges on
 their existing receivables; the next occupant gets a different service account.
-Wat does not prorate one pool across two occupants; if a weighted service
-changes within the billable interval, split the interval at that boundary.
+Wat does not prorate one pool across two occupants: if responsibility changes
+within the connection's eligible interval, split the close at that boundary.
 
 Each nonzero assessment is dated at the cutoff, debits the responsible
 service's `141` receivable and credits the selected revenue account (reversed
@@ -598,14 +611,42 @@ ordinary connection. This does not assign a per-connection revenue number.
 
 `bill_from` selects the first eligible **month**; `--from` below selects the
 exact first **day**. Check `service_from` in `wat/registry.yaml` for the
-opening cohort. If the import used the first regular billing cycle instead
+opening cohort. Set `billing_start` on each connection to its verified first
+billing date, not its first receipt date. If the import used the first regular billing cycle instead
 of the start of actual service responsibility, correct only the verified
 opening records with Wat stopped, then inspect the private diff. There is
 no CLI command to edit an existing service start. Keep service IDs, later
 move-ins and ownership changes intact. If responsibility really changed
 within this interval, split the billing period rather than backdating anyone.
 
-**Preview.** From the repository root (one level above `wat/`), run:
+**Preview in the terminal.** Open Wat normally, then press **b — Billing
+close**. Enter `2021-01-15` for **From**, `2022-03-31` for **Through**, `0`
+for **Markup**, then press **F2** to preview. If five connections have
+started billing by March 31 and have responsible service, Wat shows
+**5 billed + 9 unbilled = 14 total**. There is no count or checklist to enter.
+
+The preview opens on **1 — Allocations**, showing who shares **only the billable pool**, after markup.
+The summary shows billed shares + unbilled shares = total shares and the
+approximate amount for one share. Each connection shows its billing start
+and either its assessed amount or why it was skipped.
+The remaining shares have no receivable. **Left unbilled from pool** is distinct
+from **Outside the bill**.
+
+**2 — Included vs outside** compares net expense postings for the selected
+interval, before markup. The outside column includes nonbillable expenses
+(including any explicitly excluded from the ordinary worksheet) and labels
+selected costs incurred before `bill_from`. The columns add up to all posted
+expenses; neither assets nor liabilities belong in this comparison.
+
+Use **3** for the full worksheet, warnings and exact proposed journal.
+**Esc** lets you revise the terms. To book the displayed batch, press **p**
+and explicitly choose **Post reviewed charges** (the default is Cancel).
+No review-token copying is needed. A stale snapshot requires a new preview.
+The result includes the recovery-copy path and next unbilled day; that day is
+prefilled the next time you open Billing close. `wat billing` also opens the
+form directly when run in a terminal.
+
+**Equivalent shell preview.** From the repository root (one level above `wat/`), run:
 
 ```sh
 watbook() { go run ./cmd/wat --config wat/wat.yaml "$@"; }
@@ -614,20 +655,18 @@ watbook billing review --plain --from 2021-01-15 --through 2022-03-31
 
 first_bill() {
   watbook billing close --from 2021-01-15 --through 2022-03-31 \
-    --margin-percent 0 --default-weight 1 --weight C-0009=0 \
-    --unbilled-weight 5 "$@"
+    --margin-percent 0 "$@"
 }
 first_bill
 ```
 
 The review should show **no applied cutoff**. Inspect the close preview's
 `Billable cost`, every `C-…` to `S-…` assignment, and `Assessed` and
-`unassigned` totals. With nine opening connections in this example, eight
-have one share each, `C-0009` has zero, and five shares remain unbilled:
-**13 shares in the denominator, eight receivable entries**. With zero markup,
+`unassigned` totals. In this example the denominator is **14**, with five
+receivable entries. With zero markup,
 assessed plus unassigned must equal billable cost. Check each debit to the
 service's `141` account and the corresponding revenue credit. No part of the
-five unbilled shares should appear as account debt. Stop if the preview
+nine unbilled shares should appear as account debt. Stop if the preview
 leaves early costs outside the allocation unexpectedly or identifies a move.
 
 **Apply once, after review.** Copy the `Review token:` value from that
@@ -648,7 +687,7 @@ watbook service statement S-0001 --as-of 2022-03-31
 ```
 
 The next unbilled day should be **April 1, 2022**. For the next close, omit
-`--from`, supply the new `--through`, and review the weights and margin for
+`--from`, supply the new `--through`, and review the eligible connections and markup for
 that period. A later combined deposit is a [separate receipt allocation](#allocate-an-existing-deposited-payment):
 record the bank row once and credit only the services that actually paid.
 Unbilled shares need no receivable write-off; reconcile actual invoices and

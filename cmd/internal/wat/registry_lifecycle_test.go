@@ -284,7 +284,7 @@ func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
 	require.NoError(t, err)
 	_, err = registry.AddAccount("Electric company", []string{"Account address"})
 	require.NoError(t, err)
-	_, err = registry.AddConnection("House", []string{"Service address"}, "")
+	_, err = registry.AddConnection("House", []string{"Service address"}, "", "")
 	require.NoError(t, err)
 	_, err = registry.OpenService(Service{
 		Account: "A-0001", Connection: "C-0001", ServiceFrom: "2021-01-01", DepositAccount: serviceDeposit,

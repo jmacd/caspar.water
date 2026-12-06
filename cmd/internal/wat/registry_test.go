@@ -121,7 +121,7 @@ func accountFixture(t *testing.T) *Books {
 	require.NoError(t, err)
 	_, err = draft.AddAccount("Example Account", []string{"100 Example Street", "Exampletown"})
 	require.NoError(t, err)
-	_, err = draft.AddConnection("House", []string{"100 Example Street"}, "")
+	_, err = draft.AddConnection("House", []string{"100 Example Street"}, "", "2021-01-01")
 	require.NoError(t, err)
 	_, err = draft.OpenService(Service{
 		Account: "A-0001", Connection: "C-0001", ServiceFrom: "2021-01-01",
@@ -170,6 +170,7 @@ services:
 		{"connection used as account", strings.Replace(valid, "account: A-0001", "account: C-0001", 1), "unknown account or connection"},
 		{"account used as connection", strings.Replace(valid, "connection: C-0001", "connection: A-0001", 1), "unknown account or connection"},
 		{"bad date", strings.Replace(valid, "2021-01-01", "2021-02-30", 1), "valid YYYY-MM-DD"},
+		{"invalid billing start", strings.Replace(valid, "name: House", "name: House\n    billing_start: 2021-02-29", 1), "C-0001: billing_start"},
 		{"reverse dates", strings.Replace(valid, "2021-06-30", "2020-06-30", 1), "on or after"},
 		{"unknown account", strings.Replace(valid, "account: A-0001", "account: A-9999", 1), "unknown account"},
 		{"wrong role", strings.Replace(valid, "Asset:141.000", "Liability:233.000", 1), "incompatible CPUC"},
@@ -301,7 +302,7 @@ func TestAccountSetupDoesNotAuditUnrelatedJournalHistory(t *testing.T) {
 			books = enableTestAccounts(t, books)
 			draft, err := books.NewRegistryDraft()
 			require.NoError(t, err)
-			connection, err := draft.AddConnection("First house", []string{"100 Example Street"}, "")
+			connection, err := draft.AddConnection("First house", []string{"100 Example Street"}, "", "")
 			require.NoError(t, err)
 			_, err = draft.Save()
 			require.NoError(t, err, "adding a connection must not audit unrelated transaction descriptions or payees")
@@ -349,7 +350,7 @@ func TestRegistrySaveValidatesAffectedServiceNotUnrelatedMetadata(t *testing.T) 
 	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(journal), 0600))
 	draft, err := books.NewRegistryDraft()
 	require.NoError(t, err)
-	_, err = draft.AddConnection("Unrelated connection", []string{"Another address"}, "")
+	_, err = draft.AddConnection("Unrelated connection", []string{"Another address"}, "", "")
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
@@ -537,9 +538,9 @@ func TestRegistryDirectoryAsOfMove(t *testing.T) {
 	require.NoError(t, draft.CloseService("S-0001", "2021-01-31"))
 	next, err := draft.AddAccount("Next occupant", []string{"House"})
 	require.NoError(t, err)
-	second, err := draft.AddConnection("Second house", []string{"Second street"}, "")
+	second, err := draft.AddConnection("Second house", []string{"Second street"}, "", "")
 	require.NoError(t, err)
-	vacant, err := draft.AddConnection("Vacant lot", []string{"Third street"}, "")
+	vacant, err := draft.AddConnection("Vacant lot", []string{"Third street"}, "", "")
 	require.NoError(t, err)
 	_, err = draft.OpenService(Service{Account: "A-0001", Connection: second, ServiceFrom: "2021-01-01"})
 	require.NoError(t, err)
@@ -595,7 +596,7 @@ func TestServicePaymentSplitsAndRetainsReconciliationLock(t *testing.T) {
 	_, err = draft.AddAccount("Electric company", []string{"Address"})
 	require.NoError(t, err)
 	for _, house := range []string{"House one", "House two"} {
-		connection, err := draft.AddConnection(house, []string{house}, "")
+		connection, err := draft.AddConnection(house, []string{house}, "", "")
 		require.NoError(t, err)
 		_, err = draft.OpenService(Service{Account: "A-0001", Connection: connection, ServiceFrom: "2021-01-01"})
 		require.NoError(t, err)

@@ -27,7 +27,10 @@ func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
 		err := c.Execute()
 		return out.String(), err
 	}
-	_, err := run("billing", "review", "2021-12")
+	_, err := run("billing")
+	require.ErrorContains(t, err, "interactive billing needs a terminal")
+	require.NoDirExists(t, filepath.Join(dir, "books"), "a redirected menu command must not initialize a workspace")
+	_, err = run("billing", "review", "2021-12")
 	require.ErrorContains(t, err, "billing workspace")
 	require.NoDirExists(t, filepath.Join(dir, "books"), "review must not initialize missing source journals")
 	_, err = run("payee", "add", "Journal")
@@ -204,19 +207,41 @@ accounts:
 	require.NoError(t, err)
 	require.Contains(t, out, "37.00 (all expenses); selected expenses: 30.00")
 	require.Contains(t, out, "Expense:615.001:Other  7.00 not billed")
-	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0", "--default-weight", "1"}
+	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0"}
 	_, err = run(closeArgs...)
 	require.ErrorContains(t, err, "billing.bill_from")
 	require.NoError(t, os.WriteFile(config, []byte(split+"billing:\n  bill_from: '2021-10'\n  revenue_account: Income:460.100:Service\n"), 0600))
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
-	require.Contains(t, out, "Assessed: 30.00; unassigned: 0.00")
+	require.Contains(t, out, "No eligible connections")
+	require.Contains(t, out, "Assessed: 0.00; unassigned: 30.00")
+	require.Contains(t, out, "billing-count: 0")
+	after, err := os.ReadFile(declarations)
+	require.NoError(t, err)
+	require.Equal(t, original, after, "read-only review and close do not regenerate the reordered declarations")
+	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-32")
+	require.ErrorContains(t, err, "C-0001: billing_start")
+	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-31")
+	require.NoError(t, err)
+	original, err = os.ReadFile(declarations) // the registry command refreshed generated files
+	require.NoError(t, err)
+	_, err = run(append(closeArgs, "--apply", token)...)
+	require.ErrorContains(t, err, "token does not match")
+	out, err = run(closeArgs...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Fixed shares: 14 = 1 billed + 13 unbilled")
+	require.Contains(t, out, "Assessed: 2.14; unassigned: 27.86")
+	for _, flag := range []string{"--bill", "--effective-connections", "--default-weight", "--unbilled-weight", "--weight"} {
+		_, err := run(append(closeArgs, flag, "1")...)
+		require.ErrorContains(t, err, "unknown flag: "+flag)
+	}
 	policy := filepath.Join(root, "alternate.yaml")
 	require.NoError(t, os.WriteFile(policy, []byte("version: 1\nbill_from: 2021-12\nrevenue_account: Income:460.100:Service\nbillable_expenses: [Expense:615.001:Other]\n"), 0600))
 	out, err = run(append(closeArgs, "--policy", policy)...)
 	require.NoError(t, err)
-	require.Contains(t, out, "Assessed: 7.00; unassigned: 0.00")
-	after, err := os.ReadFile(declarations)
+	require.Contains(t, out, "Assessed: 0.50; unassigned: 6.50")
+	after, err = os.ReadFile(declarations)
 	require.NoError(t, err)
 	require.Equal(t, original, after, "billing review and previews do not refresh declarations")
 	after, err = os.ReadFile(manual)
@@ -281,15 +306,15 @@ services: []
 	for _, row := range []struct{ name, class string }{
 		{"House A", "normal"}, {"House B", "normal"}, {"Shop", "commercial"}, {"Metered unit", "metered_normal"},
 	} {
-		_, err := run("connection", "add", "--name", row.name, "--address", "Example street", "--billing-class", row.class)
+		_, err := run("connection", "add", "--name", row.name, "--address", "Example street", "--billing-class", row.class, "--billing-start", "2021-12-01")
 		require.NoError(t, err)
 		_, err = run("service", "open", "--account", "A-0001", "--connection", row.name, "--from", "2021-12-01")
 		require.NoError(t, err)
 	}
 	manual := filepath.Join(root, "books", "manual.journal")
-	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $80\n    Equity:218.000:Owner  $-80\n"
+	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $280\n    Equity:218.000:Owner  $-280\n"
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
-	closeArgs := []string{"billing", "close", "2021-12", "--default-weight", "1", "--margin-percent", "0"}
+	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0"}
 	out, err := run(closeArgs...)
 	require.NoError(t, err)
 	for id, income := range map[string]string{
