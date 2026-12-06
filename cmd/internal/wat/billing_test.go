@@ -17,6 +17,83 @@ billable_expenses: [Expense:615.000:Utility]
 revenue_account: Income:460.100:Reconstruction
 `
 
+func TestBillingCutoverPreview(t *testing.T) {
+	b := accountFixture(t)
+	const activity = `2024-04-30 Journal | Costs recognized in May
+    Expense:615.000:Utility  $20  ; date: 2024-05-03
+    Expense:615.000:Utility  $2  ; date: 2024-05-03
+    Equity:218.000:Owner  $-22
+
+2024-05-03 Journal | Another charge and a credit
+    Expense:615.000:Utility  $20
+    Expense:615.000:Utility  $-1.25
+    Equity:218.000:Owner  $-18.75
+
+2024-05-31 Example Account | May assessment
+    ; id: billing-2024-05-01..2024-05-31-S-0001
+    ; billing-period: 2024-05-01..2024-05-31
+    Asset:141.000:Accounts:S-0001  $2.91
+    Income:460.100:Service  $-2.91
+
+2024-05-31 Journal | Billing cutoff
+    ; id: billing-close-2024-05-01..2024-05-31
+    ; billing-close: 2024-05-01..2024-05-31
+    ; billing-count: 1
+    ; billing-expenses: 507d9a178c8ff4e7d778e953182f9309bb118d7e691c7084b6020551ba32aa79
+
+2024-06-30 Journal | No costs or assessments
+    ; id: billing-close-2024-06-01..2024-06-30
+    ; billing-close: 2024-06-01..2024-06-30
+    ; billing-count: 0
+    ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(activity), 0600))
+	b, err := OpenPrepared(b.Config)
+	require.NoError(t, err)
+	before, err := b.snapshot()
+	require.NoError(t, err)
+	report, err := b.PreviewBillingEvidenceCutover()
+	require.NoError(t, err)
+	require.Contains(t, report, "2024-05-01..2024-05-31 | assessments: 1 | expense rows: 4")
+	require.Contains(t, report, "2024-06-01..2024-06-30 | assessments: 0 | expense rows: 0")
+	after, err := b.snapshot()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	// These must be native, distinct hledger tags even when two rows are identical.
+	_, annotations, ok := strings.Cut(report, "expense rows: 4\n")
+	require.True(t, ok)
+	annotations, _, _ = strings.Cut(annotations, "\n\n")
+	example := filepath.Join(t.TempDir(), "roundtrip.journal")
+	require.NoError(t, os.WriteFile(example, []byte("2024-05-31 Journal | Example\n"+annotations+"\n"), 0600))
+	txs, err := b.transactions(example)
+	require.NoError(t, err)
+	require.Len(t, txs, 1)
+	require.Empty(t, txs[0].Postings)
+	require.ElementsMatch(t, [][2]string{
+		{"billing-evidence-version", "2"},
+		{"billing-expense-0001", "2024-05-03  Expense:615.000:Utility  -1.25"},
+		{"billing-expense-0002", "2024-05-03  Expense:615.000:Utility  2.00"},
+		{"billing-expense-0003", "2024-05-03  Expense:615.000:Utility  20.00"},
+		{"billing-expense-0004", "2024-05-03  Expense:615.000:Utility  20.00"},
+	}, txs[0].Tags)
+
+	for _, tc := range []struct{ name, change, want string }{
+		{"stale second cutoff", activity + "\n2024-06-01 Journal | Backdated\n    Expense:615.000:Utility  $1\n    Equity:218.000:Owner  $-1\n", "cutoff 2024-06-01..2024-06-30: expense fingerprint"},
+		{"wrong assessment count", strings.Replace(activity, "billing-count: 1", "billing-count: 2", 1), "expects 2 assessments, found 1"},
+		{"mixed evidence", activity + "    ; billing-evidence-version: 2\n", "unexpected tag"},
+		{"month without evidence", activity + "\n2024-07-31 Journal | Old month\n    ; billing-month: 2024-07\n", "no expense fingerprint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(tc.change), 0600))
+			out, err := b.PreviewBillingEvidenceCutover()
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, out, "no partial baseline when any included cutoff fails")
+			require.Equal(t, tc.change, read(t, b.Config.ManualJournal))
+		})
+	}
+}
+
 func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
 	b, root := fixture(t, "")
 	path := filepath.Join(root, "activity.journal")

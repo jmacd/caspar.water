@@ -79,12 +79,22 @@ type billingWorksheet struct {
 	expenses    map[string]billingRollforward
 	months      map[string]*monthlyExpenses
 	balances    map[string]billingRollforward
-	expenseRows []string
+	expenseRows []billingExpenseRow
+}
+
+type billingExpenseRow struct {
+	date, account string
+	cents         int64
 }
 
 func (m *billingWorksheet) expenseDigest() string {
-	slices.Sort(m.expenseRows)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(m.expenseRows, "\n"))))
+	// Match the existing marker byte-for-byte, including lexical cents ordering.
+	lines := make([]string, len(m.expenseRows))
+	for i, row := range m.expenseRows {
+		lines[i] = fmt.Sprintf("%s\t%s\t%d", row.date, row.account, row.cents)
+	}
+	slices.Sort(lines)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(lines, "\n"))))
 }
 
 func addBillingCents(a, b int64) (int64, error) {
@@ -151,7 +161,7 @@ func billingTotals(s billingSpan, txs []journalTransaction) (*billingWorksheet, 
 			bucket := m.balances
 			if expense {
 				bucket = m.expenses
-				m.expenseRows = append(m.expenseRows, fmt.Sprintf("%s\t%s\t%d", date, p.Account, n))
+				m.expenseRows = append(m.expenseRows, billingExpenseRow{date, p.Account, n})
 				key := date[:len("2006-01")]
 				month := m.months[key]
 				if month == nil {
