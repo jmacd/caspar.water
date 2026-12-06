@@ -1,0 +1,90 @@
+name: Repository CI
+
+on: [push, pull_request, merge_group]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go and Wat tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install hledger
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo hledger.tgz https://github.com/simonmichael/hledger/releases/download/1.52.4/hledger-linux-x64.tar.gz
+          echo 'f76a2e4088e162b7658e43077502569d5a6fdacd219b19bfb9aab6588b69643a  hledger.tgz' | sha256sum -c -
+          tar -xzf hledger.tgz hledger
+          sudo install hledger /usr/local/bin/hledger
+          hledger --version
+      - run: go test -mod=readonly ./...
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: cmd/wat/requirements-statement.txt
+      - name: Test the Wat statement parser
+        run: |
+          python -m pip install -r cmd/wat/requirements-statement.txt
+          python cmd/internal/wat/statement_parser_test.py
+
+  deployment:
+    name: Watertown deployment tests
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: ghcr.io/jmacd/watertown/watertown:latest-amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Extract pond and its sitegen assets from the latest image
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE"
+          container=$(docker create "$IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/usr/local/bin/pond" "$RUNNER_TEMP/pond"
+          docker cp "$container:/usr/local/share/watertown/vendor" "$RUNNER_TEMP/vendor"
+          "$RUNNER_TEMP/pond" --version
+          echo "POND_BIN=$RUNNER_TEMP/pond" >> "$GITHUB_ENV"
+          echo "WATERTOWN_VENDOR=$RUNNER_TEMP/vendor" >> "$GITHUB_ENV"
+      - name: Install Caddy and PyYAML
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo caddy.deb https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.deb
+          echo 'bbea4aeaadc86b233c168cc33bad9daa1cbce756dc08949b783b45398f8e65cb  caddy.deb' | sha256sum -c -
+          dpkg-deb -x caddy.deb caddy-dist
+          echo "$RUNNER_TEMP/caddy-dist/usr/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-yaml
+      - name: Parse pond configs and render site Markdown
+        run: /usr/bin/python3 config/scripts/check-site-inputs.py
+      - name: Water configuration smoke test
+        run: bash config/scripts/smoke-water-config.sh
+      - name: Self-monitoring configuration and template sync
+        run: /usr/bin/python3 config/scripts/test-selfmon.py
+      - name: Beacon ingestion and reports
+        run: /usr/bin/python3 config/scripts/test-beacons.py
+      - name: Site publication and build-failure fallback
+        run: /usr/bin/python3 config/scripts/test-run-site.py
+      - name: Fetch the pinned Watertown browser suite
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth=1 -- watertown
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Browser beacon tests
+        working-directory: watertown/testsuite/browser
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+        run: |
+          npm ci
+          export PUPPETEER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          node --test tests/analytics.test.mjs

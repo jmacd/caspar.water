@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Run run.sh's site case against a stub pond and check what it publishes."""
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PONDS = ("noyo", "septic", "water", "site")
+STATES = {"healthy", "alarm", "unknown"}
+SITEGEN = "run /system/etc/90-sitegen build"
+MAINTAIN = "maintain --compact --collapse-versions 100"
+# run.sh and the stub read these; each test sets the ones it needs.
+CONTROLLED_ENV = {"CLOUD_HOST", "FAIL_STEP", "SITE_BUILD_DIR", "SKIP_REMOTE_PULLS"}
+
+# Stands in for pond-native.sh. It records each pond command and fails the one
+# that starts with $FAIL_STEP, leaving partial output as a crashed sitegen
+# does; otherwise sitegen writes a new page.
+STUB_POND = """#!/usr/bin/env bash
+set -euo pipefail
+shift
+echo "$*" >> "${STUB_CALLS}"
+if [ -n "${FAIL_STEP:-}" ] && [[ "$*" == "${FAIL_STEP}"* ]]; then
+    if [ -n "${SITE_BUILD_DIR:-}" ]; then
+        echo partial > "${SITE_BUILD_DIR}/partial.html"
+    fi
+    exit 3
+fi
+if [[ "$*" == "run /system/etc/90-sitegen build "* ]]; then
+    echo new > "${SITE_BUILD_DIR}/index.html"
+fi
+"""
+
+
+def report(pond):
+    checks = [] if pond == "site" else [
+        {"label": "Level", "description": "Current.", "href": f"/{pond}.html", "state": "healthy"}
+    ]
+    return {
+        "schema_version": 4,
+        "pond": f"{pond}-staging",
+        "title": f"{pond} status",
+        "generated_at": "2026-12-04T03:54:35Z",
+        "transaction_sequence": 7,
+        "state": "healthy" if checks else "unknown",
+        "checks": checks,
+    }
+
+
+class SitePublication(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        scripts = self.root / "watertown/config/scripts"
+        scripts.mkdir(parents=True)
+        self.run_sh = scripts / "run.sh"
+        shutil.copy(ROOT / "config/scripts/run.sh", self.run_sh)
+        stub = scripts / "pond-native.sh"
+        stub.write_text(STUB_POND)
+        stub.chmod(0o755)
+        monitor = self.root / "monitor"
+        self.www = self.root / "www"
+        (self.root / "watertown/env").mkdir()
+        (self.root / "watertown/env/site-staging.env").write_text(
+            "POND_RUNTIME=native\n"
+            f"MONITOR_OUTPUT_DIR={monitor}/site-staging\n"
+            f"SITE_DEPLOY_BASE={self.www}\n"
+        )
+        for pond in PONDS:
+            path = monitor / f"{pond}-staging/status.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(report(pond)))
+        # The last successful build, published with since-superseded statuses.
+        self.previous = self.www / "build-20000101-000000"
+        (self.previous / "data").mkdir(parents=True)
+        (self.previous / "data/part.parquet").write_text("partition\n")
+        (self.previous / "index.html").write_text("previous\n")
+        for pond in PONDS:
+            stale = self.previous / f"pond-status/{pond}/status.json"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("stale\n")
+        (self.www / "current").symlink_to(self.previous)
+
+    def run_site(self, fail_step=None):
+        calls = self.root / "calls"
+        env = {key: value for key, value in os.environ.items() if key not in CONTROLLED_ENV}
+        env.update(XDG_RUNTIME_DIR=str(self.root), STUB_CALLS=str(calls))
+        if fail_step:
+            env["FAIL_STEP"] = fail_step
+        result = subprocess.run(
+            ["bash", str(self.run_sh), "site-staging"], env=env, capture_output=True, text=True
+        )
+        logged = calls.read_text().splitlines() if calls.exists() else []
+        return result, (self.www / "current").resolve(), logged
+
+    def assert_renderable(self, status):
+        """Apply the checks site/assets/monitor-status.js makes before rendering."""
+        self.assertEqual(status["schema_version"], 4)
+        for key in ("pond", "title", "generated_at"):
+            self.assertIsInstance(status[key], str)
+        datetime.fromisoformat(status["generated_at"].replace("Z", "+00:00"))
+        self.assertIsInstance(status["transaction_sequence"], int)
+        self.assertIn(status["state"], STATES)
+        for check in status["checks"]:
+            for key in ("label", "description", "href"):
+                self.assertIsInstance(check[key], str)
+            self.assertTrue(check["href"].startswith("/"))
+            self.assertFalse(check["href"].startswith("//"))
+            self.assertIn(check["state"], STATES)
+
+    def assert_published(self, current, state, detail):
+        for pond in ("noyo", "septic", "water"):
+            published = json.loads((current / f"pond-status/{pond}/status.json").read_text())
+            self.assertEqual(published, report(pond))
+        site = json.loads((current / "pond-status/site/status.json").read_text())
+        self.assert_renderable(site)
+        source = report("site")
+        for key in ("pond", "title", "transaction_sequence"):
+            self.assertEqual(site[key], source[key])
+        [check] = site["checks"]
+        self.assertEqual((check["label"], check["state"], site["state"]), ("Site build", state, state))
+        self.assertIn(detail, check["description"])
+
+    def test_build_publishes_new_pages_and_a_healthy_site_build_check(self):
+        result, current, calls = self.run_site()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(current, self.previous)
+        self.assertEqual((current / "index.html").read_text(), "new\n")
+        self.assertTrue((current / "data/part.parquet").samefile(self.previous / "data/part.parquet"))
+        self.assert_published(current, "healthy", "completed")
+        self.assertEqual(calls[-1], MAINTAIN)
+
+    def test_failed_sitegen_republishes_previous_pages_with_current_statuses(self):
+        result, current, calls = self.run_site(SITEGEN)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("sitegen exited 3", result.stderr)
+        self.assertNotEqual(current, self.previous)
+        self.assertTrue((current / "index.html").samefile(self.previous / "index.html"))
+        self.assertFalse((current / "partial.html").exists())
+        self.assert_published(current, "alarm", "sitegen exited 3")
+        for pond in PONDS:
+            stale = self.previous / f"pond-status/{pond}/status.json"
+            self.assertEqual(stale.read_text(), "stale\n", "the previous build must keep its bytes")
+        self.assertEqual(calls[-1], MAINTAIN)
+
+    def test_failed_pull_skips_the_remaining_steps_and_still_publishes(self):
+        result, current, calls = self.run_site("pull water")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(calls[-2:], ["pull water", MAINTAIN])
+        self.assertTrue((current / "index.html").samefile(self.previous / "index.html"))
+        self.assert_published(current, "alarm", "water pull exited 3")
+
+    def test_republished_build_outlives_newer_partial_builds(self):
+        # Failed runs once left partial builds that are newer than current.
+        now = time.time()
+        for hours in (1, 2, 3):
+            partial = self.www / f"build-20000102-00000{hours}"
+            partial.mkdir()
+            os.utime(partial, (now - hours * 3600,) * 2)
+        os.utime(self.previous, (now - 86400,) * 2)
+        result, current, _ = self.run_site(SITEGEN)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((current / "index.html").read_text(), "previous\n")
+        self.assertEqual(len(list(self.www.glob("build-*"))), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

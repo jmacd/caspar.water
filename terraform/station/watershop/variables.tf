@@ -99,6 +99,20 @@ variable "deploy_staging" {
   default     = true
 }
 
+variable "staging_analytics_enabled" {
+  description = "Enable staging beacons and one dedicated two-site analytics pond."
+  type        = bool
+  default     = false
+}
+
+# The beacon endpoints and analytics-prod pond live on the cloud host
+# (terraform/station/cloud); enable this only after that apply has succeeded.
+variable "production_analytics_enabled" {
+  description = "Instrument production site builds with caspar-prod/noyo-prod beacons and page inventories."
+  type        = bool
+  default     = false
+}
+
 variable "deploy_selfmon" {
   description = "Deploy the native watershop self-monitor instance"
   type        = bool
@@ -166,6 +180,7 @@ variable "reset_instances" {
     condition = alltrue([
       for name in var.reset_instances :
       contains([
+        "analytics-staging",
         "noyo-prod",
         "noyo-staging",
         "septic-prod",

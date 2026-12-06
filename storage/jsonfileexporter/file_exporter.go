@@ -16,14 +16,16 @@ package fileexporter
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
+	"syscall"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
-	"gopkg.in/natefinch/lumberjack.v2"
+	"go.uber.org/zap"
 )
 
 var metricsMarshaler = pmetric.JSONMarshaler{}
@@ -33,7 +35,8 @@ var logsMarshaler = plog.JSONMarshaler{}
 // in Protobuf-JSON format.
 type fileExporter struct {
 	mutex  sync.Mutex
-	logger *lumberjack.Logger
+	writer io.WriteCloser
+	logger *zap.Logger
 }
 
 func (e *fileExporter) Capabilities() consumer.Capabilities {
@@ -57,16 +60,29 @@ func (e *fileExporter) ConsumeLogs(_ context.Context, ld plog.Logs) error {
 }
 
 func exportMessageAsLine(e *fileExporter, buf []byte) error {
-	// Ensure only one write operation happens at a time.
+	line := append(buf, '\n')
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
-	if _, err := e.logger.Write(buf); err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		n, err := e.writer.Write(line)
+		if !errors.Is(err, syscall.ESTALE) {
+			if err == nil && n != len(line) {
+				return io.ErrShortWrite
+			}
+			return err
+		}
+
+		// Lumberjack drops the cached handle on Close, even if Close reports
+		// ESTALE too. Its next Write looks up the archive by name again.
+		closeErr := e.writer.Close()
+		e.logger.Warn("Discarding stale archive handle", zap.Error(err), zap.NamedError("close_error", closeErr), zap.Int("bytes_written", n))
+		if closeErr != nil && !errors.Is(closeErr, syscall.ESTALE) {
+			return errors.Join(err, closeErr)
+		}
+		if n != 0 || attempt != 0 {
+			return err
+		}
 	}
-	if _, err := io.WriteString(e.logger, "\n"); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (e *fileExporter) Start(context.Context, component.Host) error {
@@ -75,5 +91,7 @@ func (e *fileExporter) Start(context.Context, component.Host) error {
 
 // Shutdown stops the exporter and is invoked during shutdown.
 func (e *fileExporter) Shutdown(context.Context) error {
-	return e.logger.Close()
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	return e.writer.Close()
 }

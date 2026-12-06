@@ -2,6 +2,7 @@ package modbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -74,16 +75,14 @@ func (c *modbusClient) Close() error {
 	return nil
 }
 
-func isDone(ctx context.Context) bool {
-	select {
-	case <-ctx.Done():
-		return true
-	default:
-		return false
-	}
+func (c *modbusClient) Read(ctx context.Context) (Measurements, error) {
+	firstRead := true
+	return c.poll(ctx, func(ctx context.Context, f Field) (interface{}, error) {
+		return c.readField(ctx, f, &firstRead)
+	})
 }
 
-func (c *modbusClient) Read(ctx context.Context) (Measurements, error) {
+func (c *modbusClient) poll(ctx context.Context, read func(context.Context, Field) (interface{}, error)) (Measurements, error) {
 	var m Measurements
 
 	// Calculate timeout based on read delay if set, otherwise use legacy 5s
@@ -95,50 +94,45 @@ func (c *modbusClient) Read(ctx context.Context) (Measurements, error) {
 	ctx, cancel := context.WithTimeout(ctx, wholeTimeout)
 	defer cancel()
 
-	firstRead := true
+	var rejected []error
+	readWithRetry := func(f Field) (interface{}, bool) {
+		for ctx.Err() == nil {
+			value, err := read(ctx, f)
+			if err == nil {
+				return value, true
+			}
+			if errors.Is(err, modbus.ErrIllegalDataAddress) {
+				rejected = append(rejected, fmt.Errorf("field %q (%s base %d): %w", f.Name, f.Range, f.Base, err))
+				return nil, false
+			}
+			select {
+			case <-ctx.Done():
+				return nil, false
+			case <-time.After(20 * time.Millisecond):
+			}
+			if err == modbus.ErrRequestTimedOut {
+				c.logger.Debug("request timeout")
+			} else {
+				c.logger.Info("will retry", zap.Error(err))
+			}
+		}
+		return nil, false
+	}
+
 	for _, attr := range c.attrs {
-		for !isDone(ctx) {
-			aval, err := c.readField(ctx, attr.Field, &firstRead)
-
-			if err != nil {
-				time.Sleep(20 * time.Millisecond)
-				if err != modbus.ErrRequestTimedOut {
-					c.logger.Info("will retry", zap.Error(err))
-				} else {
-					c.logger.Debug("request timeout")
-				}
-				continue
-			}
-			m.A = append(m.A, Pair[Attribute]{
-				Field: attr,
-				Value: aval,
-			})
-			break
+		if value, ok := readWithRetry(attr.Field); ok {
+			m.A = append(m.A, Pair[Attribute]{Field: attr, Value: value})
 		}
 	}
-
 	for _, metric := range c.metrics {
-		for !isDone(ctx) {
-			aval, err := c.readField(ctx, metric.Field, &firstRead)
-
-			if err != nil {
-				time.Sleep(20 * time.Millisecond)
-				if err != modbus.ErrRequestTimedOut {
-					c.logger.Info("will retry", zap.Error(err))
-				} else {
-					c.logger.Debug("request timeout")
-				}
-				continue
-			}
-			m.M = append(m.M, Pair[Metric]{
-				Field: metric,
-				Value: aval,
-			})
-			break
+		if value, ok := readWithRetry(metric.Field); ok {
+			m.M = append(m.M, Pair[Metric]{Field: metric, Value: value})
 		}
 	}
-
-	return m, nil
+	if len(rejected) > 0 {
+		return m, errors.Join(append(rejected, ctx.Err())...)
+	}
+	return m, ctx.Err()
 }
 
 // readField reads a single field, handling reconnect and delay as configured

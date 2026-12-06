@@ -11,7 +11,10 @@ Raw monitoring status for every pond in this deployment. This page is not
 linked from navigation; it exists for operators to check all ponds at a
 glance without SSHing into Watershop. Each card below is rendered from that
 pond's authoritative `status.json`, published atomically with each site
-build (the browser never reaches Watershop directly).
+run (the browser never reaches Watershop directly). The Site card also shows
+a "Site build" check from `run.sh`. When a build fails, that check alarms and
+names the failed step, and the site keeps its last successful pages with
+current pond statuses.
 
 <link rel="stylesheet" href="assets/monitor-status.css">
 

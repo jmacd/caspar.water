@@ -47,7 +47,7 @@ and builds the Noyo Harbor subsite from it.
 | File | Purpose |
 |------|---------|
 | `config/scripts/pond.sh` | Podman wrapper — runs `pond` in a container with the right volumes, env, and image |
-| `config/scripts/run.sh` | Systemd timer entrypoint — dispatches by pond type (git-pull/ingest/collect/pull/sitegen) |
+| `config/scripts/run.sh` | Systemd timer entrypoint — dispatches by pond type (git-pull/ingest/collect/pull/sitegen). When a site step fails, it republishes the last successful pages with current pond statuses and a "Site build" alarm, runs maintenance, and exits 1 |
 | `config/scripts/reset.sh` | Erases a staging S3 bucket for an instance — reads credentials from an env file |
 | `config/systemd/pond@.service` | Systemd template unit — runs `run.sh %i` for each instance |
 
@@ -82,6 +82,19 @@ Used by `${env:VAR}` in configs. Set in env files (terraform-generated) or `loca
 
 ## Local Development
 
+Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
+runs the root Go module with hledger installed, plus the synthetic statement
+parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
+records its digest, and uses that image's `pond` binary and vendor assets for
+the water-config, self-monitoring, beacon, and Sitegen checks. Browser beacon
+tests use the Watertown revision pinned by this repository.
+
+`POND_BIN=/path/to/pond python3 config/scripts/check-site-inputs.py` checks
+the pond resource files without attaching remotes and runs Sitegen on the
+checkout's Markdown, including templates normally expanded only by live data.
+It needs PyYAML, but no production credentials or archives. The render checks
+parsing and page generation; it does not validate production measurements.
+
 ```bash
 cd local
 ./setup.sh          # pond init + pond apply -f config/site.yaml
@@ -104,6 +117,67 @@ make test-water-config
 This applies `config/water.yaml` twice, checks its typed public schemas,
 validates the empty-input monitor report, and runs a quick filesystem check.
 Set `KEEP_WATER_SMOKE=1` to retain the temporary pond for inspection.
+
+## Collector queues and acknowledgments
+
+The NFS JSON archive is the record we want to keep. InfluxDB is a secondary
+destination. For a successful Arrow request, pumphouse releases its copy after
+the gateway's NFS append returns **and** the InfluxDB exporter has accepted the
+batch into its queue. This acknowledges a successful file write, not a separate
+NFS `fsync` or backup. The InfluxDB HTTP write can finish later.
+
+| Stage | Buffer | When the caller gets success |
+|---|---|---|
+| [Pumphouse Arrow exporter](terraform/station/pumphouse/config.yaml) | Local disk, 100,000 metric points, 128 MiB per queue database | The sensor or scraper can continue after durable enqueue. One sender forwards the batch over the radio and waits for the gateway's acknowledgment. |
+| [Gateway metrics `queue_batch`](terraform/station/gateway/config.yaml) | RAM, 100,000 metric points, one consumer | `wait_for_result: true` waits for both downstream exporters to return. `block_on_overflow: true` makes a full queue apply backpressure. |
+| [InfluxDB exporter](storage/influxdbexporter/factory.go) | RAM, 1,000 **requests** by default | `wait_for_result: false` returns on enqueue; `block_on_overflow: true` waits for space if full. The exporter handles HTTP retries itself. |
+
+**Collect before the radio link.** Previously, gateway-side edgemon scrapes
+paused for five to seven minutes when NFS stalled. A queue cannot replay a
+scrape that never happened. Pumphouse now scrapes `127.0.0.1:8888` every 30
+seconds and sends those points through the same disk queue as Sparkplug and pH.
+The `pumphouse` job and original `instance` label preserve series identity.
+Prometheus `up` now measures the local scrape; edgemon's ping latency and loss
+still measure the link to the gateway.
+
+**Size the pumphouse queue for outages.** The previous five-minute retry budget
+expired during an otherwise recoverable stall. `timeout: 10m` gives **one
+attempt** time to finish; `retry_on_failure.max_elapsed_time: 0s` lets transient
+failures retry indefinitely with backoff. One consumer on one Arrow stream is
+enough at this rate and limits the number of unacknowledged exports. The
+exporter's one-second batch flush sends sparse readings without waiting for a
+full batch.
+
+We measured about 660 sensor points and 960 edgemon scrape points per hour:
+`100,000 / 1,620` is about **62 hours** at that rate. The 128 MiB cap can bind
+first. A full logical queue waits for space; a failed disk enqueue never
+reaches the retry loop. `fsync: true` trades extra flash writes for power-loss protection.
+Rebound compaction checks once a minute: after allocation reaches 64 MiB, it
+reclaims space when live data falls to 8 MiB or less. Its scratch directory is
+on the same filesystem, with stale temporary files cleaned up at startup.
+Budget room for both files: with about 959 MiB free at rollout, even allowing
+128 MiB each for the database and scratch left about 703 MiB of headroom.
+
+**Keep the acknowledgment behind the archive write.** The custom `jsonfile`
+exporter appends synchronously. The gateway therefore puts the in-memory
+[`queue_batch` processor](collector/build.yaml) *before* the metrics fan-out;
+the logs pipeline is unchanged. The processor's 200 ms batch flush controls
+how long it collects a batch, not how long NFS may take to write it. The
+battery-backed gateway can buffer in RAM: during a stall, pumphouse still owns
+the unacknowledged batch and accumulates the backlog on disk. Gateway capacity
+is a burst limit, not another 62 hours of durable retention. InfluxDB retries
+transient HTTP failures with jittered exponential backoff and no time limit.
+A sustained outage can cause backpressure once its queue fills; a later HTTP
+failure alone does not replay an NFS append. InfluxDB points accepted only
+into RAM can be lost on gateway restart.
+
+**Read the archive by series and timestamp when diagnosing loss.** If the
+append succeeds but the acknowledgment times out or is lost, a retry can append
+the same points again. During the original stalls, pumphouse reported 17 points
+dropped after retry expiry, yet the four pump signals had no missing 30-second
+timestamps and each had 59 exact duplicate readings in the archive. Count
+missing timestamps and duplicates separately. Queue database size measures
+allocated space, not the number of points waiting to be sent.
 
 ## Gateway collector boot recovery
 
@@ -213,6 +287,230 @@ The enabled instance sends every Monday at 09:00 America/Los_Angeles. Add
 `site-prod` only after the staging message is received and the corresponding
 Watertown image has been promoted.
 
+### Site analytics via Caddy (opt-in)
+
+Watershop staging uses one dedicated `analytics-staging` pond, with independent
+`/analytics/caspar` and `/analytics/noyo` trees. Its ordinary five-minute pond
+timer ingests separate Caddy logs, copies changed Parquet inventories from the
+last successful `site-staging` build, and renders two bounded reports through
+Sitegen at `/analytics/caspar/` and `/analytics/noyo/`. There is no combined
+report, collector server, or feature-owned query cache. This staging arrangement
+renders directly in the owning pond; it needs no additional publishing import.
+
+Enable it with the ignored Watershop `analytics.auto.tfvars` setting
+`staging_analytics_enabled = true`, then plan/apply with
+`-var deploy_production=false -var deploy_selfmon=false`. Terraform renders
+`config/analytics/site-pond.yaml.tftpl` separately for each site's literal paths,
+provisions `pond-analytics-staging-0001` and its MinIO backup bucket, upgrades
+Caddy using a checksum-pinned ARM64 package, and installs the beacon routes.
+Staging copies of the main/Noyo Sitegen configs contain literal opt-in booleans,
+so imported Noyo config does not depend on the publisher's environment.
+The shared source configurations and production instrumentation remain disabled.
+
+Original logs under `/var/log/caddy/beacons/staging/{caspar,noyo}` are retained;
+they are readable by ingestion but outside every web root. No automatic source
+retention or deletion is enabled. Monitor disk usage before extending rollout.
+Only the last three generated report builds are retained. Failed refreshes log
+errors and publish a no-data/unavailable page for the affected site rather than
+republishing stale counts; the main site build and the other report continue.
+The failed timer run remains visible to operators.
+
+Production reports run natively on the cloud (Linode) host in its own
+`analytics-prod` pond (`~/pond-analytics-prod`), rendered from the same template
+with site IDs `caspar-prod`/`noyo-prod` and logs under
+`/var/log/caddy/beacons/prod/{caspar,noyo}`. Its five-minute
+`pond-native@analytics-prod.timer` copies inventories from the rsynced
+`~/watertown/www/current` site-prod build, publishes to
+`~/watertown/www/analytics-prod/current`, and Caddy serves that at
+`https://casparwater.us/analytics/{caspar,noyo}/`. Backups push to the Azure
+container `analytics-prod-0001` using a dedicated `analytics-prod` write
+identity. Roll out in order:
+
+1. `terraform/station/azure`: apply (container, identity, role assignment),
+   then copy the `analytics_credentials` output into the cloud
+   `azure.auto.tfvars.json` as `azure_analytics_credentials`.
+2. `terraform/station/cloud`: apply (beacon routes, `/analytics/` handler,
+   log directories, pond init, Azure remote, timer). The Linode token comes
+   from `li_token` in the ignored `terraform.tfvars` or from `TF_VAR_li_token`.
+3. `terraform/station/watershop`: set `production_analytics_enabled = true`
+   and apply with `deploy_production=true`. This turns on browser beacons in the
+   site-prod and noyo-prod builds. Enable it only after step 2, because before
+   then the cloud host has no beacon endpoint.
+
+Until each production site has an accepted view, its report shows
+unavailable and the timer run fails; an empty beacon source is not yet treated
+as no data.
+
+The following single-site configurations remain useful for standalone setups
+and integration checks:
+
+The collection path is browser beacon -> dedicated Caddy log -> ordinary pond
+log ingestion -> pond queries. No analytics server, collector inventory, or
+host report-state directory is needed. The checked-in configurations are not
+installed or enabled by deployment. Browser instrumentation remains off by
+default.
+
+After choosing the owning pond and approving collection, install
+`config/caddy/beacons.caddy` as a Caddy snippet definition. Import it outside
+the site block, then configure each site's endpoint and private log directory:
+
+```caddyfile
+import /etc/caddy/beacons.caddy
+
+example.com {
+    log {
+        output file /var/log/caddy/access.log
+        format json
+    }
+
+    import analytics-beacons caspar-staging /_analytics/caspar/view /var/log/caddy/beacons/caspar-staging
+    import analytics-beacons noyo-staging /_analytics/noyo/view /var/log/caddy/beacons/noyo-staging
+
+    handle {
+        root * /path/to/published/site
+        try_files {path} {path}.html {path}/
+        file_server
+    }
+}
+```
+
+Keep the existing `/selfmon` and `/monitor` handlers when adapting the Watershop
+configuration. Ordinary `try_files` and static serving must be inside the
+fallback `handle`, not at site scope where rewriting could happen before the
+beacon handler. Validate the complete configuration before reloading Caddy.
+The snippet uses built-in Caddy directives; local integration uses Caddy 2.10.2.
+
+Each named beacon logger receives only its endpoint's requests, instead of
+also writing them to the ordinary weblog. It removes the complete request
+object, response headers, and authenticated user field. Only validated POSTs
+receive the selected `page_uri` and `catalog_id` fields; site identity comes
+from Caddy configuration, not the client. Unknown query parameters are not
+logged. This checks basic payload shape, not catalog membership or humanity.
+The browser sends no request body, credentials, referrer, or current-page URL
+state. Successful requests return 204 and `Cache-Control: no-store`; this
+does not promise an fsync-before-response journal acknowledgement.
+
+Provision log directories outside web roots, writable by Caddy and readable
+by the ingestion account. The snippet uses mode 0640 and uncompressed rotated
+logs for ordinary `logfile-ingest`. It deliberately does not delete archives:
+monitor disk use and approve a source backup/retention policy before production.
+Do not silently enable Caddy sampling for page counts.
+
+Apply `config/analytics.yaml` only in the site's writable owning pond:
+
+```sh
+export POND=/path/to/owning-pond
+export ANALYTICS_LOG_DIR=/var/log/caddy/beacons/noyo-staging
+pond apply -f config/analytics.yaml
+pond run /etc/analytics-ingest push
+pond cat /analytics/daily --format=table
+```
+
+For containers, mount that source directory read-only and set
+`ANALYTICS_LOG_DIR` to its container-visible path. Schedule the existing ingest
+command in the owning pond's periodic workflow; do not ingest or write through
+another pond's imported mount. Site/environment source directories and datasets
+remain separate; staging uses separate subtrees in one pond as described above.
+These single-site example files do not themselves install a timer or owning pond.
+
+Raw source versions live under `/analytics/raw`. The supplied Caddy snippet logs
+`ts` as an RFC3339 UTC string (`time_format rfc3339_nano`), and ingestion records
+it with `timestamp_unit: rfc3339`. That metadata lets `/analytics/views` declare a
+timestamp-local projection (`CAST(ts AS TIMESTAMP)`, full precision) that pond
+can verify; `/analytics/daily` groups it by UTC day, site, and canonical page.
+Caddy's default fractional Unix-second `ts` cannot be proven timestamp-local, so
+logs in that format cannot be read by these configurations; start a new log and
+pond generation when switching formats.
+The queries contain no replica-local site-ID environment dependency, so imports
+can evaluate them under their effective root. Parsed logs use the existing
+shared format cache. Daily counts use ordinary `temporal-reduce-series` with
+site/page grouping, sharing its incremental cache and late-data handling rather
+than introducing an analytics-specific rollup. A query before the first accepted
+event may be unavailable; that is not evidence of zero views.
+
+For section classification, configure the main site's instrumentation with:
+
+```yaml
+analytics:
+  enabled: true
+  site_id: caspar-staging  # Must match the site's Caddy logger identity.
+  endpoint: /_analytics/caspar/view
+  default_section: Static content
+  sections:
+    /blog: Blog
+    /data: Monitoring
+    /analysis: Monitoring
+    /septic: Monitoring
+    /explore: Monitoring
+```
+
+For Noyo, use its own site ID/endpoint, `default_section: Noyo`, and no section
+overrides. These are configuration examples, not enabled deployment settings.
+Sitegen emits `_analytics/pages.parquet` for each independently instrumented site,
+with non-null UTF-8 `site_id`, `page_uri`, and `section` columns even when empty.
+After successful publication, copy that site's inventory into its owning
+analytics pond and install the optional public projection:
+
+```sh
+pond copy host:///path/to/published/_analytics/pages.parquet /analytics/pages.parquet
+pond apply -f config/analytics-public.yaml
+pond cat /analytics/public/daily-sections --format=table
+```
+
+Use ordinary data-file copy, not `host+table` or `host+series`: only the current
+inventory should classify the reporting window. The query uses the existing
+`file+table:///analytics/pages.parquet` cast to read current file content.
+These facts then replicate with the pond.
+The query emits only UTC day, section, and reported views over the last 30 UTC
+calendar days. Unrecognized paths contribute to Other / unclassified without
+exposing their names. Classification follows the current inventory: retired
+pages move to Other and changed section assignments reclassify displayed history.
+Duplicate keys do not multiply counts; conflicting section labels become Other.
+A valid zero-row inventory replaces previous classifications and moves retained
+views into Other; it does not mean zero activity. Missing or unreadable inventory
+is a report error, not an empty inventory.
+
+This prepares the public dataset, not the dashboard. The enclosing site should
+import the source ponds, combine their daily section counts, and export only
+the public projection to Parquet. Sitegen chart wiring, automated inventory
+transfer, and honest freshness/coverage presentation remain pending.
+The standalone collector, custom rollup/table
+factories, host-state report command, and their service templates and wrapper
+mounts have been removed. Remove any experimental `analytics_report` settings
+or collector-specific ingestion configuration before using this version.
+There is no `ANALYTICS_REPORT_ROOT` or replacement host report store.
+
+Local checks use actual Caddy, a headless browser, and a disposable pond:
+
+```sh
+# Caddy must be available, or set CADDY_BIN to its executable.
+make test-beacons
+```
+
+Staging coverage uses `config/scripts/synthetic-traffic.py` on Watershop
+(Python stdlib, Chromium for browser visits). Synthetic views are
+indistinguishable from real ones, so use it only against staging. Copy it to a
+working directory outside the Terraform-managed checkout:
+
+```sh
+mkdir -p ~/analytics-synthetic && cp ~/watertown/config/scripts/synthetic-traffic.py ~/analytics-synthetic/
+cd ~/analytics-synthetic
+# Real page loads plus direct beacons identical to the script's POST; some go to
+# uncataloged /synthetic-unknown/N pages and some are malformed (expect 400).
+python3 synthetic-traffic.py send --browser-visits 4 --beacons 400 --invalid 8
+# After the next analytics-staging run:
+python3 synthetic-traffic.py check
+```
+
+`send` reads each site's published catalog and endpoint and appends every
+attempt to `ledger.jsonl`. `check` requires: every accepted ledger entry appears
+in the Caddy logs (synthetic-unknown pages exactly); Caddy's 204 views up to the
+newest ingested view equal `/analytics/<site>/daily` per UTC day and page; and
+`public` equals those views per day and section, classified through the pond's
+`pages.parquet`. It reads rotated `beacons-*.log` archives too, so a burst over
+the 10 MiB roll size (about 29k views per site) also checks rotation and
+archived-file ingestion. It exits non-zero on any mismatch.
+
 ### Deploy / Update configs
 
 ```bash
@@ -239,6 +537,9 @@ pass.
 
 ### Selfmon I/O diagnostics
 
+The [Watershop selfmon performance plan](docs/selfmon-performance-plan.md)
+records the `0.309.228` baseline, the next fixes, and how to measure them.
+
 `run-selfmon.sh` emits a structured `selfmon_io` line for each wrapped step,
 including the custom Sitegen invocation, and one aggregate line when the tick
 exits:
@@ -254,6 +555,40 @@ measure bytes passed through read/write syscalls, including cache hits and
 pipes. `read_bytes` and `write_bytes` measure bytes that reached block storage.
 `syscr` and `syscw` count read/write syscalls. This requires no systemd
 `IOAccounting` or journald configuration.
+
+For the measurement ingests only, selfmon enables `pond::run_phases=debug`.
+To inspect the 12 feeds for a completed tick, set the journal window to its
+start and finish:
+
+```bash
+journalctl --user -u pond-selfmon@watershop-selfmon.service \
+  --since "$START" --until "$END" -o cat --no-pager |
+  grep -F 'Run phases path=/system/etc/measure/'
+```
+
+Each record names the feed and reports non-overlapping elapsed milliseconds:
+`open_ms` opens the pond, `begin_ms` starts the transaction, `setup_ms` resolves
+the node and config, and `factory_ms` runs the ingest. `local_commit_ms` ends
+after local commit bookkeeping; `post_commit_ms` includes tile publication,
+hooks and remote work, including pending-push retries on a no-op. A failed
+factory reports `abort_ms` instead of commit phases. Compare successful runs
+with similar input; the separate `Run summary` still reports overall elapsed
+time and peak memory.
+
+For the pre-tick `pond maintain` only, selfmon enables `pond::maintain_phases=debug`.
+Use the same tick window to see which maintenance work consumed the time:
+
+```bash
+journalctl --user -u pond-selfmon@watershop-selfmon.service \
+  --since "$START" --until "$END" -o cat --no-pager | grep -F 'Maintain phase '
+```
+
+Compare `elapsed_ms` by **scope and phase together**. For example, `pack/spool`
+reports inline bytes spooled and the number of Delta scans; `pack/repack`
+reports newly written objects and bytes. `data/root_before` and `data/root_after`
+measure content verification separately from `data/compact`; a no-op compaction
+needs no `root_after`. An `incomplete` phase did not report success. The
+timings cover the named operations, not the entire process.
 
 Each successful Sitegen run also writes its discovery, export, query-execution,
 phase, and peak-memory summaries to the service journal and to
@@ -271,6 +606,16 @@ journalctl --user -u "pond-selfmon@watershop-selfmon.service" --no-pager \
 Efficiency is evaluated by comparing these counters at similar input volumes
 after retention has reached steady state. Tick bytes, syscall counts, and
 runtime should plateau rather than rise with transaction history.
+
+Exclude the first tick after deploying a pond binary that includes
+watertown#224, and the first tick after the pond's `cache/` directory is lost,
+from these comparisons. That tick has no materialization checkpoints yet, so
+each `materialize-*` node checks its whole target against source history. It
+also seals the backlog of rollup data older than a day. Expect one slow tick
+with `materialize-series: verifying ... lower_us=None` warnings. Later ticks
+should not log them. If that tick fails with `was not advanced`, the existing
+target was already inconsistent; see
+[Repairs that do not need a reset](#repairs-that-do-not-need-a-reset).
 
 ### Reset an instance
 
@@ -327,6 +672,43 @@ recent deploy caused it:
 ```bash
 journalctl --user -u "pond-selfmon@<instance>.service" --no-pager \
   | grep "Prefix verification failed" | head -2
+```
+
+### Repairs that do not need a reset
+
+These failures also repeat on every tick and never repair themselves, but each
+has an in-place fix. Both need a pond binary that includes watertown#224.
+
+**`materialize-series` rejects a retroactive change.** The tick logs
+`materialize-series: target <path> was not advanced ... rejects retroactive
+changes`. A source already copied into the target has changed at or before the
+target's watermark, usually because an input was re-ingested or a row landed
+exactly at the watermark. If the message also says `source version(s) were
+removed or replaced`, source rows the target already holds have disappeared.
+The selfmon sources (`/measure/<name>.jsonl`) do not match the archived names
+logfile-ingest gives rotated files, so rotating `${SELFMON_METRICS_DIR}/*.jsonl`
+causes exactly this. Do not rotate those files. No target rows or progress were
+published. Pond cannot delete the target, so either:
+
+1. restore the source if the change was a mistake; the next tick then passes, or
+2. retarget: in `config/watershop-selfmon.yaml`, change the `materialize-*`
+   node's `target` to a new path (for example `/metrics/perf.r2.series`), update
+   every consumer of the old path (the rollup `in_pattern`s), and redeploy so
+   `pond apply` updates the node. The next tick rebuilds the new target from the
+   whole source, and rollup caches rebuild once. Expect one slow tick. The old
+   target is left unused.
+
+**`logfile-ingest` refuses a record without a usable timestamp.** The tick logs
+`logfile-ingest: refusing to ingest <host file> into <pond path>: the JSON
+record at byte offset <N> ... has a missing or unusable '<field>' timestamp`.
+Nothing was written and the file's ingest offset did not advance, so later
+records in that file are blocked too. Broken (unparseable) JSON lines are only
+skipped with a warning; this error means a well-formed record lacks its
+timestamp. Inspect it, fix the producer, then correct that record in the host
+file; the next tick ingests from the same offset:
+
+```bash
+tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 ```
 
 ### Production generation cutover

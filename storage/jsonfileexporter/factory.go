@@ -50,7 +50,8 @@ func createMetricsExporter(
 	cfg component.Config,
 ) (exporter.Metrics, error) {
 	fe := &fileExporter{
-		logger: &lumberjack.Logger{
+		logger: set.Logger,
+		writer: &lumberjack.Logger{
 			Filename: cfg.(*Config).Path,
 		},
 	}
@@ -74,7 +75,8 @@ func createLogsExporter(
 	// multiple pipelines do not clobber each other.
 	// TODO: replace with https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/fileexporter
 	fe := &fileExporter{
-		logger: &lumberjack.Logger{
+		logger: set.Logger,
+		writer: &lumberjack.Logger{
 			Filename: cfg.(*Config).Path,
 		},
 	}
