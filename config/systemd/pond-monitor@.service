@@ -1,0 +1,10 @@
+[Unit]
+Description=Watertown monitor reevaluation %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/jmacd/watertown/config/scripts/run-monitor.sh %i
+Environment=HOME=/home/jmacd
+TimeoutStartSec=5min

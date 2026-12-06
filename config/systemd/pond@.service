@@ -7,4 +7,5 @@ Wants=network-online.target
 Type=oneshot
 MemoryAccounting=yes
 ExecStart=/home/jmacd/watertown/config/scripts/run.sh %i
+ExecStopPost=/usr/bin/python3 /home/jmacd/watertown/config/scripts/record-run.py /var/www/monitor/%i
 Environment=HOME=/home/jmacd

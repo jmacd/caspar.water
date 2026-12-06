@@ -1,0 +1,14 @@
+# Site status includes the build outcome and stays with the published pages.
+# Sensor evidence and scheduled-run outcomes have independent clocks.
+(pond-status) {
+	@live-status {
+		path_regexp live ^/pond-status/(water|septic|noyo|site)/(status|run)[.]json$
+		not path /pond-status/site/status.json
+	}
+	handle @live-status {
+		root * {args[0]}
+		rewrite * /{re.live.1}-{args[1]}/{re.live.2}.json
+		header Cache-Control no-store
+		file_server
+	}
+}
