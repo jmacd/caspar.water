@@ -1100,6 +1100,11 @@ validation, Save, and `wat check` enforce the same mapping. Existing invalid
 postings do not prevent opening the app for migration, but every posting in a
 revised entry must use a valid local account before it can be saved.
 
+For the proposed data model for manual, Git-reviewed **nonbank** account
+renames, see [Renaming a ledger account without losing history](account-renaming-design.md).
+It distinguishes editable bookkeeping records from original bank evidence and
+explains which fingerprints in today's books are sensitive to account names.
+
 Before importing statements, a bank-account rename must update its declarations,
 postings, and `bank_accounts[].account` setting together. Cached statements are
 durably bound to the configured account; rebinding them after a rename is not
