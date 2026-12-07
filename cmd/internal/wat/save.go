@@ -266,6 +266,11 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 		if err != nil {
 			return err
 		}
+		if d.books.Config.EvidenceVersion == readableEvidenceVersion {
+			if err := d.books.validateReadableRecords(transactions, false); err != nil {
+				return err
+			}
+		}
 		var selected []journalTransaction
 		ids := 0
 		for _, tx := range transactions {

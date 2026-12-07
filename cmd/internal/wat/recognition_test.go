@@ -2,6 +2,7 @@ package wat
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -195,6 +196,131 @@ func TestRecognitionInsuranceFromJournalHistory(t *testing.T) {
 	require.Contains(t, key(tcell.KeyEnter, 0).text, "Schedule applied")
 	require.Equal(t, 12, strings.Count(read(t, b.Config.ManualJournal), "recognition-source: test-insurance"))
 	require.Equal(t, original, read(t, bank))
+}
+
+func TestCutoverIndependentReviewCopy(t *testing.T) {
+	b, _ := recognitionFixture(t)
+	for _, tc := range []struct {
+		id, coverage string
+		posting      int
+	}{{"test-tax", "2022-H1", 3}, {"test-insurance", "2023-11", 2}} {
+		s, err := b.recognitionSource(tc.id)
+		require.NoError(t, err)
+		p, err := s.plan(tc.posting, tc.coverage, "")
+		require.NoError(t, err)
+		_, err = p.apply(p.token, true)
+		require.NoError(t, err)
+	}
+	// Coverage predates the payments and has a verified empty expense list.
+	const marker = `
+2021-01-31 Journal | Cutoff
+    ; id: billing-close-2021-01-01..2021-01-31
+    ; billing-close: 2021-01-01..2021-01-31
+    ; billing-count: 0
+    ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+`
+	original := read(t, b.Config.ManualJournal) + marker
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(original), 0600))
+	_, err := cutoverGit(b.Config.root, "init", "--quiet", "--template=")
+	require.NoError(t, err)
+	_, err = cutoverGit(b.Config.root, "add", ".")
+	require.NoError(t, err)
+	_, err = cutoverGit(b.Config.root, "-c", "user.name=Wat Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "Synthetic baseline")
+	require.NoError(t, err)
+	copy := filepath.Join(t.TempDir(), "review")
+	out, err := b.ReviewEvidenceCopy(copy, true)
+	require.NoError(t, err)
+	require.Contains(t, out, "2 recognition schedule(s), 19 entries, 2 source payment(s)")
+	rel, err := filepath.Rel(b.Config.root, b.Config.ManualJournal)
+	require.NoError(t, err)
+	converted := read(t, filepath.Join(copy, rel))
+	require.NotContains(t, converted, "recognition-digest:")
+	require.NotContains(t, converted, "billing-expenses:")
+	require.Contains(t, converted, "billing-evidence-version: 2")
+	require.Contains(t, read(t, filepath.Join(copy, recognitionSourcesFile)), "; id: test-tax")
+	require.Equal(t, original, read(t, b.Config.ManualJournal))
+	_, err = b.ReviewEvidenceCopy(copy, true)
+	require.ErrorContains(t, err, "already exists")
+	_, err = b.ReviewEvidenceCopy(b.Config.root, true)
+	require.ErrorContains(t, err, "separate")
+	_, err = b.ReviewEvidenceCopy(copy, false)
+	require.NoError(t, err)
+	configPath := filepath.Join(copy, filepath.Base(b.Config.configPath))
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	runtime, err := OpenPrepared(cfg)
+	require.NoError(t, err)
+	require.NoError(t, runtime.Check())
+	out, err = runtime.SpreadPosting("test-tax", 3, "2022-H1", "", "", false)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+	require.NoError(t, os.WriteFile(filepath.Join(copy, rel), []byte(strings.Replace(converted, "$20.01", "$20.02", 1)), 0600))
+	_, err = b.ReviewEvidenceCopy(copy, false)
+	require.ErrorContains(t, err, "changed workspace file")
+	// Even if the bank amount still balances, a changed source is not a verified schedule.
+	bank := bankJournal(t, b, "Bank:131.200:Checking")
+	require.NoError(t, os.WriteFile(bank, []byte(strings.Replace(read(t, bank), "Test tax payment", "Edited memo", 1)), 0600))
+	_, err = b.evidenceCandidate()
+	require.ErrorContains(t, err, "recognition source fingerprint")
+}
+
+func TestReadableRecognitionRecordsNewSources(t *testing.T) {
+	b, bank := recognitionFixture(t)
+	source := read(t, bank)
+	path := b.Config.configPath
+	cfgText := read(t, path) + `
+evidence_version: 2
+recognition_rules:
+  - kind: insurance
+    asset: Asset:174.001:Prepaid:Insurance
+    expense: Expense:684.000:Insurance:General
+  - kind: plant_tax
+    asset: ` + testTaxAsset + `
+    expense: ` + testTaxExpense + `
+    liability: ` + testTaxLiability + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(cfgText), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		id       string
+		number   int
+		coverage string
+	}{{"test-tax", 3, "2022-H1"}, {"test-insurance", 2, "2023-11"}} {
+		s, err := b.recognitionSource(tc.id)
+		require.NoError(t, err)
+		p, err := s.plan(tc.number, tc.coverage, "")
+		require.NoError(t, err)
+		require.Contains(t, p.journal, "recognition-evidence-version: 2")
+		require.NotContains(t, p.journal, "recognition-digest:")
+		_, err = p.apply(p.token, true)
+		require.NoError(t, err)
+	}
+	require.NoError(t, b.Check())
+	require.Equal(t, source, read(t, bank))
+	evidencePath := filepath.Join(b.Config.root, recognitionSourcesFile)
+	original := read(t, evidencePath)
+	require.Equal(t, 1, strings.Count(original, "; id: test-tax"))
+	require.Equal(t, 1, strings.Count(original, "; id: test-insurance"))
+	// Renaming a configured path is not a change of amount or custody.
+	rename := func(text string) string {
+		return strings.ReplaceAll(text, testInsuranceAsset, "Asset:174.001:Prepaid:Policy")
+	}
+	for _, file := range []string{bank, path, b.Config.ManualJournal, evidencePath} {
+		require.NoError(t, os.WriteFile(file, []byte(rename(read(t, file))), 0600))
+	}
+	cfg, err = LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	out, err := b.SpreadPosting("test-insurance", 2, "2023-11", "", "", false)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+	require.NoError(t, b.Check())
+	require.NoError(t, os.WriteFile(evidencePath, []byte(strings.Replace(rename(original), "Insurance premium", "Changed memo", 1)), 0600))
+	_, err = OpenPrepared(cfg)
+	require.ErrorContains(t, err, "recognition payment source test-insurance changed")
 }
 
 func TestRecognitionPreviewContrast(t *testing.T) {

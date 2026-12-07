@@ -290,3 +290,62 @@ func TestFinishReconciliationHonorsWriterLock(t *testing.T) {
 	require.NoError(t, os.Remove(lock))
 	require.NoError(t, books.FinishReconciliation(statement))
 }
+
+func TestReadableReconciliationRenameAndRecovery(t *testing.T) {
+	b, s, _ := statementFixture(t)
+	config := b.Config.configPath
+	require.NoError(t, os.WriteFile(config, []byte(read(t, config)+"\nevidence_version: 2\n"), 0600))
+	cfg, err := LoadConfig(config)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	pending := saveBankEntry(t, b, "2021-04-10", "Uncleared check", "25.00")
+	recordStatement(t, b, s)
+	require.NoError(t, b.SetOutstanding(s, pending, true))
+	require.NoError(t, b.FinishReconciliation(s))
+	locked, err := b.loadCheckpoint(s)
+	require.NoError(t, err)
+	require.Len(t, locked.Outstanding, 1)
+	require.NotNil(t, locked.Outstanding[0].Transaction)
+	path := filepath.Join(b.Config.root, "reconciliations", s.Hash+".json")
+	require.NoFileExists(t, filepath.Join(b.Config.Sources, "statements", s.Hash, "reconciliation.json"))
+	text := read(t, path)
+	require.NotContains(t, text, `"digest"`)
+	require.NotContains(t, text, "statement_digest")
+	require.Contains(t, text, `"account": "Equity:218.000:Owner"`)
+	id := locked.Transactions[0].ID
+	_, _, err = b.EditDraft(id)
+	require.ErrorContains(t, err, "locked by finished")
+	_, _, err = b.EditDraft(pending)
+	require.NoError(t, err, "an outstanding entry is not a cleared row")
+	rename := func(text string) string {
+		return strings.ReplaceAll(text, "Equity:218.000:Owner", "Equity:218.000:Capital")
+	}
+	bank := bankJournal(t, b, s.BankAccount)
+	for _, f := range []string{config, bank, b.Config.ManualJournal} {
+		require.NoError(t, os.WriteFile(f, []byte(rename(read(t, f))), 0600))
+	}
+	cfg, err = LoadConfig(config)
+	require.NoError(t, err)
+	_, err = Open(cfg)
+	require.ErrorContains(t, err, "changed after Finish", "one-sided rename must not unlock a finished statement")
+	require.NoError(t, os.WriteFile(path, []byte(rename(text)), 0600))
+	b, err = Open(cfg)
+	require.NoError(t, err, "renaming the checkpoint postings too preserves the lock")
+	_, _, err = b.EditDraft(id)
+	require.ErrorContains(t, err, "locked by finished")
+	// A different split preserving the total is not a rename.
+	saved := read(t, bank)
+	require.NoError(t, os.WriteFile(bank, []byte(strings.Replace(saved, "Equity:218.000:Capital  $-100.00", "Equity:218.000:Capital  $-99.00\n    Equity:218.000:Capital  $-1.00", 1)), 0600))
+	_, err = OpenPrepared(cfg)
+	require.ErrorContains(t, err, "changed after Finish")
+	reopened, err := ReopenReconciliationBySelector(cfg, id)
+	require.NoError(t, err)
+	require.Len(t, reopened, 1)
+	require.NoFileExists(t, path)
+	b, err = OpenPrepared(cfg)
+	require.NoError(t, err)
+	selected, err := b.loadReconciliationWork(s)
+	require.NoError(t, err)
+	require.True(t, selected[pending])
+}

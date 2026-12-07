@@ -25,7 +25,7 @@ func (ui *terminal) spreadPosting(id string, number int, back, afterSave func())
 	}
 	list := themedList()
 	for i, p := range s.tx.Postings {
-		if _, ok := recognitionFor(p.Account); !ok {
+		if _, ok := ui.books.Config.recognitionRule(p.Account); !ok {
 			continue
 		}
 		n, err := recognitionCents(s.tx, i)
@@ -49,7 +49,7 @@ func (ui *terminal) spreadPosting(id string, number int, back, afterSave func())
 }
 
 func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave func()) {
-	r, ok := recognitionFor(s.tx.Postings[number-1].Account)
+	r, ok := ui.books.Config.recognitionRule(s.tx.Postings[number-1].Account)
 	if !ok {
 		ui.message(" Spread posting ", "Select the prepaid insurance or plant property-tax asset posting.", back)
 		return

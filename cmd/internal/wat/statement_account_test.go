@@ -103,6 +103,24 @@ func TestStatementAccountAISuggestsKnownVendorWithAmount(t *testing.T) {
 	require.Equal(t, int32(1), requests.Load(), "reopening the statement and entering rows must not request inference again")
 }
 
+func TestReadableStatementHandlesRenamedSuggestion(t *testing.T) {
+	b, s, _ := statementFixture(t)
+	b.Config.EvidenceVersion = readableEvidenceVersion
+	const retired = "Expense:615.000:OldName"
+	s.accountSuggestions = map[int]statementAccountSuggestion{1: {Account: retired}}
+	d, e, err := b.StatementDraft(s, 1)
+	require.NoError(t, err)
+	require.Empty(t, e.Postings[1].Account)
+	require.Contains(t, d.statement.accountSuggestion, retired)
+	s.checkPayees = map[int]statementCheckPayee{1: {Row: 2, Payee: "Electric company", Postings: []statementSuggestedPosting{
+		{Account: "Expense:615.000:Utility", Amount: "1.00"}, {Account: retired, Amount: "11.34"},
+	}}}
+	d, e, err = b.StatementDraft(s, 1)
+	require.NoError(t, err)
+	require.Contains(t, d.statement.accountSuggestion, "No split applied")
+	require.Equal(t, []Posting{{s.BankAccount, "-12.34"}, {"", "12.34"}}, e.Postings)
+}
+
 func TestStatementAccountContextPreservesBankDirectionAndSplitEvidence(t *testing.T) {
 	books, statement := statementAccountFixture(t)
 	addBankAccount(t, books, "Bank:131.200:Savings")

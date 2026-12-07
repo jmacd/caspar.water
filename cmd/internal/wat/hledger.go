@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -136,6 +137,9 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := registry.checkConfirmationVersion(cfg.EvidenceVersion); err != nil {
+			return nil, err
+		}
 		cfg.registryAccounts = registry.accounts()
 		cfg.registryPayees = registry.payees()
 	}
@@ -164,14 +168,33 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 			return nil, err
 		}
 	}
-	if err := prepare(cfg); err != nil {
-		return nil, err
-	}
 	books := &Books{
 		Config: cfg, binary: binary, chart: chart, chartStates: chartStates,
 		quickBooksRegisterYear: make(map[int][]quickBooksRecord),
 		registry:               registry, registryState: registryState,
 		payeeRegistry: payeeRegistry, payeeRegistryState: payeeState,
+	}
+	if cfg.EvidenceVersion == readableEvidenceVersion {
+		if _, err := books.rawReconciliationCheckpoints(); err != nil {
+			return nil, fmt.Errorf("verify reconciliations: %w", err)
+		}
+		files, err := books.snapshot()
+		if err != nil {
+			return nil, err
+		}
+		if _, included := files[filepath.Join(cfg.root, recognitionSourcesFile)]; included {
+			return nil, fmt.Errorf("%s must not be included in the books", recognitionSourcesFile)
+		}
+		txs, err := books.transactions(cfg.Journal)
+		if err != nil {
+			return nil, err
+		}
+		if err := books.validateReadableRecords(txs, false); err != nil {
+			return nil, err
+		}
+	}
+	if err := prepare(cfg); err != nil {
+		return nil, err
 	}
 	if err := books.checkSyntax(cfg.Journal); err != nil {
 		return nil, err
@@ -239,6 +262,11 @@ func (b *Books) checkJournal(journal string, accounts []string) error {
 	transactions, err := b.transactions(journal)
 	if err != nil {
 		return err
+	}
+	if b.Config.EvidenceVersion == readableEvidenceVersion {
+		if err := b.validateReadableRecords(transactions, true); err != nil {
+			return err
+		}
 	}
 	if err := checkPostingAccounts(transactions, accounts); err != nil {
 		return err

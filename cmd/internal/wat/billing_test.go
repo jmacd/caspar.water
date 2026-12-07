@@ -94,6 +94,59 @@ func TestBillingCutoverPreview(t *testing.T) {
 	}
 }
 
+func TestReadableBillingCloseAndManualRename(t *testing.T) {
+	b := accountFixture(t)
+	path := b.Config.configPath
+	config := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "", 1) + "\nevidence_version: 2\nbillable_expenses: [Expense:615.000:Utility]\nbilling: {bill_from: 2021-02, revenue_account: Income:460.100:Service}\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	journal := `2021-01-31 Journal | Before billing
+    Expense:615.000:Utility  $1
+    Equity:218.000:Owner  $-1
+
+2021-02-28 Journal | Both postings count
+    Expense:615.000:Utility  $7
+    Expense:615.000:Utility  $7
+    Equity:218.000:Owner  $-14
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	p, err := b.previewBillingClose(BillingDates{From: "2021-01-01", Through: "2021-02-28"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	require.Contains(t, p.journal, "billing-expense-0001: 2021-01-31")
+	require.NotContains(t, p.journal, "billing-expenses:")
+	_, err = p.apply(p.token)
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	// Change one posting first. Check must explain the difference without rebilling.
+	old := read(t, b.Config.ManualJournal)
+	changed := strings.Replace(strings.Replace(old, "  $7\n", "  $6.99\n", 1), "  $-14\n", "  $-13.99\n", 1)
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	err = b.Check()
+	require.ErrorContains(t, err, "missing: 2021-02-28  Expense:615.000:Utility  7.00 (1 posting")
+	require.ErrorContains(t, err, "unexpected: 2021-02-28  Expense:615.000:Utility  6.99")
+	rename := func(text string) string {
+		return strings.ReplaceAll(text, "Expense:615.000:Utility", "Expense:615.000:Power")
+	}
+	require.NoError(t, os.WriteFile(path, []byte(rename(config)), 0600))
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(rename(old)), 0600))
+	cfg, err = LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	s, _, _, err := b.billingInputs(BillingDates{Through: "2021-03-01"}, true)
+	require.NoError(t, err)
+	require.Equal(t, "2021-03-01", s.first)
+	// Mixed-format evidence cannot be opened as a valid v2 workspace.
+	mixed := strings.Replace(rename(old), "billing-evidence-version: 2", "billing-expenses: "+strings.Repeat("0", 64), 1)
+	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(mixed), 0600))
+	_, err = OpenPrepared(cfg)
+	require.ErrorContains(t, err, "expected billing-evidence-version: 2")
+}
+
 func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
 	b, root := fixture(t, "")
 	path := filepath.Join(root, "activity.journal")

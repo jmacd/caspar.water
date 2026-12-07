@@ -348,7 +348,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	var out strings.Builder
 	out.WriteString("; Water-service assessments. Not an issued invoice or a bank receipt.\n")
 	fmt.Fprintf(&out, "; Policy SHA256: %x; bill from: %s\n", digest, policy.BillFrom)
-	warnings, err := priorBillingWarnings(txs)
+	warnings, err := priorBillingWarnings(txs, b.Config.EvidenceVersion)
 	if err != nil {
 		return "", err
 	}
@@ -365,9 +365,17 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		}
 	}
 	billFrom := policy.BillFrom + "-01"
-	basis := m.expenseDigest()
+	var basis string
+	if b.Config.EvidenceVersion == 2 {
+		basis, err = renderExpenseEvidence(m)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		basis = fmt.Sprintf("    ; billing-expenses: %s\n", m.expenseDigest())
+	}
 	marker := func(count int) string {
-		return fmt.Sprintf("\n%s Journal | Billing cutoff %s\n    ; id: billing-close-%s\n    ; billing-close: %s\n    ; billing-count: %d\n    ; billing-expenses: %s\n", s.last, s.key(), s.key(), s.key(), count, basis)
+		return fmt.Sprintf("\n%s Journal | Billing cutoff %s\n    ; id: billing-close-%s\n    ; billing-close: %s\n    ; billing-count: %d\n%s", s.last, s.key(), s.key(), s.key(), count, basis)
 	}
 	allExpenses, eligible := m.expenses, m.expenses
 	var earlyExpenses map[string]billingRollforward

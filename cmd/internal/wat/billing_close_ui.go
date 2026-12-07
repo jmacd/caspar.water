@@ -32,7 +32,7 @@ func (ui *terminal) startBillingClose(back func()) {
 		ui.message(" Billing close ", err.Error(), back)
 		return
 	}
-	spans, err := appliedBillingSpans(txs)
+	spans, err := appliedBillingSpans(txs, ui.books.Config.EvidenceVersion)
 	if err != nil {
 		ui.message(" Billing close ", err.Error(), back)
 		return

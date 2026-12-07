@@ -147,7 +147,7 @@ func (b *Books) statementAccountInputs(statement *Statement) ([]statementAccount
 		if statuses[index].Recorded {
 			continue
 		}
-		entry, err := b.statementEntry(statement, index, statuses[index], allAccounts)
+		entry, _, err := b.statementEntry(statement, index, statuses[index], allAccounts)
 		if err != nil {
 			return nil, err
 		}

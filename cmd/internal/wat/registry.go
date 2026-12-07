@@ -538,6 +538,9 @@ func (d *RegistryDraft) Save() (string, error) {
 		return "", fmt.Errorf("registry draft already saved")
 	}
 	b := d.books
+	if err := d.Registry.checkConfirmationVersion(b.Config.EvidenceVersion); err != nil {
+		return "", err
+	}
 	if err := d.Registry.validate(b.chart); err != nil {
 		return "", err
 	}
@@ -623,7 +626,7 @@ func (d *RegistryDraft) Save() (string, error) {
 			for _, service := range changedServices {
 				prior, _ := b.registry.Service(service.ID)
 				if service.FinalBilling != nil && !reflect.DeepEqual(prior.FinalBilling, service.FinalBilling) {
-					evidence, err := serviceEvidence(service, transactions)
+					evidence, err := serviceEvidence(service, transactions, cfg.EvidenceVersion)
 					if err != nil {
 						return err
 					}

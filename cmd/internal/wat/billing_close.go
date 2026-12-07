@@ -120,7 +120,7 @@ func (b *Books) billingInputs(d BillingDates, closing bool) (billingSpan, []bill
 	if err != nil {
 		return billingSpan{}, nil, nil, err
 	}
-	applied, err := appliedBillingSpans(txs)
+	applied, err := appliedBillingSpans(txs, b.Config.EvidenceVersion)
 	if err != nil {
 		return billingSpan{}, nil, nil, err
 	}
@@ -450,7 +450,7 @@ func (b *Books) loadBillingReview(d BillingDates, policyPath string, allExpenses
 	if len(spans) != 0 {
 		status = fmt.Sprintf("; Applied coverage: %s through %s. Next unbilled day: %s.\n", spans[0].first, spans[len(spans)-1].last, billingDay(spans[len(spans)-1].last, 1))
 	}
-	warnings, err := priorBillingWarnings(txs)
+	warnings, err := priorBillingWarnings(txs, b.Config.EvidenceVersion)
 	if err != nil {
 		return nil, "", err
 	}

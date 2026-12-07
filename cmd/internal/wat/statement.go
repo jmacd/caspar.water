@@ -1059,13 +1059,19 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 		return nil, Entry{}, err
 	}
 	draft.statement = &statementDraft{statement: s, index: index, bankAccount: s.BankAccount}
-	entry, err := b.statementEntry(s, index, statuses[index], draft.accounts)
+	entry, notice, err := b.statementEntry(s, index, statuses[index], draft.accounts)
 	if err != nil {
 		return nil, Entry{}, err
 	}
-	if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
+	if notice != "" {
+		draft.statement.accountSuggestion = notice
+	} else if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
 		suggestion := s.accountSuggestions[index]
 		if suggestion.Account != "" && !slices.Contains(draft.accounts, suggestion.Account) {
+			if b.Config.EvidenceVersion == readableEvidenceVersion {
+				draft.statement.accountSuggestion = fmt.Sprintf("Old suggestion %q is no longer declared. Choose the account or re-run suggestions.", suggestion.Account)
+				return draft, entry, nil
+			}
 			return nil, Entry{}, fmt.Errorf("cached AI suggestion references undeclared account %q", suggestion.Account)
 		}
 		entry.Postings[1].Account = suggestion.Account
@@ -1074,11 +1080,11 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 	return draft, entry, nil
 }
 
-func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, accounts []string) (Entry, error) {
+func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, accounts []string) (Entry, string, error) {
 	row := s.Rows[index]
 	register, err := b.statementRegisterDefault(row)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	counteraccount := status.Suggestion
 	if register.Account != "" {
@@ -1110,11 +1116,17 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 		{s.BankAccount, formatCents(row.Cents)},
 		{counteraccount, formatCents(-row.Cents)},
 	}
+	notice := ""
 	if applyInstructions && len(suggestion.Postings) != 0 {
 		postings = []Posting{{s.BankAccount, formatCents(row.Cents)}}
 		for _, posting := range suggestion.Postings {
 			if !slices.Contains(accounts, posting.Account) {
-				return Entry{}, fmt.Errorf(
+				if b.Config.EvidenceVersion == readableEvidenceVersion {
+					notice = fmt.Sprintf("Old split uses undeclared account %q. No split applied; classify manually or re-run suggestions.", posting.Account)
+					postings = []Posting{{s.BankAccount, formatCents(row.Cents)}, {"", formatCents(-row.Cents)}}
+					break
+				}
+				return Entry{}, "", fmt.Errorf(
 					"cached AI split references undeclared account %q",
 					posting.Account,
 				)
@@ -1125,7 +1137,7 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 	entry := Entry{Date: row.Date, Payee: b.canonicalPayee(payee), Description: description, Reference: reference, Source: s.Source,
 		BankRow: s.key(index), BankDescription: descriptionKey(row.Description),
 		Postings: postings}
-	return entry, nil
+	return entry, notice, nil
 }
 
 func (d *Draft) checkStatement(tx journalTransaction) error {

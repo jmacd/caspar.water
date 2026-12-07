@@ -1,6 +1,6 @@
 # Wat design: renaming a ledger account without losing history
 
-**Status: cutover preparation started; the on-disk format is unchanged.** This document concerns hledger posting
+**Status: billing, recognition, bank reconciliation and final-service billing run on the converted review copy.** This document concerns hledger posting
 accounts such as `Expense:682.000:Legal:Business`, not the name of a person in
 the account registry.
 
@@ -116,7 +116,7 @@ workflow.
 
 ## One-time cutover
 
-The first implementation slice is a **read-only billing baseline preview**:
+For a **read-only billing baseline preview**:
 
 ```sh
 go run ./cmd/wat-cutover-billing --config wat/wat.yaml
@@ -126,9 +126,75 @@ The helper reads the prepared workspace, verifies coverage, assessment counts
 and the existing expense fingerprints, then prints the proposed evidence
 comments. It prints no partial report if a cutoff fails. It does not check or
 convert recognition or service evidence, apply a billing close, or write files.
-Do not paste its output into the books: normal Wat still uses the old cutoff
-format until the coordinated cutover. The numbered tags above round-trip in
+Do not paste its output into the books: the live, unconverted workspace still
+uses its original format. The numbered tags above round-trip in
 hledger; output order is effective date, full account path, then signed amount.
+
+### Build and review a separate candidate
+
+With Wat stopped and the private workspace committed, run from the outer repo:
+
+```sh
+go run ./cmd/wat-cutover-billing --config wat/wat.yaml --candidate ./wat-cutover-review
+git -C ./wat-cutover-review diff --stat
+git -C ./wat-cutover-review diff
+go run ./cmd/wat-cutover-billing --config wat/wat.yaml --verify-copy ./wat-cutover-review
+```
+
+If the copy already exists, **start with the second command**. Creation requires
+a new directory outside the source, refuses dirty, untracked or ignored source
+files and symlinks, and clones the committed files locally without hard links
+or a push remote. A failed build is not an approved candidate; don't reuse a
+partially created directory. `--verify-copy` does not write. It compares the
+entire copy against the expected conversion of the same source commit.
+
+Review the cutoff's readable rows, the recognition annotations, and the rules
+in `wat.yaml`. `recognition-sources.journal` holds the original payment
+transactions once per distinct source, in native hledger text (including
+posting annotations). It includes the account declarations but **is not
+included in the books**. Payments there are evidence, not new charges. The
+helper checks the old source digests, each scheduled entry, and the parsed
+transactions before and after. Original statements must not appear in the
+diff. Workspaces with finished bank reconciliations or final billing
+confirmations are not supported by this converter yet; it stops rather than
+skipping them.
+
+### Run Wat on the review copy
+
+From the outer repo, run `go run ./cmd/wat --config wat-cutover-review/wat.yaml`
+to open the TUI on the **copy**. For a plain report without opening the editor:
+
+```sh
+go run ./cmd/wat --config wat-cutover-review/wat.yaml uncollected --as-of 2022-03-31
+```
+
+`evidence_version: 2` selects readable evidence throughout billing and
+recognition. Billing review compares the saved rows to the posted expenses,
+reports missing and unexpected rows with amounts and counts, and retains
+the cutoff. New closes use the readable format. F5 uses `recognition_rules`
+in this config. When applying a new schedule, Wat preserves the payment
+evidence before booking the schedule. If interrupted between those saves,
+an identical source can be reused on retry; no payment is posted twice.
+`wat check` reports mismatches. Re-run the separate `--verify-copy` check if
+you want to confirm that you have not changed the copy since conversion.
+
+**Finish reconciliation** writes `reconciliations/<statement-hash>.json` in
+the converted workspace, not beside the original PDF. It records the statement
+facts and readable transaction snapshots. A cleared row stays locked; an
+outstanding item records what was outstanding at Finish and remains unlocked.
+Reopening an earlier period restores outstanding selections and reopens
+dependent periods for that bank, even when startup is blocked by a mismatch.
+
+**Confirm final billing** saves the exact set of related IDs and transaction
+snapshots in `registry.yaml`, including for a service with zero charges. Confirming
+does not settle a debt. A later receipt or adjustment makes the confirmation
+stale until it is reviewed again. An issued statement is never rewritten.
+
+**The live books are not upgraded by using the copy.** Trial writes there
+will not appear in `wat/`. The old runtime path is retained for the unconverted
+workspace during this trial only.
+
+### Adoption requirements
 
 1. **Verify the baseline before editing.** Stop Wat, checkpoint the private
    books and note the matching Wat revision. Work on a copy. Inventory all
@@ -177,10 +243,11 @@ rewriting what was imported.
   Returning to the pre-conversion Git checkpoint and matching Wat version
   restores the original books.
 
-Before switching formats, settle the transaction snapshot schema and the
-location and publication order of new reconciliation checkpoints. These decisions
-must preserve the invariants above; none requires the operator to adopt a
-rename tool.
+The shared transaction snapshot stores dates, description, status, tags,
+comments, and ordered postings with exact decimal quantities and commodities.
+Optional hledger accounting annotations are kept as JSON text; source file
+locations are not part of the comparison. Finish validates and publishes
+the entire checkpoint before removing the working selections.
 
 Current implementation references: [expense selection and fingerprint](../internal/wat/billing_close.go),
 [cutoff validation](../internal/wat/billing_period.go), [recognition rules and source checks](../internal/wat/recognition.go),

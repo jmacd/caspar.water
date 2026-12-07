@@ -33,29 +33,31 @@ var (
 const maxStatementTransactionPromptLength = 4000
 
 type Config struct {
-	Version                int                 `yaml:"version"`
-	Name                   string              `yaml:"name"`
-	Accounts               []string            `yaml:"accounts"`
-	BillableExpenses       []string            `yaml:"billable_expenses,omitempty"`
-	Billing                *BillingSettings    `yaml:"billing,omitempty"`
-	BankAccounts           []BankAccountConfig `yaml:"bank_accounts"`
-	ChartDefPaths          []string            `yaml:"chart_defs,omitempty"`
-	ManualJournalPath      string              `yaml:"manual_journal,omitempty"`
-	HistoricalJournalPaths []string            `yaml:"historical_journals,omitempty"`
-	AccountRegistry        bool                `yaml:"account_registry,omitempty"`
-	PayeeRegistry          bool                `yaml:"payee_registry,omitempty"`
-	Statement              StatementConfig     `yaml:"statement"`
-	Journal                string              `yaml:"-"`
-	ChartDefs              []string            `yaml:"-"`
-	LocalAccounts          string              `yaml:"-"`
-	Payees                 string              `yaml:"-"`
-	AccountPayees          string              `yaml:"-"`
-	ManualJournal          string              `yaml:"-"`
-	HistoricalJournals     []string            `yaml:"-"`
-	Sources                string              `yaml:"-"`
-	QuickBooksMappings     string              `yaml:"-"`
-	Registry               string              `yaml:"-"`
-	PayeeRegistryFile      string              `yaml:"-"`
+	Version                int                     `yaml:"version"`
+	Name                   string                  `yaml:"name"`
+	Accounts               []string                `yaml:"accounts"`
+	BillableExpenses       []string                `yaml:"billable_expenses,omitempty"`
+	Billing                *BillingSettings        `yaml:"billing,omitempty"`
+	EvidenceVersion        int                     `yaml:"evidence_version,omitempty"`
+	RecognitionRules       []RecognitionRuleConfig `yaml:"recognition_rules,omitempty"`
+	BankAccounts           []BankAccountConfig     `yaml:"bank_accounts"`
+	ChartDefPaths          []string                `yaml:"chart_defs,omitempty"`
+	ManualJournalPath      string                  `yaml:"manual_journal,omitempty"`
+	HistoricalJournalPaths []string                `yaml:"historical_journals,omitempty"`
+	AccountRegistry        bool                    `yaml:"account_registry,omitempty"`
+	PayeeRegistry          bool                    `yaml:"payee_registry,omitempty"`
+	Statement              StatementConfig         `yaml:"statement"`
+	Journal                string                  `yaml:"-"`
+	ChartDefs              []string                `yaml:"-"`
+	LocalAccounts          string                  `yaml:"-"`
+	Payees                 string                  `yaml:"-"`
+	AccountPayees          string                  `yaml:"-"`
+	ManualJournal          string                  `yaml:"-"`
+	HistoricalJournals     []string                `yaml:"-"`
+	Sources                string                  `yaml:"-"`
+	QuickBooksMappings     string                  `yaml:"-"`
+	Registry               string                  `yaml:"-"`
+	PayeeRegistryFile      string                  `yaml:"-"`
 	root                   string
 	configPath             string
 	configState            fileState
@@ -118,6 +120,12 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if cfg.Version != 3 {
 		return cfg, fmt.Errorf("unsupported configuration version %d (expected 3)", cfg.Version)
+	}
+	if cfg.EvidenceVersion != 0 && cfg.EvidenceVersion != readableEvidenceVersion {
+		return cfg, fmt.Errorf("unsupported evidence_version %d", cfg.EvidenceVersion)
+	}
+	if cfg.EvidenceVersion == 0 && cfg.RecognitionRules != nil {
+		return cfg, fmt.Errorf("recognition_rules requires evidence_version: 2")
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
 		return cfg, fmt.Errorf("name is required")
@@ -325,6 +333,9 @@ func LoadConfig(path string) (Config, error) {
 				)
 			}
 		}
+	}
+	if err := cfg.validateRecognitionRules(); err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }

@@ -810,15 +810,16 @@ wat service settle S-0001 --as-of 2026-11-17
 ```
 
 This registry save records the covered end date, review date and explanation,
-plus IDs and SHA-256 digests of the normalized, already-saved transactions
-touching the account. Every related transaction must have a unique ID.
+plus the IDs and readable transaction snapshots for the postings touching
+the service (`evidence_version: 2`; the pre-cutover format uses SHA-256
+digests). Every related transaction must have a unique ID.
 Confirmation cannot predate closure or recorded account activity. Zero billing
 also requires explicit review; zero balances alone never prove completeness.
 
 The initial implementation deliberately invalidates confirmation after **any**
 added, removed, or revised related transaction, including payments and refunds.
 Reconfirm after separately saving and reviewing those steps. This conservative
-rule avoids inferring which changes affect final billing. It fingerprints ledger
+rule avoids inferring which changes affect final billing. It compares ledger
 transactions, not the contents of externally referenced source documents.
 Settlement is derived only when service has ended, confirmation is valid as of
 the requested date, and **each** configured receivable/credit/deposit balance is
@@ -1104,6 +1105,7 @@ For the proposed data model for manual, Git-reviewed **nonbank** account
 renames, see [Renaming a ledger account without losing history](account-renaming-design.md).
 It distinguishes editable bookkeeping records from original bank evidence and
 explains which fingerprints in today's books are sensitive to account names.
+For a converted workspace, see [Run Wat on the review copy](account-renaming-design.md#run-wat-on-the-review-copy).
 
 Before importing statements, a bank-account rename must update its declarations,
 postings, and `bank_accounts[].account` setting together. Cached statements are
@@ -1244,10 +1246,11 @@ create a balancing transaction.
 
 **Finish reconciliation** is allowed only when every statement row is recorded
 and the unexplained difference is exactly zero. `wat` recalculates under its
-journal and reconciliation locks, then writes a private
-`reconciliation.json` checkpoint beside the cached PDF. The checkpoint records
-the statement facts, cleared transaction IDs and semantic digests, outstanding
-items, balances, and finish time. The statement then appears as
+journal and reconciliation locks. In a converted workspace it writes
+`reconciliations/<statement-hash>.json`: statement facts, cleared transaction
+IDs and readable postings, outstanding items, balances, and finish time.
+Pre-cutover books store `reconciliation.json` beside the PDF with digests
+instead of posting snapshots. The statement then appears as
 **RECONCILED — read-only**. Its cleared transactions cannot be revised from the
 statement page, journal browser, structured form, or F4 path; the whole
 transaction, including counterpostings, is protected.

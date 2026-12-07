@@ -1,5 +1,5 @@
-// Command wat-cutover-billing prints proposed evidence annotations for verified
-// pre-cutover billing periods. Keep this one-time helper outside the Wat CLI.
+// Command wat-cutover-billing previews billing evidence or builds an isolated
+// review copy for the one-time evidence migration.
 package main
 
 import (
@@ -12,6 +12,8 @@ import (
 
 func run() error {
 	config := flag.String("config", "wat.yaml", "prepared workspace configuration (read only)")
+	candidate := flag.String("candidate", "", "create and verify a review copy in a NEW directory (never changes the source)")
+	verify := flag.String("verify-copy", "", "verify an existing unchanged candidate against the source, without writing")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q; use --config PATH", flag.Arg(0))
@@ -24,7 +26,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	report, err := books.PreviewBillingEvidenceCutover()
+	var report string
+	switch {
+	case *candidate != "" && *verify != "":
+		return fmt.Errorf("choose either --candidate or --verify-copy")
+	case *candidate != "":
+		report, err = books.ReviewEvidenceCopy(*candidate, true)
+	case *verify != "":
+		report, err = books.ReviewEvidenceCopy(*verify, false)
+	default:
+		report, err = books.PreviewBillingEvidenceCutover()
+	}
 	if err != nil {
 		return err
 	}
