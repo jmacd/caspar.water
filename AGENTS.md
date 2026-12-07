@@ -90,45 +90,19 @@ At the start of any turn that will touch git, the agent first **reports state**:
 which branch each repo of the pair is on, and whether each is behind its
 `origin/main`. The human always sees where things stand before anything is modified.
 
-## 6. History hygiene
+## 6. History, PRs, change discipline and validation
 
-- **Never** `git amend` or `git rebase`. Reconcile diverged branches by **merging**
-  from origin (`git merge origin/main`), never by rewriting history.
-- The agent pushes commits to the checked-out branch. The **human decides when a
-  branch becomes a PR** and **merges PRs**; the agent opens a PR only when asked.
-  Branches are long and PRs are few, because each PR costs a full CI and image
-  cycle and every branch switch must be repeated across the pair.
+Follow `watertown/AGENTS.md` §2–§4 in both repos of the pair. That file is the
+single owner of these rules.
 
-## 7. Change discipline
+## 7. Rules for caspar.water only
 
-These rules come from jmacd/watertown#232, whose review rounds kept fixing one
-copy of a rule while missing others (see
-`watertown/docs/watertown-otlp-retrospective.md`).
-
-- **One concern per commit.** A branch may carry several concerns, because
-  each PR costs a full CI and image cycle. Each commit holds one concern, and
-  a correctness fix is its own commit, ahead of any optimization or feature
-  that builds on it. Watertown squash-merges, so its PR description also
-  lists each concern with one line.
-- **Contract first.** Before writing code, state what behavior changes and
-  name one case the change must leave alone, in the commit message and the
-  PR description.
-- **Fix the class.** When review finds a defect, list every place that
-  implements the same rule before changing any of them, and put the list in
-  the PR description. If a second review round finds the same class of
-  defect, stop patching and give the rule a single owner.
-- **Red means not ready.** Check `gh pr checks` and read every failing
-  required check before calling a PR ready. Diagnose a failing test as a
-  code bug or a test bug, and state which in the commit message.
-- **Mechanical guards over prose.** Enforce rules with a type, a Clippy
-  lint (for example `disallowed-methods`), or a differential test rather
-  than a comment or a doc instruction.
 - **Every `config/` change is a production change.** Every Watershop apply
   pushes all of `config/`, and staging and production share `run.sh`. Order
   cross-repo rollouts explicitly; an image must be published before
   configuration that depends on it is applied.
-- **Validate with compile checks locally.** Agents run `cargo check` and
-  `cargo clippy`, not tests or benchmarks; CI runs the tests.
+- caspar.water squash-merges like Watertown, so its PR descriptions also list
+  each concern with one line.
 
 ## 8. Quick checklist for agents
 
