@@ -11,10 +11,11 @@ import (
 )
 
 type terminalFrame struct {
-	text  string
-	focus string
-	value string
-	x, y  int
+	text          string
+	invisibleText string
+	focus         string
+	value         string
+	x, y          int
 }
 
 func assertMutedListExplanation(t *testing.T, list *tview.List, primary, secondary string) {

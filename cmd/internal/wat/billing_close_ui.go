@@ -122,6 +122,10 @@ func (p *billingClosePlan) shareSummary() string {
 }
 
 func (ui *terminal) closePeriodPreview(p *billingClosePlan, edit, done func()) {
+	ui.closePeriodPreviewAt(p, edit, done, "1")
+}
+
+func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(), page string) {
 	table := billingTable("Proposed allocations | USD", "Connection", "Shares", "Amount", "Allocation", "Billing start", "Service", "Account", "Class", "Connection name")
 	for i, share := range p.shares {
 		service := share.service.ID
@@ -156,19 +160,53 @@ func (ui *terminal) closePeriodPreview(p *billingClosePlan, edit, done func()) {
 	journal.SetBorder(true).SetTitle(" Full worksheet and proposed journal | NOT POSTED ")
 	pages := tview.NewPages().AddPage("1", table, true, true).
 		AddPage("2", closeExpenseTable(p), true, false).AddPage("3", journal, true, false)
+	if p.readiness != nil {
+		checks := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetText(p.readiness.String())
+		checks.SetBorder(true).SetTitle(" Ready to bill? | 4 ")
+		pages.AddPage("4", checks, true, false)
+		pages.SwitchToPage(page)
+		if p.readiness.ready() {
+			summary += "\nReady to bill: Yes (4)"
+		} else {
+			summary += "\nPosting blocked: review billing checks (4). Every check must be Yes."
+		}
+	}
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(tview.NewTextView().SetText(summary), strings.Count(summary, "\n")+1, 0, false).AddItem(pages, 0, 1, true)
 	title := fmt.Sprintf("Billing preview: %s through %s | NOT POSTED", p.span.first, p.span.last)
 	show := func() {
-		ui.screen(title, body, "1 Allocations | 2 Included vs outside | 3 Worksheet & journal | PgUp/PgDn Scroll | Esc Edit terms | P Post...")
+		hint := "1 Allocations | 2 Included vs outside | 3 Worksheet & journal | PgUp/PgDn Scroll | Esc Edit terms | P Post..."
+		if p.readiness != nil {
+			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On page 4: A Run AI operator review | D Draft missing accrual | PgUp/PgDn Scroll"
+		}
+		ui.screen(title, body, hint)
+	}
+	refresh := func() {
+		next, err := ui.books.previewBillingClose(p.dates, p.options)
+		if err != nil {
+			ui.message(" Refresh billing checks ", err.Error(), edit)
+			return
+		}
+		ui.closePeriodPreviewAt(next, edit, done, "4")
 	}
 	body.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		page, _ := pages.GetFrontPage()
 		switch {
 		case event.Key() == tcell.KeyEscape:
 			edit()
 		case event.Rune() >= '1' && event.Rune() <= '3':
 			pages.SwitchToPage(string(event.Rune()))
+		case event.Rune() == '4' && p.readiness != nil:
+			pages.SwitchToPage("4")
+		case page == "4" && (event.Rune() == 'a' || event.Rune() == 'A') && ui.books.Config.BillingChecks != nil && ui.books.Config.BillingChecks.Operator != nil:
+			ui.readinessAI(p, show, refresh)
+		case page == "4" && (event.Rune() == 'd' || event.Rune() == 'D'):
+			ui.readinessAccrual(p, show, refresh)
 		case event.Rune() == 'p' || event.Rune() == 'P':
+			if !p.readiness.ready() {
+				pages.SwitchToPage("4")
+				return nil
+			}
 			modal := themedModal().SetText(tview.Escape(fmt.Sprintf(
 				"Post %d assessment entries totaling $%s and record the cutoff through %s?\n\n%s\n\nThis writes to the journal. It does not send invoices or record payments.",
 				p.count, formatCents(p.assessed), p.span.last, p.snapshot.target))).

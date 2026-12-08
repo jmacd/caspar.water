@@ -17,10 +17,11 @@ import (
 const recognitionSourcesFile = "recognition-sources.journal"
 
 type RecognitionRuleConfig struct {
-	Kind      string `yaml:"kind"`
-	Asset     string `yaml:"asset"`
-	Expense   string `yaml:"expense"`
-	Liability string `yaml:"liability,omitempty"`
+	Kind         string `yaml:"kind"`
+	Asset        string `yaml:"asset"`
+	Expense      string `yaml:"expense"`
+	Liability    string `yaml:"liability,omitempty"`
+	BillingCheck string `yaml:"billing_check,omitempty"`
 }
 
 type evidenceCandidate struct {
@@ -346,7 +347,7 @@ func (b *Books) finishCandidateEdits(p *evidenceCandidate, uniqueSources map[str
 		if r.liability != "" {
 			kind = "plant_tax"
 		}
-		rules = append(rules, RecognitionRuleConfig{kind, r.asset, r.expense, r.liability})
+		rules = append(rules, RecognitionRuleConfig{Kind: kind, Asset: r.asset, Expense: r.expense, Liability: r.liability})
 	}
 	extra, err := yaml.Marshal(struct {
 		Version int                     `yaml:"evidence_version"`

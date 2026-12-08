@@ -26,17 +26,32 @@ func receiptAmount(text string) (int64, error) {
 	return n, nil
 }
 
-func suggestReceiptParts(payers []receiptPayer, received int64) error {
+func receiptPayerAmounts(payers []receiptPayer) ([]int64, int64, error) {
+	amounts := make([]int64, len(payers))
 	var total int64
-	for i := range payers {
-		p := &payers[i]
+	for i, p := range payers {
 		n, err := receiptAmount(p.amount)
 		if err != nil {
-			return fmt.Errorf("%s: %w", p.name, err)
+			return nil, 0, fmt.Errorf("%s: %w", p.name, err)
 		}
 		if total, err = addBillingCents(total, n); err != nil {
-			return err
+			return nil, 0, err
 		}
+		amounts[i] = n
+	}
+	return amounts, total, nil
+}
+
+func suggestReceiptParts(payers []receiptPayer, received int64) error {
+	amounts, total, err := receiptPayerAmounts(payers)
+	if err != nil {
+		return err
+	}
+	if total != received {
+		return fmt.Errorf("payer amounts add to %s; the bank deposit is %s", closeUSD(total), closeUSD(received))
+	}
+	for i, n := range amounts {
+		p := &payers[i]
 		if n != p.cents {
 			p.cents = n
 			p.parts = make([]string, len(p.addresses))
@@ -49,9 +64,6 @@ func suggestReceiptParts(payers []receiptPayer, received int64) error {
 				p.parts[j] = formatCents(part)
 			}
 		}
-	}
-	if total != received {
-		return fmt.Errorf("payer amounts add to %s; the bank deposit is %s", closeUSD(total), closeUSD(received))
 	}
 	return nil
 }
@@ -128,24 +140,39 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 			}
 			return formNavigation(event)
 		})
-		ui.screen("Split deposit by payer | "+row.Date+" | "+closeUSD(received)+" | NOT SAVED", form, hint)
+		ui.screen("Split deposit by payer | Deposit: "+closeUSD(received)+" | "+row.Date+" | NOT SAVED", form, hint)
 	}
 	var totals, review func()
 	totals = func() {
-		form := themedForm().SetItemPadding(0)
-		form.SetBorder(true).SetTitle(" Who paid? Enter each payer's total ")
+		// tview also uses the field foreground for payer names on the form background.
+		form := themedForm().SetItemPadding(0).SetFieldBackgroundColor(tcell.ColorBlack)
+		form.SetBorder(true)
+		refresh := func() {
+			_, entered, err := receiptPayerAmounts(payers)
+			switch {
+			case err != nil:
+				form.SetTitle(" " + tview.Escape(err.Error()) + " ")
+			case entered > received:
+				form.SetTitle(" Entered: " + closeUSD(entered) + " | Over by: " + closeUSD(entered-received) + " ")
+			default:
+				form.SetTitle(" Entered: " + closeUSD(entered) + " | Left to assign: " + closeUSD(received-entered) + " ")
+			}
+		}
 		for i := range payers {
 			p := &payers[i]
-			form.AddInputField(tview.Escape(p.name+" | owes "+closeUSD(p.owed)), p.amount, 14, nil,
-				func(text string) { p.amount = text })
+			form.AddTextView("", tview.Escape(p.name), 0, 1, false, false)
+			form.AddFormItem(themedInputField().SetLabel("Amount paid: $").SetFieldWidth(14).
+				SetPlaceholder("Type amount").SetPlaceholderStyle(tcell.StyleDefault.Foreground(tuiText).Background(tcell.ColorBlack)).
+				SetText(p.amount).SetChangedFunc(func(text string) { p.amount = text; refresh() }))
 		}
+		refresh()
 		show(form, "Review addresses", func() {
 			if err := suggestReceiptParts(payers, received); err != nil {
 				ui.message(title, err.Error(), totals)
 				return
 			}
 			review()
-		}, back, "Tab Next payer | F2 Review address split | Esc Cancel\n Enter amounts received, not amounts owed. Leave nonpayers blank.")
+		}, back, "Enter only what each payer contributed to this deposit. Leave other names blank.\n Tab Next payer | F2 Review address split | Esc Cancel")
 	}
 	review = func() {
 		form := themedForm().SetItemPadding(0)
@@ -157,7 +184,7 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 			}
 			form.AddTextView("", tview.Escape(p.name+" paid "+closeUSD(p.cents)), 0, 1, false, false)
 			for j, a := range p.addresses {
-				form.AddInputField(tview.Escape(a.address+" | owes "+closeUSD(a.owed)), p.parts[j], 14, nil,
+				form.AddInputField(tview.Escape(a.address+" | balance before payment: "+closeUSD(a.owed)), p.parts[j], 14, nil,
 					func(text string) { p.parts[j] = text })
 			}
 		}

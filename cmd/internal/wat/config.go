@@ -38,6 +38,7 @@ type Config struct {
 	Accounts               []string                `yaml:"accounts"`
 	BillableExpenses       []string                `yaml:"billable_expenses,omitempty"`
 	Billing                *BillingSettings        `yaml:"billing,omitempty"`
+	BillingChecks          *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
 	EvidenceVersion        int                     `yaml:"evidence_version,omitempty"`
 	RecognitionRules       []RecognitionRuleConfig `yaml:"recognition_rules,omitempty"`
 	BankAccounts           []BankAccountConfig     `yaml:"bank_accounts"`
@@ -335,6 +336,9 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	if err := cfg.validateRecognitionRules(); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateBillingChecks(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil

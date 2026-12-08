@@ -3,6 +3,7 @@ package wat
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -176,6 +177,9 @@ type billingClosePlan struct {
 	earlyThrough                 string
 	count, warnings              int
 	expenses                     closeExpenseComparison
+	readiness                    *billingReadiness
+	dates                        BillingDates
+	options                      BillingOptions
 }
 
 type closeExpense struct {
@@ -522,10 +526,26 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 	if err != nil {
 		return nil, err
 	}
-	plan := &billingClosePlan{snapshot: snapshot, span: s}
+	plan := &billingClosePlan{snapshot: snapshot, span: s, dates: d, options: opt}
 	text, err := plan.buildJournal(txs, source.policy, opt, sha256.Sum256(source.state.data))
 	if err != nil {
 		return nil, err
+	}
+	if b.Config.hasBillingChecks() {
+		plan.readiness, err = b.reviewReadiness(context.Background(), s, txs, false)
+		if err != nil {
+			return nil, err
+		}
+		if r := plan.readiness; r.cachePath != "" {
+			snapshot.inputs[r.cachePath] = r.cacheState
+		}
+		report := "; " + strings.ReplaceAll(plan.readiness.String(), "\n", "\n; ") + "\n"
+		if !plan.readiness.ready() {
+			// Even a redirected preview must not be usable as a postable journal.
+			text = "; POSTING BLOCKED: every readiness check must be Yes.\n" + report + "; " + strings.ReplaceAll(text, "\n", "\n; ")
+		} else {
+			text = report + text
+		}
 	}
 	if err := snapshot.unchanged(); err != nil {
 		return nil, err
@@ -537,8 +557,23 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 }
 
 func (p *billingClosePlan) apply(token string) (string, error) {
+	if !p.readiness.ready() {
+		return "", fmt.Errorf("posting blocked: every billing check must be Yes; review Ready to bill")
+	}
 	if token != p.token || token == "" {
 		return "", fmt.Errorf("review token does not match; preview the current charges and balances before applying")
+	}
+	if p.readiness != nil {
+		if err := p.snapshot.unchanged(); err != nil {
+			return "", err
+		}
+		current, err := p.snapshot.books.previewBillingClose(p.dates, p.options)
+		if err != nil {
+			return "", err
+		}
+		if !current.readiness.ready() || current.token != token {
+			return "", fmt.Errorf("billing checks or source evidence changed; preview again")
+		}
 	}
 	backup, err := p.snapshot.books.applyBilling(&p.snapshot, p.span, p.journal)
 	if err != nil {
@@ -559,6 +594,9 @@ func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, 
 		return plan.apply(opt.Apply)
 	}
 	if opt.Output != "" {
+		if !plan.readiness.ready() {
+			return "", fmt.Errorf("export blocked: every billing check must be Yes")
+		}
 		path, err := filepath.Abs(opt.Output)
 		if err != nil {
 			return "", err

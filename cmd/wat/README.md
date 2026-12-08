@@ -545,6 +545,78 @@ inputs to these calculations.
 
 For a complete command sequence, see [Post the first irregular bill](#post-the-first-irregular-bill).
 
+#### Ready to bill?
+
+With billing checks configured, **4 — Ready to bill?** in the close preview
+shows **Yes / No / Needs review** and the postings behind each result.
+Allocations still open on page 1. Posting and exporting an assessment journal
+are blocked unless **every** configured check is Yes. A blocked plain preview
+contains comments only. Checks do not change amounts or previously posted bills.
+
+To inspect an already billed period without attempting another close:
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml billing checks --from 2022-04-01 --through 2022-09-30
+```
+
+In `wat.yaml`, add `billing_check: monthly_expense` to each insurance or
+plant-tax `recognition_rules` entry that needs a monthly expense. Wat looks
+for one positive expense posting per covered calendar month against the
+rule's prepaid asset or accrued liability. It does not count a payable
+clearing as another expense. The operator settings are separate; for example:
+
+```yaml
+billing_checks:
+  regular_from: "2022-04-01"
+  operator:
+    payee: Example Operator
+    expense: Expense:650.200:Operations:Operator
+    payable: Liability:231.001:Payable:Treatment
+    owner_paid: Equity:218.402:Owner:Cash
+    followup_days: 62
+    coverage_condition: Was this month's service recognized once by cutoff?
+    settlement_condition: Was service paid directly or accrued, with any later payment clearing the payable?
+```
+
+`regular_from` anchors six-month closes. Earlier periods use their actual
+dates. For operator service, a payment from a configured bank or the optional
+owner-paid account is valid. A supported accrual still open at cutoff is valid
+too. Wat checks bank-linked entries against the original statement row. Later
+entries within `followup_days` can establish settlement or reveal a duplicate
+expense; they **never** increase the earlier bill's pool.
+
+Wat uses an explicit month in a memo (e.g. `May 2022`) or a
+`service-month: YYYY-MM` tag, not the check date or number. For a combined
+payment, label the postings separately. For example:
+
+```journal
+2022-05-31 Example Operator | Combined payment
+    Bank:131.200:Checking            $-400.00
+    Expense:650.200:Operations:Operator   $225.00  ; service-month: 2022-05
+    Liability:231.001:Payable:Treatment   $175.00  ; service-month: 2022-04
+```
+
+A separately documented extra expense can carry `operator-extra: yes` on
+its posting. It still needs a service month and payment evidence and does
+not substitute for the regular fee.
+
+**A — Run AI operator review** on page 4 asks for confirmation before sending
+the operator questions and relevant posting facts to the configured statement
+model. `billing checks --ai` explicitly requests the same review from the CLI
+(use `bash wat/run.sh billing checks ... --ai` for the configured Azure login).
+Wat accepts only verdicts citing the supplied evidence; an AI Yes cannot
+override a missing expense or a mismatched bank row. Operator checks stay
+pending without a verified response. The response is cached privately under
+`review/billing-checks/` for the same period, model, questions and evidence.
+Opening a preview or applying it never calls the model.
+
+**D — Draft missing accrual** is available on page 4 for an unambiguous
+missing service month. Enter the supported amount and invoice/reference,
+review the expense debit and payable credit, then explicitly save. This
+records neither a payment nor a bill; Wat rebuilds the preview afterward.
+If a later check already debits expense for that month, review and reclassify
+its counterposting first rather than drafting a duplicate expense.
+
 **Previewing does not advance coverage.** For a hypothetical reconstruction,
 add `--output /private/path/2021-12.journal` to create a new file outside
 the workspace. To **book** the proposed charges, repeat the same command with
@@ -705,11 +777,14 @@ receipts before recording any adjustment to an account's balance.
 
 For a **new statement deposit**, keep the bank payee (for example, `Deposit`)
 and press **F6 — Split deposit by payer** anywhere in the transaction form.
-Enter one payment total beside each payer's **name**, leaving everyone else
-blank. Only addresses with a positive receivable on the deposit date are
+Type the amount received in the **Amount paid** field under each payer's
+name, leaving everyone else blank. **Left to assign** counts down from the
+bank deposit as you type; it is not the payer's outstanding balance.
+Only addresses with a positive receivable on the deposit date are
 offered, including unpaid balances from a prior occupancy.
 
-Press **F2** to review the suggested equal split by street address. Edit any
+Press **F2** to review the suggested equal split by street address, with
+each address's balance before payment shown for reference. Edit any
 amount, or enter `0` to skip that address. Address amounts must add up to
 their payer's payment; the payer totals must match the deposit. An amount
 above an address's balance requires confirmation before leaving a credit on

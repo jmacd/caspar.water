@@ -245,6 +245,9 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 }
 
 func TestStatementSplitDepositByPayer(t *testing.T) {
+	styles := tview.Styles
+	applyTUITheme()
+	t.Cleanup(func() { tview.Styles = styles })
 	books, statement, _ := statementFixture(t) // first row is one $100 deposit
 	books = enableTestAccounts(t, books)
 	r, err := books.NewRegistryDraft()
@@ -286,20 +289,34 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 		}
 	}
 	require.Contains(t, frame.text, "F6 Split deposit by payer")
-	require.Contains(t, key(tcell.KeyF6, 0).text, "First payer | owes $80.00")
+	frame = key(tcell.KeyF6, 0)
+	require.Empty(t, frame.invisibleText, "all payer names, placeholders and actions must be visible without selection")
+	require.Contains(t, frame.text, "First payer")
+	require.Contains(t, frame.text, "Amount paid: $")
+	require.Contains(t, frame.text, "Type amount")
+	require.Contains(t, frame.text, "Deposit: $100.00")
+	require.Contains(t, frame.text, "Left to assign: $100.00")
+	require.NotContains(t, frame.text, "$80.00", "payment entry must not imply that the payer contributed their entire balance")
 	typeIn("2")
+	frame = key(tcell.KeyRune, '0')
+	require.Contains(t, frame.text, "Entered: $20.00 | Left to assign: $80.00")
+	require.Empty(t, frame.invisibleText, "typed amounts must remain visible")
+	require.Contains(t, key(tcell.KeyRune, '0').text, "Over by: $100.00")
 	require.Contains(t, key(tcell.KeyEscape, 0).text, "Equity:218.000:Owner")
-	require.Contains(t, key(tcell.KeyF6, 0).text, "Second payer | owes $39.98")
+	require.Contains(t, key(tcell.KeyF6, 0).text, "Second payer")
 	typeIn("60.01")
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "payer amounts add to $60.01")
 	require.Contains(t, frame.text, "$100.00")
 	key(tcell.KeyEnter, 0)
 	key(tcell.KeyTab, 0)
-	typeIn("39.99")
+	typeIn("39.9")
+	require.Contains(t, key(tcell.KeyRune, '9').text, "Left to assign: $0.00")
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "First payer paid $60.01")
+	require.Empty(t, frame.invisibleText, "the address review must also be readable")
 	require.Contains(t, frame.text, "5 Example Street")
+	require.Contains(t, frame.text, "balance before payment: $39.98")
 	require.NotContains(t, frame.text, "6 Example Street", "future charges must not participate")
 	require.Equal(t, "15.01", frame.value)
 	key(tcell.KeyCtrlU, 0)
@@ -338,16 +355,19 @@ func registryTestTerminal(t *testing.T, books *Books, start func(*terminal)) (te
 	ui := &terminal{app: app, books: books}
 	frames := make(chan terminalFrame, 100)
 	app.SetAfterDrawFunc(func(_ tcell.Screen) {
-		var text strings.Builder
+		var text, invisible strings.Builder
 		width, height := screen.Size()
 		for y := 0; y < height; y++ {
 			for x := 0; x < width; x++ {
-				r, _, _, _ := screen.GetContent(x, y)
+				r, _, style, _ := screen.GetContent(x, y)
 				text.WriteRune(r)
+				if fg, bg, _ := style.Decompose(); r != ' ' && fg != tcell.ColorDefault && fg == bg {
+					invisible.WriteRune(r)
+				}
 			}
 			text.WriteByte('\n')
 		}
-		frames <- terminalFrame{text: text.String()}
+		frames <- terminalFrame{text: text.String(), invisibleText: invisible.String()}
 	})
 	start(ui)
 	done := make(chan error, 1)
