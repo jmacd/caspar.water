@@ -3,9 +3,11 @@
 # Serves the site-staging build directly at the vhost root.
 
 import /etc/caddy/analytics-global.caddy
+import /etc/caddy/pond-status.caddy
 
 http://watershop.casparwater.us, http://:80 {
 	import /etc/caddy/analytics-site.caddy
+	import pond-status /var/www/monitor staging
 	# Selfmon dashboard rendered each tick by the watershop-selfmon
 	# pond into /var/www/selfmon/watershop-selfmon/.  handle_path
 	# strips /selfmon so sitegen's base_url=/selfmon/ links resolve.

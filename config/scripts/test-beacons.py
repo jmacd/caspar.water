@@ -46,6 +46,7 @@ class Beacons(unittest.TestCase):
     auto_https off
 }}
 import "{ROOT / 'config/caddy/beacons.caddy'}"
+import "{ROOT / 'config/caddy/pond-status.caddy'}"
 http://127.0.0.1:{self.port} {{
     log ordinary {{
         output file "{self.work}/access.log"
@@ -53,6 +54,7 @@ http://127.0.0.1:{self.port} {{
     }}
     import analytics-beacons site-a /_analytics/a/view "{self.work}/a"
     import analytics-beacons site-b /_analytics/b/view "{self.work}/b"
+    import pond-status "{self.work}/monitor" prod
     handle {{
         root * "{self.work}/www"
         try_files {{path}} {{path}}.html {{path}}/
@@ -106,6 +108,24 @@ http://127.0.0.1:{self.port} {{
             "User-Agent": "private-user-agent",
             "Authorization": "Bearer private-authorization",
         })
+
+    def test_live_status_ignores_build_snapshot_except_for_site_build(self):
+        source = self.work / "monitor/septic-prod"
+        source.mkdir(parents=True)
+        snapshot = self.work / "www/pond-status"
+        for pond in ("site", "septic"):
+            (snapshot / pond).mkdir(parents=True)
+            (snapshot / pond / "status.json").write_text("build snapshot")
+        for payload in ("first report", "next report"):
+            (source / "status.json").write_text(payload)
+            code, data, headers = self.request("GET", "/pond-status/septic/status.json")
+            self.assertEqual((code, data, headers["Cache-Control"]), (200, payload.encode(), "no-store"))
+        (source / "status.json").unlink()
+        self.assertEqual(self.request("GET", "/pond-status/septic/status.json")[0], 404)
+        self.assertEqual(self.request("GET", "/pond-status/site/status.json")[:2], (200, b"build snapshot"))
+        (self.work / "monitor/site-prod").mkdir()
+        (self.work / "monitor/site-prod/run.json").write_text("failed run")
+        self.assertEqual(self.request("GET", "/pond-status/site/run.json")[:2], (200, b"failed run"))
 
     def records(self, relative, count):
         path = self.work / relative

@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish production pond statuses independently of site builds
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/www/monitor
+ExecStart=%h/watertown/config/scripts/sync-prod-status.sh cloud:watertown/www/monitor/
+TimeoutStartSec=2min

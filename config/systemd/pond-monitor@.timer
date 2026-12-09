@@ -1,0 +1,9 @@
+[Unit]
+Description=Reevaluate the Watertown monitor for %i every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

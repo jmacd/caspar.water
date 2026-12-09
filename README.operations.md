@@ -711,6 +711,29 @@ file; the next tick ingests from the same offset:
 tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 ```
 
+### Status freshness and failed runs
+
+The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
+last evaluation against committed data. Water, septic and Noyo publish after
+each commit, and `pond-monitor@<instance>.timer` reevaluates the last commit
+every five minutes with `run-monitor.sh`, independently of producer ticks.
+Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
+`run.json` is written by systemd after the service exits, including image-pull,
+ingest and maintenance failures. The first failure alarms until the next
+successful run. Neither publishing a report nor finishing a run changes the
+sensor observations. A stopped schedule leaves the timestamps unchanged.
+
+Staging serves these files directly from `/var/www/monitor`. On Watershop,
+`pond-prod-status.timer` copies only the three producer reports and four run
+outcomes to the cloud host every five minutes, independently of `site-prod`.
+Inspect `journalctl --user -u pond-prod-status.service` for transfer failures.
+The `Site build` check still describes the published pages.
+
+Roll out a Watertown image supporting `pond run --read-only` before applying
+the Watershop configuration for each tier. For production, wait for
+`pond-prod-status.service` to succeed, then apply `terraform/station/cloud`
+to switch Caddy from build snapshots to the live files at the same URLs.
+
 ### Production generation cutover
 
 Do not use `reset_instances` for production. Terraform rejects production

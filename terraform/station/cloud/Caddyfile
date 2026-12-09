@@ -1,7 +1,9 @@
 # First-party analytics beacon snippet, installed from config/caddy/beacons.caddy.
 import /etc/caddy/beacons.caddy
+import /etc/caddy/pond-status.caddy
 
 casparwater.us {
+	import pond-status /home/jmacd/watertown/www/monitor prod
 	# Beacons are appended to per-site logs read by the analytics-prod pond.
 	import analytics-beacons caspar-prod /_analytics/caspar/view /var/log/caddy/beacons/prod/caspar
 	import analytics-beacons noyo-prod /_analytics/noyo/view /var/log/caddy/beacons/prod/noyo

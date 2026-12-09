@@ -171,6 +171,43 @@ class SitePublication(unittest.TestCase):
         self.assertEqual((current / "index.html").read_text(), "previous\n")
         self.assertEqual(len(list(self.www.glob("build-*"))), 3)
 
+    def test_first_failure_and_recovery_leave_sensor_evidence_untouched(self):
+        directory = self.root / "monitor/septic-staging"
+        evidence = (directory / "status.json").read_bytes()
+        for result, code, status, state in [
+            ("exit-code", "exited", "3", "alarm"), ("success", "exited", "0", "healthy"),
+            ("signal", "killed", "TERM", "alarm"),
+        ]:
+            subprocess.run(["python3", ROOT / "config/scripts/record-run.py", directory], env={
+                **os.environ, "SERVICE_RESULT": result, "EXIT_CODE": code, "EXIT_STATUS": status,
+            }, check=True)
+            self.assertEqual(json.loads((directory / "run.json").read_text())["state"], state)
+            self.assertEqual((directory / "status.json").read_bytes(), evidence)
+
+    def test_prod_sync_replaces_live_files_without_a_build(self):
+        monitor = self.root / "monitor"
+        remote = self.root / "cloud-monitor"
+        for pond in PONDS:
+            directory = monitor / f"{pond}-prod"
+            directory.mkdir()
+            for name in ("status.json", "run.json", "private.log"):
+                (directory / name).write_text(name)
+
+        def sync():
+            return subprocess.run(["bash", ROOT / "config/scripts/sync-prod-status.sh", remote],
+                                  cwd=monitor, capture_output=True, text=True)
+
+        result = sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((remote / "site-prod/status.json").exists())
+        self.assertFalse(any(remote.rglob("private.log")))
+        self.assertFalse((remote / "water-staging").exists())
+        (monitor / "water-prod/status.json").write_text("fresh")
+        (monitor / "septic-prod/run.json").unlink()
+        self.assertNotEqual(sync().returncode, 0)
+        self.assertEqual((remote / "water-prod/status.json").read_text(), "fresh")
+        self.assertFalse((remote / "septic-prod/run.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,6 +163,10 @@ locals {
   selfmon_instance_names = [for n in local.instance_names :
     n if lookup(local.instances[n], "selfmon", false)
   ]
+  # Producer ponds whose monitor pond-monitor@ reevaluates between commits.
+  monitor_instance_names = [for n in local.container_instance_names :
+    n if contains(["water", "septic", "noyo"], split("-", n)[0])
+  ]
   instance_volumes = {
     for name, instance in local.instances :
     name => lookup(instance, "volume", "pond-${name}")
@@ -470,6 +474,8 @@ resource "null_resource" "watershop" {
         "cp ${local.base_dir}/config/systemd/pond-selfmon-update@.timer ${local.home}/.config/systemd/user/",
         "cp ${local.base_dir}/config/systemd/pond-email-report@.service ${local.home}/.config/systemd/user/",
         "cp ${local.base_dir}/config/systemd/pond-email-report@.timer ${local.home}/.config/systemd/user/",
+        "cp ${local.base_dir}/config/systemd/pond-prod-status.service ${local.base_dir}/config/systemd/pond-prod-status.timer ${local.home}/.config/systemd/user/",
+        "cp ${local.base_dir}/config/systemd/pond-monitor@.service ${local.base_dir}/config/systemd/pond-monitor@.timer ${local.home}/.config/systemd/user/",
         # Drop ONLY units whose instance name is no longer in the
         # configured set (e.g. retired watershop-selfmon-{staging,prod}
         # split).  Configured-but-not-deployed instances (e.g. -prod
@@ -487,6 +493,9 @@ resource "null_resource" "watershop" {
           ],
           [for name in local.selfmon_instance_names :
             "systemctl --user stop pond-selfmon@${name}.timer pond-selfmon@${name}.service 2>/dev/null || true"
+          ],
+          [for name in local.monitor_instance_names :
+            "systemctl --user stop pond-monitor@${name}.timer pond-monitor@${name}.service 2>/dev/null || true"
           ],
           [for name in local.container_instance_names :
             "systemctl --user stop pond-email-report@${name}.timer pond-email-report@${name}.service 2>/dev/null || true"
@@ -517,6 +526,7 @@ resource "null_resource" "watershop" {
           "cp ${local.base_dir}/timers/${lookup(local.instances[name], "selfmon", false) ? "pond-selfmon" : "pond"}@${name}.timer ${local.home}/.config/systemd/user/"
         ])),
         "systemctl --user daemon-reload",
+        var.deploy_production ? "systemctl --user stop pond-prod-status.timer pond-prod-status.service" : ":",
       ],
       var.staging_analytics_enabled && var.deploy_staging ? concat(
         ["${local.base_dir}/config/scripts/install-caddy.sh"],
@@ -727,6 +737,11 @@ resource "null_resource" "watershop" {
         : "systemctl --user enable --now pond@${name}.timer"
         if !startswith(name, "site-")
       ],
+      [for name in local.monitor_instance_names :
+        endswith(name, "-prod") && !var.activate_production_timers
+        ? "systemctl --user disable --now pond-monitor@${name}.timer 2>/dev/null || true"
+        : "systemctl --user enable --now pond-monitor@${name}.timer"
+      ],
       [for name in local.selfmon_instance_names :
         "systemctl --user enable --now pond-selfmon@${name}.timer"
       ],
@@ -754,6 +769,9 @@ resource "null_resource" "watershop" {
         : "systemctl --user disable --now pond-email-report@${name}.timer 2>/dev/null || true"
         if startswith(name, "site-")
       ],
+      var.deploy_production ? [
+        "systemctl --user ${var.activate_production_timers ? "enable" : "disable"} --now pond-prod-status.timer"
+      ] : [],
     )
   }
 
@@ -767,6 +785,7 @@ resource "null_resource" "watershop" {
     inline = [
       "set -e",
       "sudo install -d -o caddy -g caddy -m 0755 /var/log/caddy",
+      "sudo install -o root -g root -m 0644 ${local.base_dir}/config/caddy/pond-status.caddy /etc/caddy/pond-status.caddy",
       var.staging_analytics_enabled ? "sudo install -o root -g root -m 0644 ${local.base_dir}/config/caddy/beacons.caddy /etc/caddy/beacons.caddy" : ":",
       var.staging_analytics_enabled ? "printf '%s\\n' 'import /etc/caddy/beacons.caddy' > /tmp/analytics-global.caddy; printf '%s\\n' 'import analytics-beacons caspar-staging /_analytics/caspar/view /var/log/caddy/beacons/staging/caspar' 'import analytics-beacons noyo-staging /_analytics/noyo/view /var/log/caddy/beacons/staging/noyo' 'handle_path /analytics/* {' 'root * ${local.base_dir}/www/analytics-staging/current' 'header Cache-Control no-cache' 'file_server' '}' > /tmp/analytics-site.caddy" : "printf '' > /tmp/analytics-global.caddy; printf '' > /tmp/analytics-site.caddy",
       "sudo install -o root -g root -m 0644 /tmp/analytics-global.caddy /etc/caddy/analytics-global.caddy",
