@@ -90,17 +90,26 @@ At the start of any turn that will touch git, the agent first **reports state**:
 which branch each repo of the pair is on, and whether each is behind its
 `origin/main`. The human always sees where things stand before anything is modified.
 
-## 6. History hygiene
+## 6. History, PRs, change discipline and validation
 
-- **Never** `git amend` or `git rebase`. Reconcile diverged branches by **merging**
-  from origin (`git merge origin/main`), never by rewriting history.
-- The **human merges PRs**. The agent opens/pushes branches and leaves merging to the
-  human.
+Follow `watertown/AGENTS.md` §2–§4 in both repos of the pair. That file is the
+single owner of these rules.
 
-## 7. Quick checklist for agents
+## 7. Rules for caspar.water only
+
+- **Every `config/` change is a production change.** Every Watershop apply
+  pushes all of `config/`, and staging and production share `run.sh`. Order
+  cross-repo rollouts explicitly; an image must be published before
+  configuration that depends on it is applied.
+- caspar.water squash-merges like Watertown, so its PR descriptions also list
+  each concern with one line.
+
+## 8. Quick checklist for agents
 
 - [ ] Am I inside the intended pair directory (not a sibling clone)? 
 - [ ] Did I report current branch state before touching git?
 - [ ] Am I working on the already-checked-out branch (not creating one)?
 - [ ] Did I avoid amend/rebase and any silent submodule-pointer bump?
-- [ ] Am I leaving the PR merge to the human?
+- [ ] Does each commit carry one concern, with its contract stated?
+- [ ] Are all required checks green, with any failure diagnosed?
+- [ ] Am I leaving PR creation and merging to the human?
