@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,25 +75,25 @@ func TestBillingChecksRecognitionAndCadence(t *testing.T) {
 
 func TestBillingOperatorMixedChecks(t *testing.T) {
 	b := checkOperatorFixture(t)
-	const journal = `2021-03-31 Electric company | March open fee
-    ; service-month: 2021-03
+	const journal = `2021-03-31 Electric company
     Expense:615.000:Utility  $175
     Liability:241.000:Treatment  $-175
 
-2021-04-29 Electric company | Two service months, one payment
+2021-04-29 Electric company
     Bank:131.200:Checking  $-400
     Expense:615.000:Utility  $225  ; service-month: 2021-04
-    Liability:241.000:Treatment  $175  ; service-month: 2021-03
+    Liability:241.000:Treatment  $175
 
-2021-04-30 Electric company | Emergency inspection Apr 2021
-    Expense:615.000:Utility  $42  ; operator-extra: yes
+2021-04-30 Electric company
+    Expense:615.000:Utility  $42  ; operator-extra: yes, service-month: 2021-04
     Equity:218.000:Owner  $-42
 
-2021-05-31 Electric company | May 2021
+2021-05-31 Electric company
+    ; service-month: 2021-05
     Expense:615.000:Utility  $81
     Liability:241.000:Treatment  $-81
 
-2021-06-07 Electric company | May 2021
+2021-06-07 Electric company
     Liability:241.000:Treatment  $81
     Bank:131.200:Checking  $-81
 `
@@ -106,15 +107,21 @@ func TestBillingOperatorMixedChecks(t *testing.T) {
 	}
 	r := read(journal)
 	require.True(t, r.ready(), r.String())
-	require.Contains(t, r.String(), "Yes | 2021-03 | Prior service")
+	require.Contains(t, r.String(), "Yes | Operator payments and payable")
 	require.Contains(t, r.String(), "owner-paid")
-	require.Contains(t, r.String(), "Open at cutoff: $81.00; after recorded follow-up: $0.00")
-	r = read(strings.Replace(journal, "Liability:241.000:Treatment  $81\n    Bank", "Expense:615.000:Utility  $81\n    Bank", 1))
+	require.Contains(t, r.String(), "owed at opening: $175.00; at cutoff: $81.00; after recorded follow-up: $0.00")
+	r = read(strings.Replace(journal, "Liability:241.000:Treatment  $81\n    Bank", "Expense:615.000:Utility  $81  ; service-month: 2021-05\n    Bank", 1))
 	require.False(t, r.ready())
-	require.Contains(t, r.String(), "No | 2021-05 | Operator payment")
+	require.Contains(t, r.String(), "No | Operator payments and payable")
 	require.Contains(t, r.String(), "expense posted after cutoff")
-	r = read(strings.Replace(journal, "  ; service-month: 2021-03\n\n2021-04-30", "\n\n2021-04-30", 1))
-	require.Contains(t, r.String(), "Month unclear")
+	r = read(strings.Replace(journal, "; service-month: 2021-04\n", "; April 2021\n", 1))
+	require.Contains(t, r.String(), "Expected one explicit service-month")
+	require.Empty(t, r.missing, "do not draft duplicate charges while an expense is untagged")
+	require.False(t, r.ready())
+	// Untagged clearings use the opening payable and must not overdraw it,
+	// even if a subsequent accrual brings the final balance back into credit.
+	r = read(strings.NewReplacer("$-400", "$-401", "Treatment  $175\n", "Treatment  $176\n").Replace(journal))
+	require.Contains(t, r.String(), "Payable debits exceed available credits by $1.00 on 2021-04-29")
 	require.False(t, r.ready())
 	// A later payment already debiting the payable is not another charge.
 	first, rest, _ := strings.Cut(journal, "2021-05-31")
@@ -122,19 +129,35 @@ func TestBillingOperatorMixedChecks(t *testing.T) {
 	r = read(first + "2021-06-07" + later)
 	require.Contains(t, r.missing, "2021-05", "offer to draft a supported missing accrual")
 	require.False(t, r.ready())
+
+	const combined = `2021-05-31 Electric company
+    Expense:615.000:Utility  $175  ; service-month: 2021-04
+    Expense:615.000:Utility  $225  ; service-month: 2021-05
+    Bank:131.200:Checking  $-400
+`
+	r = read(combined)
+	require.True(t, r.ready(), r.String())
+	r = read(strings.NewReplacer(
+		"Electric company\n", "Electric company | April and May 2021\n    ; service-month: 2021-04\n",
+		"$175  ; service-month: 2021-04", "$175",
+	).Replace(combined))
+	require.False(t, r.ready(), "a header tag cannot attribute one of two expense lines")
+	require.Contains(t, r.String(), "Expected one explicit service-month")
+	r = read(strings.Replace(combined, "service-month: 2021-04", "service-month: 2021-04, service-month: 2021-05", 1))
+	require.False(t, r.ready(), "two months on a single expense do not allocate its amount")
 }
 
 func TestBillingOperatorLinkedCheckIsNotAnAccrual(t *testing.T) {
 	b, st, _ := statementFixture(t)
 	b.Config.BillingChecks = &BillingCheckSettings{Operator: &OperatorCheck{Payee: "Electric company", Expense: "Expense:615.000:Utility", Payable: "Liability:241.000:Treatment", FollowupDays: 30}}
 	tx := fmt.Sprintf(`2021-03-31 Electric company | Service Mar 2021
-    Expense:615.000:Utility  $12.34
+    Expense:615.000:Utility  $12.34  ; service-month: 2021-03
     Liability:241.000:Treatment  $-12.34
 
 2021-04-05 Electric company | Service Mar 2021
     ; bank-row: %s
     ; bank-description: %s
-    Expense:615.000:Utility  $12.34
+    Expense:615.000:Utility  $12.34  ; service-month: 2021-03
     Liability:241.000:Treatment  $-12.34
 `, st.key(1), descriptionKey(st.Rows[1].Description))
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(tx), 0600))
@@ -143,9 +166,9 @@ func TestBillingOperatorLinkedCheckIsNotAnAccrual(t *testing.T) {
 	r, err := b.localReadiness(billingSpan{"2021-03-01", "2021-03-31"}, txs)
 	require.NoError(t, err)
 	require.Contains(t, r.String(), "Yes | 2021-03 | Operator coverage")
-	require.Contains(t, r.String(), "No | 2021-03 | Operator payment")
+	require.Contains(t, r.String(), "No | Operator payments and payable")
 	require.Contains(t, r.String(), "journal bank posting is $0.00")
-	require.Contains(t, r.String(), "Open at cutoff: $12.34; after recorded follow-up: $12.34")
+	require.Contains(t, r.String(), "at cutoff: $12.34; after recorded follow-up: $24.68", "show the actual posted payable, including the erroneous second credit")
 	settlement := r.Checks[len(r.Checks)-1]
 	yes := readinessAnswer{Key: settlement.Key, Answer: checkYes}
 	for _, id := range settlement.Refs {
@@ -191,6 +214,7 @@ func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
 		var in struct {
 			Questions []readinessQuestion
 			Postings  []operatorFact
+			Payable   operatorBalance
 		}
 		if err := json.Unmarshal([]byte(msg.Messages[1].Content), &in); err != nil {
 			t.Error(err)
@@ -198,6 +222,10 @@ func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
 		}
 		if len(in.Postings) != 1 || in.Postings[0].Amount != "17.83" || in.Postings[0].Flow != "accrued" {
 			t.Errorf("unexpected scoped evidence: %+v", in.Postings)
+			return
+		}
+		if in.Payable.AtCutoff != "$17.83" || strings.Contains(msg.Messages[1].Content, "Treatment operator accrual") {
+			t.Error("AI should receive tagged months and the payable balance, not transaction memos")
 			return
 		}
 		resp := readinessResponse{}
@@ -255,4 +283,95 @@ func TestBillingChecksPageBlocksPost(t *testing.T) {
 	f = key(tcell.KeyRune, 'd')
 	require.Contains(t, f.text, "Amount supported by invoice")
 	require.Empty(t, read(t, b.Config.ManualJournal))
+}
+
+func TestBillingOperatorAccrualWithSupplies(t *testing.T) {
+	b := checkOperatorFixture(t)
+	const journal = `account Expense:615.001:Chlorine
+2021-05-01 Journal | Treatment accrual
+    Expense:615.001:Chlorine  $40
+    Expense:615.000:Utility  $160  ; service-month: 2021-04
+    Liability:241.000:Treatment  $-200
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	txs, err := b.transactions(b.Config.Journal)
+	require.NoError(t, err)
+	r, err := b.localReadiness(billingSpan{"2021-04-01", "2021-05-01"}, txs)
+	require.NoError(t, err)
+	require.Len(t, r.Facts, 1, "supplies are not another service charge")
+	require.Equal(t, "2021-04", r.Facts[0].Month)
+	require.Equal(t, "160.00", r.Facts[0].Amount)
+	require.Equal(t, "accrued", r.Facts[0].Flow)
+	require.Contains(t, r.Facts[0].Funding, "$40.00 Expense:615.001:Chlorine")
+	require.Equal(t, "$200.00", r.payable.AtCutoff)
+	require.Contains(t, r.String(), "Yes | 2021-04 | Operator coverage: 1 regular service expense")
+	require.Contains(t, r.String(), "Yes | Operator payments and payable")
+}
+
+func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
+	b := checkOperatorFixture(t)
+	const journal = `2021-04-01 Electric company
+    Expense:615.000:Utility  $175  ; service-month: 2021-03
+    Equity:218.000:Owner    $-175
+
+2021-05-01 Electric company | Accrual
+    Equity:218.000:Owner  $40
+    Expense:615.000:Utility  $160  ; service-month: 2021-04
+    Liability:241.000:Treatment  $-200
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	txs, err := b.transactions(b.Config.Journal)
+	require.NoError(t, err)
+	span := billingSpan{"2021-03-01", "2021-05-31"}
+	r, err := b.localReadiness(span, txs)
+	require.NoError(t, err)
+	var questions []readinessQuestion
+	var response readinessResponse
+	for _, c := range r.Checks {
+		if len(c.Refs) == 0 {
+			continue
+		}
+		q := readinessQuestion{Key: c.Key, Refs: c.Refs}
+		a := readinessAnswer{Key: c.Key, Answer: checkYes}
+		for _, ref := range c.Refs {
+			a.Citations = append(a.Citations, readinessCitation{ref, r.Facts[ref-1].Flow})
+		}
+		questions = append(questions, q)
+		response.Answers = append(response.Answers, a)
+	}
+	require.NoError(t, r.applyAnswers(questions, response))
+	t.Setenv("NO_COLOR", "")
+	var app *tview.Application
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.closePeriodPreviewAt(&billingClosePlan{span: span, readiness: r}, ui.menu, ui.menu, "4")
+	})
+	require.Contains(t, frame.text, "passed hidden")
+	require.Contains(t, frame.text, "One tagged operator charge: 2/3 months")
+	require.NotContains(t, frame.text, "2021-03 | Operator coverage")
+	table := app.GetFocus().(*tview.Table)
+	require.Equal(t, checkNo, table.GetCell(1, 0).Text)
+	require.Equal(t, checkNo, table.GetCell(2, 0).Text)
+	require.Equal(t, checkReview, table.GetCell(3, 0).Text)
+	no, _, _ := table.GetCell(2, 0).Style.Decompose()
+	review, _, _ := table.GetCell(3, 0).Style.Decompose()
+	require.NotEqual(t, no, review)
+	key(tcell.KeyDown, 0) // Select the period settlement, not the missing May expense.
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "AI review: Yes (does not override the local finding)")
+	require.Contains(t, frame.text, "Service month: 2021-04")
+	require.Contains(t, frame.text, "$40.00  Equity:218.000:Owner")
+	require.Contains(t, frame.text, "$160.00  Expense:615.000:Utility")
+	require.Contains(t, frame.text, "$200.00  Liability:241.000:Treatment")
+	require.Less(t, strings.Index(frame.text, "O2  2021-05-01"), strings.Index(frame.text, "O1  2021-04-01"))
+	key(tcell.KeyEscape, 0)
+	frame = key(tcell.KeyRune, 'v')
+	require.Contains(t, frame.text, "all checks")
+	require.Equal(t, checkYes, table.GetCell(4, 0).Text)
+	yes, _, _ := table.GetCell(4, 0).Style.Decompose()
+	require.NotEqual(t, no, yes)
+	require.NotEqual(t, review, yes)
+	frame = key(tcell.KeyRune, 'p')
+	require.NotContains(t, frame.text, "Post reviewed charges", "viewing evidence cannot bypass the posting gate")
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }

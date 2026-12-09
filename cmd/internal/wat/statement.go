@@ -1145,6 +1145,16 @@ func (d *Draft) checkStatement(tx journalTransaction) error {
 		return nil
 	}
 	source := d.statement
+	if d.revision != nil {
+		// Finish can lock an open draft without changing any journal bytes.
+		checkpoint, err := d.books.loadCheckpoint(source.statement)
+		if err != nil {
+			return err
+		}
+		if checkpoint != nil {
+			return fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s", checkpoint.Period.Start, checkpoint.Period.End)
+		}
+	}
 	row := source.statement.Rows[source.index]
 	for name, expected := range map[string]string{
 		"bank-row": source.statement.key(source.index), "bank-description": descriptionKey(row.Description),

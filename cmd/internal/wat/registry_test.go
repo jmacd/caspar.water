@@ -646,7 +646,11 @@ func TestServicePaymentSplitsAndRetainsReconciliationLock(t *testing.T) {
 	}
 	require.Equal(t, before[0].Date, after[0].Date)
 	require.Len(t, after[0].Postings, 3)
+	pending, _, err := books.ServicePaymentDraft(receiptID, []string{"S-0001=75", "S-0002=25"})
+	require.NoError(t, err)
 	require.NoError(t, books.FinishReconciliation(statement))
+	_, err = pending.Save()
+	require.ErrorContains(t, err, "locked by finished bank reconciliation")
 	_, _, err = books.ServicePaymentDraft(receiptID, []string{"S-0001=100"})
 	require.ErrorContains(t, err, "locked by finished bank reconciliation")
 }

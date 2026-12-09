@@ -245,6 +245,17 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 }
 
 func TestStatementSplitDepositByPayer(t *testing.T) {
+	for _, tc := range []struct{ name, savedCredit string }{
+		{"new", ""},
+		{"reopen owner cash", "Equity:218.000:Owner"},
+		{"replace existing receivable credit", "Asset:141.000:Accounts:S-0005"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testStatementSplitDepositByPayer(t, tc.savedCredit) })
+	}
+}
+
+func testStatementSplitDepositByPayer(t *testing.T, savedCredit string) {
+	t.Helper()
 	styles := tview.Styles
 	applyTUITheme()
 	t.Cleanup(func() { tview.Styles = styles })
@@ -277,6 +288,19 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 	require.NoError(t, err)
 	entry.Payee, entry.Description, entry.Reference = "Deposit", "Combined receipt", "Slip 7"
 	entry.Postings[1].Account = "Equity:218.000:Owner"
+	title := "Statement row 1/3 - UNSAVED"
+	if savedCredit != "" {
+		entry.Postings[1].Account = savedCredit
+		_, err = d.Preview(entry)
+		require.NoError(t, err)
+		_, err = d.Save()
+		require.NoError(t, err)
+		id := d.id
+		d, entry, err = books.EditStatementDraft(statement, 0)
+		require.NoError(t, err)
+		require.Equal(t, id, d.id)
+		title = "Revise existing transaction - UNSAVED"
+	}
 	journal := bankJournal(t, books, statement.BankAccount)
 	before := read(t, journal)
 	frame, key := registryTestTerminal(t, books, func(ui *terminal) {
@@ -289,6 +313,8 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 		}
 	}
 	require.Contains(t, frame.text, "F6 Split deposit by payer")
+	require.Contains(t, key(tcell.KeyF5, 0).text, "Use F6")
+	key(tcell.KeyEnter, 0)
 	frame = key(tcell.KeyF6, 0)
 	require.Empty(t, frame.invisibleText, "all payer names, placeholders and actions must be visible without selection")
 	require.Contains(t, frame.text, "First payer")
@@ -302,7 +328,8 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 	require.Contains(t, frame.text, "Entered: $20.00 | Left to assign: $80.00")
 	require.Empty(t, frame.invisibleText, "typed amounts must remain visible")
 	require.Contains(t, key(tcell.KeyRune, '0').text, "Over by: $100.00")
-	require.Contains(t, key(tcell.KeyEscape, 0).text, "Equity:218.000:Owner")
+	require.Contains(t, key(tcell.KeyEscape, 0).text, entry.Postings[1].Account)
+	require.Equal(t, before, read(t, journal))
 	require.Contains(t, key(tcell.KeyF6, 0).text, "Second payer")
 	typeIn("60.01")
 	frame = key(tcell.KeyF2, 0)
@@ -333,7 +360,7 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 	key(tcell.KeyF2, 0)
 	key(tcell.KeyTab, 0)
 	frame = key(tcell.KeyEnter, 0)
-	require.Contains(t, frame.text, "Statement row 1/3 - UNSAVED")
+	require.Contains(t, frame.text, title)
 	require.NotContains(t, frame.text, "Equity:218.000:Owner")
 	require.Equal(t, before, read(t, journal))
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved and validated")
@@ -342,6 +369,8 @@ func TestStatementSplitDepositByPayer(t *testing.T) {
 		require.Contains(t, written, want)
 	}
 	require.Equal(t, 1, strings.Count(written, "bank-row:"))
+	require.Equal(t, 1, strings.Count(written, "; id: "+d.id))
+	require.Equal(t, 1, strings.Count(written, statement.BankAccount+"  $100.00"))
 	for i, want := range []string{"-14.00", "-16.01", "-15.00", "-15.00", "-39.99"} {
 		require.Contains(t, written, r.Registry.Services[i].ReceivableAccount+"  $"+want)
 	}

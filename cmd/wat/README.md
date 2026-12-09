@@ -548,7 +548,10 @@ For a complete command sequence, see [Post the first irregular bill](#post-the-f
 #### Ready to bill?
 
 With billing checks configured, **4 — Ready to bill?** in the close preview
-shows **Yes / No / Needs review** and the postings behind each result.
+lists **No** and **Needs review** findings first, with passed checks counted
+but hidden. Use **Up/Down** and **Enter** to inspect the selected check's
+local decision, AI verdict (if any), and relevant postings. **Esc** returns
+to the list; **V** shows or hides the passed checks.
 Allocations still open on page 1. Posting and exporting an assessment journal
 are blocked unless **every** configured check is Yes. A blocked plain preview
 contains comments only. Checks do not change amounts or previously posted bills.
@@ -575,7 +578,7 @@ billing_checks:
     owner_paid: Equity:218.402:Owner:Cash
     followup_days: 62
     coverage_condition: Was this month's service recognized once by cutoff?
-    settlement_condition: Was service paid directly or accrued, with any later payment clearing the payable?
+    settlement_condition: Was service paid directly or accrued, and do repayments reduce the running operator payable?
 ```
 
 `regular_from` anchors six-month closes. Earlier periods use their actual
@@ -585,15 +588,28 @@ too. Wat checks bank-linked entries against the original statement row. Later
 entries within `followup_days` can establish settlement or reveal a duplicate
 expense; they **never** increase the earlier bill's pool.
 
-Wat uses an explicit month in a memo (e.g. `May 2022`) or a
-`service-month: YYYY-MM` tag, not the check date or number. For a combined
-payment, label the postings separately. For example:
+Only the **operator expense** needs `service-month: YYYY-MM`. Wat does not
+read the month from a memo, check number, or payment date. If there is just
+one operator expense line, a transaction-level tag can supply its month.
+If a check covers two new monthly expenses, split them into two expense
+lines and tag each with its own month.
+
+A single operator bill can include supplies: a $160 tagged service expense
+and a $40 chlorine expense may credit the treatment payable for $200.
+Only the $160 line counts toward operator coverage. The chlorine stays in
+its own expense account and needs no service-month tag.
+
+A **payment that clears the payable needs no month tag**. Wat checks the
+opening payable, the balance at cutoff, and subsequent activity through the
+follow-up date. A debit balance (more cleared than accrued) is flagged; a
+remaining credit balance is an amount still owed. For example, this check
+pays for May service and clears $175 of earlier debt:
 
 ```journal
-2022-05-31 Example Operator | Combined payment
+2022-05-31 Example Operator
     Bank:131.200:Checking            $-400.00
     Expense:650.200:Operations:Operator   $225.00  ; service-month: 2022-05
-    Liability:231.001:Payable:Treatment   $175.00  ; service-month: 2022-04
+    Liability:231.001:Payable:Treatment   $175.00
 ```
 
 A separately documented extra expense can carry `operator-extra: yes` on
@@ -604,6 +620,7 @@ not substitute for the regular fee.
 the operator questions and relevant posting facts to the configured statement
 model. `billing checks --ai` explicitly requests the same review from the CLI
 (use `bash wat/run.sh billing checks ... --ai` for the configured Azure login).
+Wat sends structured posting facts and payable totals, not memo text.
 Wat accepts only verdicts citing the supplied evidence; an AI Yes cannot
 override a missing expense or a mismatched bank row. Operator checks stay
 pending without a verified response. The response is cached privately under
@@ -775,8 +792,12 @@ receipts before recording any adjustment to an account's balance.
 
 ### Allocate an existing deposited payment
 
-For a **new statement deposit**, keep the bank payee (for example, `Deposit`)
+For a **new or reopened statement deposit**, keep the bank payee (for example, `Deposit`)
 and press **F6 — Split deposit by payer** anywhere in the transaction form.
+If it is already recorded with a single nonbank credit, reopen that same
+row rather than creating another deposit. F6 revises the original entry;
+the balances shown exclude that entry's old credit. **F5** is for spreading
+prepaid expenses over time, not for splitting receipts.
 Type the amount received in the **Amount paid** field under each payer's
 name, leaving everyone else blank. **Left to assign** counts down from the
 bank deposit as you type; it is not the payer's outstanding balance.

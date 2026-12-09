@@ -160,9 +160,9 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 	journal.SetBorder(true).SetTitle(" Full worksheet and proposed journal | NOT POSTED ")
 	pages := tview.NewPages().AddPage("1", table, true, true).
 		AddPage("2", closeExpenseTable(p), true, false).AddPage("3", journal, true, false)
+	var show func()
 	if p.readiness != nil {
-		checks := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetText(p.readiness.String())
-		checks.SetBorder(true).SetTitle(" Ready to bill? | 4 ")
+		checks := ui.readinessTable(p.readiness, func() { show() })
 		pages.AddPage("4", checks, true, false)
 		pages.SwitchToPage(page)
 		if p.readiness.ready() {
@@ -170,14 +170,26 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		} else {
 			summary += "\nPosting blocked: review billing checks (4). Every check must be Yes."
 		}
+		var tagged, months int
+		for _, c := range p.readiness.Checks {
+			if strings.HasSuffix(c.Key, "/coverage") {
+				months++
+				if c.regularCharges == 1 {
+					tagged++
+				}
+			}
+		}
+		if months > 0 {
+			summary += fmt.Sprintf(" | One tagged operator charge: %d/%d months", tagged, months)
+		}
 	}
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(tview.NewTextView().SetText(summary), strings.Count(summary, "\n")+1, 0, false).AddItem(pages, 0, 1, true)
 	title := fmt.Sprintf("Billing preview: %s through %s | NOT POSTED", p.span.first, p.span.last)
-	show := func() {
+	show = func() {
 		hint := "1 Allocations | 2 Included vs outside | 3 Worksheet & journal | PgUp/PgDn Scroll | Esc Edit terms | P Post..."
 		if p.readiness != nil {
-			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On page 4: A Run AI operator review | D Draft missing accrual | PgUp/PgDn Scroll"
+			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On 4: Up/Down Select | Enter Evidence | V Show/hide passed | A AI review | D Draft accrual"
 		}
 		ui.screen(title, body, hint)
 	}

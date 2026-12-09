@@ -281,7 +281,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			form.SetTitle(" Revise existing transaction - UNSAVED ")
 		}
 		navigate := form.GetInputCapture()
-		payerSplit := draft.statement != nil && draft.revision == nil && ui.books.Config.AccountRegistry &&
+		payerSplit := draft.statement != nil && ui.books.Config.AccountRegistry &&
 			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if payerSplit && event.Key() == tcell.KeyF6 {
@@ -294,6 +294,8 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			}
 			if event.Key() == tcell.KeyF5 {
 				switch {
+				case payerSplit:
+					ui.message(" Split deposit ", "Use F6 to split this deposit by payer. F5 spreads a prepaid expense over several months.", showForm)
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
 					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
 				case focus < 5 || focus >= 5+2*len(entry.Postings):

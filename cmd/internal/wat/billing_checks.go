@@ -3,7 +3,7 @@ package wat
 import (
 	"context"
 	"fmt"
-	"regexp"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,18 +76,26 @@ func (c Config) validateBillingChecks() error {
 }
 
 type readinessCheck struct {
-	Key, Month, Condition, Status, Detail string
-	Refs                                  []int `json:",omitempty"`
-	Operator                              bool  `json:"-"`
+	Key, Month, Condition, Status, Detail      string
+	Refs                                       []int `json:",omitempty"`
+	Operator                                   bool  `json:"-"`
+	headline, localStatus, aiStatus, citations string
+	regularCharges                             int
 }
 type operatorFact struct {
-	Ref                                             int
-	Transaction                                     int // local evidence group, not a check number
-	Date, Month, Description, Account, Amount, Flow string
-	Funding                                         string `json:",omitempty"`
-	Problem                                         string `json:",omitempty"`
-	Extra                                           bool   `json:",omitempty"`
-	cents                                           int64
+	Ref                                int
+	Transaction                        int // local evidence group, not a check number
+	Date, Month, Account, Amount, Flow string
+	Description                        string `json:"-"` // optional display text; never evidence of a service month
+	Funding                            string `json:",omitempty"`
+	Problem                            string `json:",omitempty"`
+	Extra                              bool   `json:",omitempty"`
+	cents                              int64
+	touchesPayable                     bool
+	postings                           []string
+}
+type operatorBalance struct {
+	Opening, AtCutoff, FollowupThrough, AtFollowup string
 }
 type billingReadiness struct {
 	span       billingSpan
@@ -98,6 +106,7 @@ type billingReadiness struct {
 	followup   string
 	cachePath  string
 	cacheState fileState
+	payable    *operatorBalance
 }
 
 func (r *billingReadiness) ready() bool {
@@ -120,6 +129,11 @@ func (r *billingReadiness) String() string {
 			fmt.Fprintf(&out, "%s | ", c.Month)
 		}
 		fmt.Fprintf(&out, "%s: %s", c.Condition, c.Detail)
+		if c.aiStatus != "" {
+			fmt.Fprintf(&out, "; AI %s: %s", c.aiStatus, c.citations)
+		} else if r.aiPending && c.localStatus == checkYes {
+			out.WriteString("; local checks passed, awaiting AI judgment")
+		}
 		for _, id := range c.Refs {
 			fmt.Fprintf(&out, " [O%d]", id)
 		}
@@ -133,6 +147,9 @@ func (r *billingReadiness) String() string {
 	}
 	for _, f := range r.Facts {
 		fmt.Fprintf(&out, "O%d  %s  %s  %s  %s  %s", f.Ref, f.Date, f.Amount, f.Account, f.Flow, f.Description)
+		if f.Month != "" {
+			fmt.Fprintf(&out, " | service month: %s", f.Month)
+		}
 		if f.Funding != "" {
 			fmt.Fprintf(&out, " | %s", f.Funding)
 		}
@@ -154,70 +171,30 @@ func monthsInSpan(s billingSpan) []string {
 	return months
 }
 
-var namedServiceMonth = regexp.MustCompile(`(?i)\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+['’]?([0-9]{4}|[0-9]{2})\b`)
-var isoServiceMonth = regexp.MustCompile(`\b[0-9]{4}-(?:0[1-9]|1[0-2])\b`)
-var monthWord = regexp.MustCompile(`(?i)\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b`)
-
-// Dates of checks are not service months. Prefer a posting-specific tag or memo.
-func serviceMonth(tags [][2]string, txTags [][2]string, comment, memo string, mixed bool) string {
-	sets := [][][2]string{tags}
-	if !mixed {
-		sets = append(sets, txTags)
+// A transaction tag can describe a single expense, including in a check
+// that also clears a payable. Multiple expenses must each carry their own tag.
+func expenseServiceMonth(posting, transaction [][2]string, expenseCount int) string {
+	sets := [][][2]string{posting}
+	if expenseCount == 1 {
+		sets = append(sets, transaction)
 	}
+	month := ""
 	for _, set := range sets {
-		if len(set) == 0 {
-			continue
-		}
-		var tagged []string
-		for _, t := range set {
-			if t[0] == "service-month" {
-				tagged = append(tagged, t[1])
-			}
-		}
-		if len(tagged) > 0 {
-			if len(tagged) != 1 {
-				return ""
-			}
-			if _, err := parseBillingMonth(tagged[0]); err != nil {
-				return ""
-			}
-			return tagged[0]
-		}
-	}
-	find := func(text string) string {
-		months := map[string]bool{}
-		for _, pos := range isoServiceMonth.FindAllStringIndex(text, -1) {
-			if strings.HasPrefix(text[pos[1]:], "-") {
+		found := false
+		for _, tag := range set {
+			if tag[0] != "service-month" {
 				continue
-			} // a full payment date is not a service-month label
-			months[text[pos[0]:pos[1]]] = true
-		}
-		named := namedServiceMonth.FindAllStringSubmatch(text, -1)
-		if len(named) != len(monthWord.FindAllString(text, -1)) {
-			return ""
-		} // "April and May 2022" is ambiguous
-		for _, v := range named {
-			m, _ := time.Parse("Jan", strings.ToUpper(v[1][:1])+strings.ToLower(v[1][1:3]))
-			y := v[2]
-			if len(y) == 2 {
-				y = "20" + y
 			}
-			months[fmt.Sprintf("%s-%02d", y, m.Month())] = true
-		}
-		if len(months) == 1 {
-			for m := range months {
-				return m
+			if found || (month != "" && month != tag[1]) {
+				return ""
 			}
+			if _, err := parseBillingMonth(tag[1]); err != nil {
+				return ""
+			}
+			month, found = tag[1], true
 		}
-		return ""
 	}
-	if m := find(comment); m != "" {
-		return m
-	}
-	if mixed {
-		return ""
-	}
-	return find(memo)
+	return month
 }
 
 func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o OperatorCheck) ([]operatorFact, error) {
@@ -245,18 +222,32 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 			continue
 		}
 		net := make([]int64, len(tx.Postings))
-		bankCredits, ownerCredits, payableCredits, otherCredits, debits, components := 0, 0, 0, 0, 0, 0
-		accountPostings := 0
+		bankCredits, ownerCredits, payableCredits, otherCredits, components := 0, 0, 0, 0, 0
+		var expenseDebits, payableCredit int64
+		var nonExpenseDebit string
+		accountPostings, expenseCount := 0, 0
+		touchesPayable := false
 		problem := ""
-		var credits []string
+		var credits, postingLines, companionExpenses []string
 		for i, p := range tx.Postings {
 			n, err := usdAmountsCents(p.Amounts)
 			if err != nil {
 				return nil, fmt.Errorf("operator evidence %s: %w", tx.Date, err)
 			}
 			net[i] = n
+			side, magnitude := "Debit", n
+			if n < 0 {
+				side, magnitude = "Credit", -n
+			}
+			postingLines = append(postingLines, fmt.Sprintf("%-6s %s  %s", side, closeUSD(magnitude), p.Account))
 			if p.Account == o.Expense || p.Account == o.Payable {
 				accountPostings++
+			}
+			if p.Account == o.Expense {
+				expenseCount++
+			}
+			if p.Account == o.Payable {
+				touchesPayable = true
 			}
 			for _, a := range p.Amounts {
 				if presentJSON(a.Cost) || presentJSON(a.CostBasis) {
@@ -275,6 +266,7 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 				switch {
 				case p.Account == o.Payable:
 					payableCredits++
+					payableCredit = -n
 				case p.Account == o.OwnerPaid:
 					ownerCredits++
 				default:
@@ -285,10 +277,20 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 					}
 				}
 			} else if n > 0 {
+				if strings.HasPrefix(p.Account, "Expense:") {
+					expenseDebits, err = addBillingCents(expenseDebits, n)
+					if err != nil {
+						return nil, fmt.Errorf("operator evidence %s: %w", tx.Date, err)
+					}
+					if p.Account != o.Expense {
+						companionExpenses = append(companionExpenses, closeUSD(n)+" "+p.Account)
+					}
+				} else {
+					nonExpenseDebit = p.Account
+				}
 				if _, bank := b.Config.bankAccount(p.Account); bank {
 					problem = "operator payment also debits a bank account; review the transfer"
 				}
-				debits++
 				if p.Account == o.Expense || p.Account == o.Payable {
 					components++
 				}
@@ -330,13 +332,18 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 				funding = "bank"
 			case ownerCredits == 1:
 				funding = "owner"
-			case payableCredits == 1 && debits == 1:
+			case payableCredits == 1 && expenseCount > 0 && nonExpenseDebit == "" && expenseDebits == payableCredit:
 				funding = "payable"
 			}
 		}
 		appendFact := func(f operatorFact) {
 			f.Transaction = ti + 1
+			f.postings = postingLines
+			f.touchesPayable = touchesPayable
 			f.Funding = strings.Join(credits, ", ")
+			if funding == "payable" && len(companionExpenses) > 0 {
+				f.Funding += "; also covers " + strings.Join(companionExpenses, ", ")
+			}
 			facts = append(facts, f)
 		}
 		for i, p := range tx.Postings {
@@ -346,10 +353,13 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 			if p.Account == o.Payable && net[i] < 0 && components > 0 {
 				continue
 			} // described by the expense/accrual
-			f := operatorFact{Date: tx.Date, Month: serviceMonth(p.Tags, tx.Tags, p.Comment, memo, components > 1), Description: strings.Join(strings.Fields(memo+" "+p.Comment), " "), Account: p.Account, Amount: formatCents(net[i]), cents: net[i], Problem: problem}
-			for _, tag := range p.Tags {
-				if tag[0] == "operator-extra" && tag[1] == "yes" {
-					f.Extra = true
+			f := operatorFact{Date: tx.Date, Description: strings.Join(strings.Fields(memo+" "+p.Comment), " "), Account: p.Account, Amount: formatCents(net[i]), cents: net[i], Problem: problem}
+			if p.Account == o.Expense {
+				f.Month = expenseServiceMonth(p.Tags, tx.Tags, expenseCount)
+				for _, tag := range p.Tags {
+					if tag[0] == "operator-extra" && tag[1] == "yes" {
+						f.Extra = true
+					}
 				}
 			}
 			switch {
@@ -368,6 +378,9 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 			}
 			if f.Flow == "unclassified" && f.Problem == "" {
 				f.Problem = "no supported expense/payment or payable clearing matches this posting"
+				if p.Account == o.Expense && net[i] > 0 && payableCredits == 1 && len(credits) == 1 && nonExpenseDebit != "" {
+					f.Problem = "operator payable also funds a non-expense debit: " + nonExpenseDebit
+				}
 			}
 			if f.Problem != "" {
 				f.Flow = "invalid"
@@ -375,10 +388,65 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 			appendFact(f)
 		}
 		if accountPostings == 0 && isOperator {
-			appendFact(operatorFact{Date: tx.Date, Month: serviceMonth(nil, tx.Tags, "", memo, false), Description: memo, Flow: "unclassified", Problem: "operator transaction has no identified service charge or payable clearing"})
+			appendFact(operatorFact{Date: tx.Date, Description: memo, Flow: "unclassified", Problem: "operator transaction has no identified service charge or payable clearing"})
 		}
 	}
 	return facts, nil
+}
+
+// Compute the payable independently of service-month assignments. A positive
+// end-of-day debit balance means more was cleared than had been accrued.
+func operatorPayable(txs []journalTransaction, account string, s billingSpan, through string) (operatorBalance, string, error) {
+	var balance int64
+	daily := map[string]int64{}
+	for _, tx := range txs {
+		for _, p := range tx.Postings {
+			if p.Account != account {
+				continue
+			}
+			date := tx.Date
+			if p.Date != nil {
+				date = *p.Date
+			}
+			if date > through {
+				continue
+			}
+			if p.Type != "RegularPosting" {
+				return operatorBalance{}, "", fmt.Errorf("%s %s: expected a regular payable posting", date, account)
+			}
+			n, err := usdAmountsCents(p.Amounts)
+			if err == nil {
+				if date < s.first {
+					balance, err = addBillingCents(balance, n)
+				} else {
+					daily[date], err = addBillingCents(daily[date], n)
+				}
+			}
+			if err != nil {
+				return operatorBalance{}, "", fmt.Errorf("%s %s: %w", date, account, err)
+			}
+		}
+	}
+	bal := operatorBalance{Opening: closeUSD(-balance), AtCutoff: closeUSD(-balance), FollowupThrough: through}
+	problem := ""
+	if balance > 0 {
+		problem = "Opening payable has a debit balance of " + closeUSD(balance)
+	}
+	for _, date := range slices.Sorted(maps.Keys(daily)) {
+		var err error
+		balance, err = addBillingCents(balance, daily[date])
+		if err != nil {
+			return operatorBalance{}, "", err
+		}
+		if balance > 0 && problem == "" {
+			problem = fmt.Sprintf("Payable debits exceed available credits by %s on %s", closeUSD(balance), date)
+		}
+		if date <= s.last {
+			bal.AtCutoff = closeUSD(-balance)
+		}
+	}
+	bal.AtFollowup = closeUSD(-balance)
+	return bal, problem, nil
 }
 
 func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billingReadiness, error) {
@@ -462,125 +530,90 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 	if err != nil {
 		return nil, err
 	}
-	// A payment inside the cycle can clear a previous month's accrual. Bring
-	// in that month's evidence, but never its expense as current coverage.
-	carry := map[string]bool{}
-	earliest := months[0]
-	for _, f := range facts {
-		if f.Date <= s.last && f.Month != "" && f.Month < months[0] {
-			carry[f.Month] = true
-			earliest = min(earliest, f.Month)
-		}
-	}
-	if len(carry) > 0 {
-		priorRule := o
-		priorRule.FollowupDays = 0
-		prior, err := b.operatorFacts(txs, billingSpan{earliest + "-01", billingDay(s.first, -1)}, priorRule)
-		if err != nil {
-			return nil, err
-		}
-		prior = slices.DeleteFunc(prior, func(f operatorFact) bool { return !carry[f.Month] })
-		facts = append(prior, facts...)
-	}
 	slices.SortStableFunc(facts, func(a, b operatorFact) int { return strings.Compare(a.Date, b.Date) })
 	for i := range facts {
 		facts[i].Ref = i + 1
 	}
 	r.Facts = facts
-	unknown := false
-	for _, f := range facts {
-		if f.Month == "" {
-			unknown = true
-			detail := "Month unclear; add service-month: YYYY-MM to the posting"
-			if f.Problem != "" {
-				detail = f.Problem + "; " + detail
-			}
-			r.Checks = append(r.Checks, readinessCheck{Condition: "Operator service month", Status: checkReview, Detail: detail, Refs: []int{f.Ref}})
-		} else if f.Month > months[len(months)-1] && f.Date <= s.last {
-			r.Checks = append(r.Checks, readinessCheck{Condition: "Operator service month", Status: checkReview, Detail: "Posting for future service inside this bill", Refs: []int{f.Ref}})
+	bal, problem, err := operatorPayable(txs, o.Payable, s, r.followup)
+	if err != nil {
+		return nil, err
+	}
+	r.payable = &bal
+	p := readinessCheck{Key: "cycle/settlement", Condition: "Operator payments and payable", Status: checkYes, Operator: true,
+		Detail: fmt.Sprintf("%s owed at opening: %s; at cutoff: %s; after recorded follow-up: %s", o.Payable, bal.Opening, bal.AtCutoff, bal.AtFollowup)}
+	rejectPayment := func(detail string) {
+		p.Status = checkNo
+		p.Detail += "; " + detail
+		if p.headline == "" {
+			p.headline = detail
 		}
 	}
-	carryMonths := make([]string, 0, len(carry))
-	for m := range carry {
-		carryMonths = append(carryMonths, m)
+	if problem != "" {
+		rejectPayment(problem)
 	}
-	slices.Sort(carryMonths)
-	for _, m := range append(carryMonths, months...) {
+	unknown := false
+	for _, f := range facts {
+		coveredMonth := f.Month >= months[0] && f.Month <= months[len(months)-1]
+		if f.Date <= s.last || f.touchesPayable || coveredMonth || f.Month == "" {
+			p.Refs = append(p.Refs, f.Ref)
+			if f.Problem != "" {
+				rejectPayment(fmt.Sprintf("%s (O%d): %s", f.Date, f.Ref, f.Problem))
+			}
+			if f.Flow == "unclassified" || f.Flow == "invalid" {
+				unknown = true
+			}
+		}
+		if f.Account != o.Expense {
+			continue
+		}
+		if f.Month == "" {
+			unknown = true
+			r.Checks = append(r.Checks, readinessCheck{Condition: "Operator service month", Status: checkReview,
+				Detail: "Expected one explicit service-month: YYYY-MM on the operator expense", Refs: []int{f.Ref}})
+		} else if !coveredMonth && f.Date <= s.last {
+			r.Checks = append(r.Checks, readinessCheck{Month: f.Month, Condition: "Operator service month", Status: checkReview,
+				Detail: "Expense for service outside this cycle posted inside the bill", Refs: []int{f.Ref}})
+		} else if coveredMonth && f.Date > s.last {
+			rejectPayment(fmt.Sprintf("O%d: expense posted after cutoff, not a payable clearing", f.Ref))
+		}
+	}
+	for _, m := range months {
 		c := readinessCheck{Key: m + "/coverage", Month: m, Condition: "Operator coverage", Status: checkYes, Operator: true}
-		p := readinessCheck{Key: m + "/settlement", Month: m, Condition: "Operator payment or open accrual", Status: checkYes, Operator: true}
 		count := 0
-		draftable := !unknown && !carry[m]
-		var payable, atCutoff int64
+		draftable := !unknown
 		for _, f := range facts {
-			if f.Month != m || carry[m] && f.Date > s.last {
+			if f.Account != o.Expense || f.Month != m {
 				continue
 			}
-			p.Refs = append(p.Refs, f.Ref)
-			// A later payment already debiting the payable is not itself an
-			// expense. It can support a reviewed missing accrual at cutoff.
-			if f.Date <= s.last || f.Problem != "" || !strings.HasPrefix(f.Flow, "cleared by ") {
-				draftable = false
-			}
-			if f.Problem != "" {
-				p.Status = checkNo
-				p.Detail += f.Problem + "; "
-			}
-			if f.Account == o.Expense {
-				if carry[m] && f.Date >= s.first {
-					p.Status = checkNo
-					p.Detail += "earlier service expensed in this cycle instead of clearing a payable; "
-				}
-				if f.Date <= s.last {
-					c.Refs = append(c.Refs, f.Ref)
-					if f.cents > 0 && !f.Extra {
-						count++
-					}
-					if f.cents <= 0 || f.Problem != "" {
-						c.Status = checkReview
-					}
-				} else {
-					p.Status = checkNo
-					p.Detail += "expense posted after cutoff, not a payable clearing; "
-				}
-			}
-			switch f.Flow {
-			case "accrued":
-				payable, err = addBillingCents(payable, f.cents)
-			case "cleared by bank", "cleared by owner":
-				payable, err = addBillingCents(payable, -f.cents)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if payable < 0 {
-				p.Status = checkNo
-				p.Detail += "clearing exceeds this month's accrual; "
-			}
+			draftable = false // a later expense still needs review; never draft it again
 			if f.Date <= s.last {
-				atCutoff = payable
+				c.Refs = append(c.Refs, f.Ref)
+				if f.cents > 0 && !f.Extra {
+					count++
+				}
+				if f.cents <= 0 || f.Problem != "" {
+					c.Status = checkReview
+					if c.headline == "" {
+						c.headline = fmt.Sprintf("Month tagged; review %s posting O%d", f.Date, f.Ref)
+					}
+				}
 			}
 		}
 		c.Detail = fmt.Sprintf("%d regular service expense(s) posted by cutoff", count)
+		c.regularCharges = count
 		if count != 1 {
 			c.Status = checkNo
 		}
 		if draftable {
 			r.missing = append(r.missing, m)
 		}
-		if len(p.Refs) == 0 {
-			p.Status, p.Detail = checkNo, "No settlement or accrual evidence"
-		} else if atCutoff > 0 {
-			p.Detail += fmt.Sprintf("Open at cutoff: %s; after recorded follow-up: %s", closeUSD(atCutoff), closeUSD(payable))
-		} else if p.Detail == "" {
-			p.Detail = "Paid directly or payable cleared"
-		}
-		if carry[m] {
-			p.Condition = "Prior service / payment in this cycle"
-			r.Checks = append(r.Checks, p)
-		} else {
-			r.Checks = append(r.Checks, c, p)
-		}
+		r.Checks = append(r.Checks, c)
 	}
+	if len(p.Refs) == 0 {
+		rejectPayment("no operator payment or accrual evidence")
+	}
+	r.Checks = append(r.Checks, p)
 	return r, nil
 }
 

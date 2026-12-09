@@ -118,7 +118,12 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 		ui.message(title, err.Error(), back)
 		return
 	}
-	unpaid, err := ui.books.unpaidPayers(row.Date)
+	// A saved receipt's old credit is being replaced, not paid a second time.
+	excludeID := ""
+	if d.revision != nil {
+		excludeID = d.id
+	}
+	unpaid, err := ui.books.unpaidPayers(row.Date, excludeID)
 	if err != nil {
 		ui.message(title, err.Error(), back)
 		return
