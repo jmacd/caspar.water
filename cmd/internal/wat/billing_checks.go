@@ -63,8 +63,8 @@ func (c Config) validateBillingChecks() error {
 	if o == nil {
 		return nil
 	}
-	if !validPayeeName(o.Payee) || !validRegistryText(o.Coverage) || !validRegistryText(o.Settlement) || o.FollowupDays < 0 || o.FollowupDays > 366 {
-		return fmt.Errorf("billing_checks.operator requires a payee, single-line coverage and settlement conditions, and followup_days between 0 and 366")
+	if !validPayeeName(o.Payee) || (o.Coverage != "" && !validRegistryText(o.Coverage)) || (o.Settlement != "" && !validRegistryText(o.Settlement)) || o.FollowupDays < 0 || o.FollowupDays > 366 {
+		return fmt.Errorf("billing_checks.operator requires a payee, followup_days between 0 and 366, and single-line conditions if supplied")
 	}
 	if !strings.HasPrefix(o.Expense, "Expense:") || !slices.Contains(c.BillableExpenses, o.Expense) || !strings.HasPrefix(o.Payable, "Liability:") || !slices.Contains(c.Accounts, o.Payable) {
 		return fmt.Errorf("billing_checks.operator: expected a declared billable expense and payable liability")
@@ -76,11 +76,11 @@ func (c Config) validateBillingChecks() error {
 }
 
 type readinessCheck struct {
-	Key, Month, Condition, Status, Detail      string
-	Refs                                       []int `json:",omitempty"`
-	Operator                                   bool  `json:"-"`
-	headline, localStatus, aiStatus, citations string
-	regularCharges                             int
+	Key, Month, Condition, Status, Detail string
+	Refs                                  []int `json:",omitempty"`
+	Operator                              bool  `json:"-"`
+	headline, aiStatus, citations         string
+	regularCharges                        int
 }
 type operatorFact struct {
 	Ref                                int
@@ -98,15 +98,28 @@ type operatorBalance struct {
 	Opening, AtCutoff, FollowupThrough, AtFollowup string
 }
 type billingReadiness struct {
-	span       billingSpan
-	Checks     []readinessCheck
-	Facts      []operatorFact
-	aiPending  bool
-	missing    []string
-	followup   string
-	cachePath  string
-	cacheState fileState
-	payable    *operatorBalance
+	span     billingSpan
+	Checks   []readinessCheck
+	Facts    []operatorFact
+	missing  []string
+	followup string
+	lateDay  string
+	payable  *operatorBalance
+}
+
+// Mention a later posting in the same calendar month without changing the
+// requested cutoff or suggesting the operator include the next cycle.
+func (r *billingReadiness) noteLateDay(date string) {
+	if date > r.span.last && date[:7] == r.span.last[:7] {
+		r.lateDay = max(r.lateDay, date)
+	}
+}
+
+func (r *billingReadiness) cutoffHint() string {
+	if r.lateDay == "" {
+		return ""
+	}
+	return fmt.Sprintf("Through is %s. To include the later postings, preview through %s.", r.span.last, r.lateDay)
 }
 
 func (r *billingReadiness) ready() bool {
@@ -123,6 +136,9 @@ func (r *billingReadiness) ready() bool {
 func (r *billingReadiness) String() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Ready to bill? %s through %s\n", r.span.first, r.span.last)
+	if hint := r.cutoffHint(); hint != "" {
+		fmt.Fprintln(&out, hint)
+	}
 	for _, c := range r.Checks {
 		fmt.Fprintf(&out, "%s | ", c.Status)
 		if c.Month != "" {
@@ -130,17 +146,12 @@ func (r *billingReadiness) String() string {
 		}
 		fmt.Fprintf(&out, "%s: %s", c.Condition, c.Detail)
 		if c.aiStatus != "" {
-			fmt.Fprintf(&out, "; AI %s: %s", c.aiStatus, c.citations)
-		} else if r.aiPending && c.localStatus == checkYes {
-			out.WriteString("; local checks passed, awaiting AI judgment")
+			fmt.Fprintf(&out, "; AI advice: %s (%s)", c.aiStatus, c.citations)
 		}
 		for _, id := range c.Refs {
 			fmt.Fprintf(&out, " [O%d]", id)
 		}
 		out.WriteByte('\n')
-	}
-	if r.aiPending {
-		out.WriteString("AI operator review not run for this evidence. Use A or billing checks --ai.\n")
 	}
 	if len(r.Facts) > 0 {
 		fmt.Fprintf(&out, "\nOperator evidence (follow-up through %s; later postings are not part of the bill):\n", r.followup)
@@ -471,6 +482,8 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 		}
 		found := map[string][]string{}
 		uncertain := map[string]bool{}
+		var later []string
+		var laterDay string
 		for _, tx := range txs {
 			for _, p := range tx.Postings {
 				if p.Account != rule.Expense {
@@ -480,7 +493,7 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 				if p.Date != nil {
 					date = *p.Date
 				}
-				if date < s.first || date > s.last {
+				if date < s.first || date[:7] > s.last[:7] {
 					continue
 				}
 				n, err := usdAmountsCents(p.Amounts)
@@ -504,8 +517,16 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 						paired = true
 					}
 				}
+				valid := n > 0 && paired && p.Type == "RegularPosting"
+				if date > s.last {
+					if valid {
+						laterDay = max(laterDay, date)
+						later = append(later, closeUSD(n)+" on "+date)
+					}
+					continue
+				}
 				found[date[:7]] = append(found[date[:7]], date+" "+closeUSD(n))
-				if n <= 0 || !paired || p.Type != "RegularPosting" {
+				if !valid {
 					uncertain[date[:7]] = true
 				}
 			}
@@ -514,6 +535,10 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 			c := readinessCheck{Month: m, Condition: rule.Expense, Status: checkYes, Detail: strings.Join(found[m], ", ")}
 			if len(found[m]) == 0 {
 				c.Status, c.Detail = checkNo, "No posted monthly expense"
+				if m == s.last[:7] && len(later) != 0 {
+					c.Detail = fmt.Sprintf("Posted after cutoff: %s", strings.Join(later, ", "))
+					r.noteLateDay(laterDay)
+				}
 			} else if len(found[m]) != 1 || uncertain[m] {
 				c.Status = checkReview
 				c.Detail += "; expected one expense debit against the configured asset or liability"
@@ -575,12 +600,13 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 			r.Checks = append(r.Checks, readinessCheck{Month: f.Month, Condition: "Operator service month", Status: checkReview,
 				Detail: "Expense for service outside this cycle posted inside the bill", Refs: []int{f.Ref}})
 		} else if coveredMonth && f.Date > s.last {
-			rejectPayment(fmt.Sprintf("O%d: expense posted after cutoff, not a payable clearing", f.Ref))
+			rejectPayment(fmt.Sprintf("%s: %s expense posted after cutoff (O%d); same tagged %s charge, not a payment", f.Date, closeUSD(f.cents), f.Ref, f.Month))
 		}
 	}
 	for _, m := range months {
 		c := readinessCheck{Key: m + "/coverage", Month: m, Condition: "Operator coverage", Status: checkYes, Operator: true}
 		count := 0
+		var later []string
 		draftable := !unknown
 		for _, f := range facts {
 			if f.Account != o.Expense || f.Month != m {
@@ -598,12 +624,19 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 						c.headline = fmt.Sprintf("Month tagged; review %s posting O%d", f.Date, f.Ref)
 					}
 				}
+			} else if f.cents > 0 && !f.Extra {
+				later = append(later, fmt.Sprintf("O%d: %s on %s", f.Ref, closeUSD(f.cents), f.Date))
+				c.Refs = append(c.Refs, f.Ref)
+				r.noteLateDay(f.Date)
 			}
 		}
 		c.Detail = fmt.Sprintf("%d regular service expense(s) posted by cutoff", count)
 		c.regularCharges = count
 		if count != 1 {
 			c.Status = checkNo
+			if count == 0 && len(later) > 0 {
+				c.Detail = fmt.Sprintf("Tagged for %s but outside cutoff (%s)", m, strings.Join(later, ", "))
+			}
 		}
 		if draftable {
 			r.missing = append(r.missing, m)
@@ -617,15 +650,19 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 	return r, nil
 }
 
-func (b *Books) BillingReadiness(ctx context.Context, d BillingDates, ai bool) (string, error) {
+func (b *Books) billingReadinessForDates(ctx context.Context, d BillingDates, ai bool) (*billingReadiness, error) {
 	s, _, txs, err := b.billingInputs(d, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !b.Config.hasBillingChecks() {
-		return "", fmt.Errorf("no billing checks configured")
+		return nil, fmt.Errorf("no billing checks configured")
 	}
-	r, err := b.reviewReadiness(ctx, s, txs, ai)
+	return b.reviewReadiness(ctx, s, txs, ai)
+}
+
+func (b *Books) BillingReadiness(ctx context.Context, d BillingDates, ai bool) (string, error) {
+	r, err := b.billingReadinessForDates(ctx, d, ai)
 	if err != nil {
 		return "", err
 	}

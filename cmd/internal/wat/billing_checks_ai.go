@@ -51,7 +51,7 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 	if err != nil {
 		return nil, err
 	}
-	if b.Config.BillingChecks == nil || b.Config.BillingChecks.Operator == nil {
+	if !ai || b.Config.BillingChecks == nil || b.Config.BillingChecks.Operator == nil {
 		return r, nil
 	}
 	o := b.Config.BillingChecks.Operator
@@ -62,8 +62,14 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 			continue
 		}
 		q := o.Coverage
+		if q == "" {
+			q = "Does the evidence show one tagged regular service charge for this month by cutoff?"
+		}
 		if strings.HasSuffix(c.Key, "/settlement") {
 			q = o.Settlement
+			if q == "" {
+				q = "Do the funding postings and operator payable balances support the recorded charges and payments?"
+			}
 		}
 		questions = append(questions, readinessQuestion{c.Key, q, c.Refs})
 		for _, ref := range c.Refs {
@@ -93,7 +99,9 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 	dir := filepath.Join(parent, "billing-checks")
 	path := filepath.Join(dir, basis+".json")
 	var response readinessResponse
-	if ai {
+	state, err := readNonsymlinkFileState(path, "billing check advice")
+	cacheMiss := errors.Is(err, os.ErrNotExist)
+	if cacheMiss {
 		settings, err := configuredStatementChat(b.Config.Statement)
 		if err != nil {
 			return nil, err
@@ -106,18 +114,6 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 			return nil, fmt.Errorf("billing check response: %w", err)
 		}
 	} else {
-		state, err := readNonsymlinkFileState(path, "billing check review")
-		if errors.Is(err, os.ErrNotExist) {
-			r.aiPending = true
-			for i := range r.Checks {
-				c := &r.Checks[i]
-				if c.Operator && c.Status == checkYes {
-					c.localStatus = c.Status
-					c.Status = checkReview
-				}
-			}
-			return r, nil
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -129,12 +125,11 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 			return nil, fmt.Errorf("saved billing review does not match current evidence")
 		}
 		response = cache.Response
-		r.cachePath, r.cacheState = path, state
 	}
 	if err := r.applyAnswers(questions, response); err != nil {
 		return nil, err
 	}
-	if ai {
+	if cacheMiss {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -148,6 +143,31 @@ func (b *Books) reviewReadiness(ctx context.Context, s billingSpan, txs []journa
 		}
 	}
 	return r, nil
+}
+
+func (r *billingReadiness) adviceSummary() string {
+	var out strings.Builder
+	n := 0
+	for _, c := range r.Checks {
+		if c.aiStatus == "" {
+			continue
+		}
+		n++
+		if c.aiStatus != c.Status {
+			fmt.Fprintf(&out, "\n%s %s\n  Ledger: %s | AI advice: %s\n  %s\n", c.Month, c.Condition, c.Status, c.aiStatus, c.citations)
+		}
+	}
+	local := "Posting is blocked by the ledger checks."
+	if r.ready() {
+		local = "All ledger checks passed."
+	}
+	if n == 0 {
+		return local + "\nThere were no operator questions with evidence to review."
+	}
+	if out.Len() == 0 {
+		return fmt.Sprintf("%s\nAI agreed with the ledger on all %d operator checks.", local, n)
+	}
+	return local + "\nWhere AI differs (advisory only):\n" + out.String()
 }
 
 func (r *billingReadiness) applyAnswers(questions []readinessQuestion, response readinessResponse) error {
@@ -187,10 +207,7 @@ func (r *billingReadiness) applyAnswers(questions []readinessQuestion, response 
 			if c.Key != q.Key {
 				continue
 			}
-			c.localStatus, c.aiStatus, c.citations = c.Status, a.Answer, strings.Join(quotes, ", ")
-			if c.Status == checkYes || a.Answer == checkNo {
-				c.Status = a.Answer
-			}
+			c.aiStatus, c.citations = a.Answer, strings.Join(quotes, ", ")
 		}
 	}
 	return nil

@@ -13,36 +13,17 @@ import (
 	"github.com/rivo/tview"
 )
 
-func (c readinessCheck) localVerdict() string {
-	if c.localStatus != "" {
-		return c.localStatus
-	}
-	return c.Status
-}
-
-func (c readinessCheck) pendingAI() bool {
-	return c.localStatus == checkYes && c.aiStatus == "" && c.Status == checkReview
-}
-
 func (c readinessCheck) finding() string {
-	switch {
-	case c.headline != "":
+	if c.headline != "" {
 		return c.headline
-	case c.pendingAI():
-		return "Local checks passed. Press A for AI review."
-	case c.aiStatus != "" && c.localVerdict() == checkYes && c.Status != checkYes:
-		return "AI verdict: " + c.aiStatus + ". Enter shows the cited postings."
-	default:
-		return c.Detail
 	}
+	return c.Detail
 }
 
 func (c readinessCheck) priority() int {
 	switch {
 	case c.Status == checkNo:
 		return 0
-	case c.pendingAI():
-		return 2
 	case c.Status == checkReview:
 		return 1
 	default:
@@ -134,20 +115,11 @@ func (ui *terminal) readinessTable(r *billingReadiness, back func()) *tview.Tabl
 
 func (r *billingReadiness) checkDetail(c readinessCheck) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "Local check: %s\n", c.localVerdict())
+	fmt.Fprintf(&out, "Local check: %s\n", c.Status)
 	if c.Month != "" {
 		fmt.Fprintf(&out, "Month: %s\n", c.Month)
 	}
 	fmt.Fprintf(&out, "%s\n", c.Detail)
-	if c.aiStatus != "" {
-		fmt.Fprintf(&out, "\nAI review: %s", c.aiStatus)
-		if c.aiStatus == checkYes && c.localVerdict() != checkYes {
-			out.WriteString(" (does not override the local finding)")
-		}
-		fmt.Fprintf(&out, "\nCitations: %s\n", c.citations)
-	} else if r.aiPending && c.Operator {
-		out.WriteString("\nAI review: not run for this evidence.\n")
-	}
 	if len(c.Refs) == 0 {
 		return out.String()
 	}
@@ -184,8 +156,8 @@ func (r *billingReadiness) checkDetail(c readinessCheck) string {
 	return out.String()
 }
 
-func (ui *terminal) readinessAI(p *billingClosePlan, back, refresh func()) {
-	modal := themedModal().SetText(tview.Escape("Send the operator review to " + ui.books.Config.Statement.Model + "?\nOnly structured posting facts, tagged service months, payable balances and review questions are sent. No memos or PDFs. This does not post or change any transaction.")).AddButtons([]string{"Cancel", "Run AI review"})
+func (ui *terminal) readinessAI(p *billingClosePlan, back func()) {
+	modal := themedModal().SetText(tview.Escape("Optional second opinion. Posting is decided by ledger checks alone.\nIf no matching advice is saved, Wat sends the structured operator postings and questions to " + ui.books.Config.Statement.Model + ". No memos or PDFs.")).AddButtons([]string{"Cancel", "Get advice"})
 	modal.SetDoneFunc(func(index int, _ string) {
 		if index != 1 {
 			back()
@@ -206,7 +178,10 @@ func (ui *terminal) readinessAI(p *billingClosePlan, back, refresh func()) {
 		ui.screen("Billing checks", status, "Esc Cancel review")
 		go func() {
 			defer cancel()
-			_, err := ui.books.BillingReadiness(ctx, BillingDates{From: p.span.first, Through: p.span.last}, true)
+			advice, err := ui.books.billingReadinessForDates(ctx, BillingDates{From: p.span.first, Through: p.span.last}, true)
+			if err == nil {
+				err = p.snapshot.unchanged()
+			}
 			ui.app.QueueUpdateDraw(func() {
 				if cancelled {
 					return
@@ -215,7 +190,9 @@ func (ui *terminal) readinessAI(p *billingClosePlan, back, refresh func()) {
 					ui.message(" AI billing review failed ", err.Error(), back)
 					return
 				}
-				refresh()
+				view := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetText(advice.adviceSummary())
+				view.SetDoneFunc(func(_ tcell.Key) { back() })
+				ui.screen("Optional AI advice | does not change readiness", view, "PgUp/PgDn Scroll | Esc Back to checks")
 			})
 		}()
 	})

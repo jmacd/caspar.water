@@ -104,7 +104,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
 			return err
 		}}
-	checks.Flags().BoolVar(&ai, "ai", false, "send scoped operator postings and conditions to the configured model and save its verified citations")
+	checks.Flags().BoolVar(&ai, "ai", false, "request optional operator advice (reuse matching saved advice); never changes whether the bill may post")
 	for cmd, dates := range map[*cobra.Command]*wat.BillingDates{review: &rd, closeMonth: &cd, checks: &kd} {
 		cmd.Flags().StringVar(&dates.From, "from", "", "first included day; defaults to the day after the last applied cutoff")
 		cmd.Flags().StringVar(&dates.Through, "through", "", "last included day, YYYY-MM-DD")

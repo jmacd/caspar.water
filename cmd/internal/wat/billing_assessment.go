@@ -3,7 +3,6 @@ package wat
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -532,12 +531,9 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 		return nil, err
 	}
 	if b.Config.hasBillingChecks() {
-		plan.readiness, err = b.reviewReadiness(context.Background(), s, txs, false)
+		plan.readiness, err = b.localReadiness(s, txs)
 		if err != nil {
 			return nil, err
-		}
-		if r := plan.readiness; r.cachePath != "" {
-			snapshot.inputs[r.cachePath] = r.cacheState
 		}
 		report := "; " + strings.ReplaceAll(plan.readiness.String(), "\n", "\n; ") + "\n"
 		if !plan.readiness.ready() {

@@ -168,7 +168,7 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		if p.readiness.ready() {
 			summary += "\nReady to bill: Yes (4)"
 		} else {
-			summary += "\nPosting blocked: review billing checks (4). Every check must be Yes."
+			summary += "\nPosting blocked: review billing checks (4)."
 		}
 		var tagged, months int
 		for _, c := range p.readiness.Checks {
@@ -180,7 +180,10 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 			}
 		}
 		if months > 0 {
-			summary += fmt.Sprintf(" | One tagged operator charge: %d/%d months", tagged, months)
+			summary += fmt.Sprintf(" | By cutoff: one operator charge in %d/%d months", tagged, months)
+		}
+		if hint := p.readiness.cutoffHint(); hint != "" {
+			summary += "\n" + hint
 		}
 	}
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
@@ -189,7 +192,7 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 	show = func() {
 		hint := "1 Allocations | 2 Included vs outside | 3 Worksheet & journal | PgUp/PgDn Scroll | Esc Edit terms | P Post..."
 		if p.readiness != nil {
-			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On 4: Up/Down Select | Enter Evidence | V Show/hide passed | A AI review | D Draft accrual"
+			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On 4: Up/Down Select | Enter Evidence | V Show/hide passed | A Optional AI advice | D Draft accrual"
 		}
 		ui.screen(title, body, hint)
 	}
@@ -211,7 +214,7 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		case event.Rune() == '4' && p.readiness != nil:
 			pages.SwitchToPage("4")
 		case page == "4" && (event.Rune() == 'a' || event.Rune() == 'A') && ui.books.Config.BillingChecks != nil && ui.books.Config.BillingChecks.Operator != nil:
-			ui.readinessAI(p, show, refresh)
+			ui.readinessAI(p, show)
 		case page == "4" && (event.Rune() == 'd' || event.Rune() == 'D'):
 			ui.readinessAccrual(p, show, refresh)
 		case event.Rune() == 'p' || event.Rune() == 'P':

@@ -550,10 +550,12 @@ For a complete command sequence, see [Post the first irregular bill](#post-the-f
 With billing checks configured, **4 — Ready to bill?** in the close preview
 lists **No** and **Needs review** findings first, with passed checks counted
 but hidden. Use **Up/Down** and **Enter** to inspect the selected check's
-local decision, AI verdict (if any), and relevant postings. **Esc** returns
+local decision and relevant postings. If month-end entries are dated just
+after **Through**, Wat points to their dates. **Esc** returns
 to the list; **V** shows or hides the passed checks.
 Allocations still open on page 1. Posting and exporting an assessment journal
-are blocked unless **every** configured check is Yes. A blocked plain preview
+are blocked unless **every local check** is Yes. No AI approval is required.
+A blocked plain preview
 contains comments only. Checks do not change amounts or previously posted bills.
 
 To inspect an already billed period without attempting another close:
@@ -616,16 +618,16 @@ A separately documented extra expense can carry `operator-extra: yes` on
 its posting. It still needs a service month and payment evidence and does
 not substitute for the regular fee.
 
-**A — Run AI operator review** on page 4 asks for confirmation before sending
-the operator questions and relevant posting facts to the configured statement
-model. `billing checks --ai` explicitly requests the same review from the CLI
+**A — Optional AI advice** on page 4 and `billing checks --ai` request a
+second opinion. The TUI asks for confirmation. Wat reuses matching advice if
+available; otherwise it sends the operator questions and relevant posting
+facts to the configured statement model
 (use `bash wat/run.sh billing checks ... --ai` for the configured Azure login).
 Wat sends structured posting facts and payable totals, not memo text.
-Wat accepts only verdicts citing the supplied evidence; an AI Yes cannot
-override a missing expense or a mismatched bank row. Operator checks stay
-pending without a verified response. The response is cached privately under
+Wat accepts only verdicts citing the supplied evidence. Advice neither
+clears a failed local check nor blocks a passing one. The response is cached privately under
 `review/billing-checks/` for the same period, model, questions and evidence.
-Opening a preview or applying it never calls the model.
+Normal preview, export and posting never call the model or read that cache.
 
 **D — Draft missing accrual** is available on page 4 for an unambiguous
 missing service month. Enter the supported amount and invoice/reference,

@@ -73,6 +73,56 @@ func TestBillingChecksRecognitionAndCadence(t *testing.T) {
 	require.Contains(t, r.String(), "No | Six-month cycle")
 }
 
+func TestBillingChecksExplainMonthEndOutsideCutoff(t *testing.T) {
+	b := checkOperatorFixture(t)
+	b.Config.RecognitionRules = []RecognitionRuleConfig{
+		{Asset: testInsuranceAsset, Expense: "Expense:684.000:Insurance:General", BillingCheck: "monthly_expense"},
+		{Asset: testTaxAsset, Expense: testTaxExpense, Liability: testTaxLiability, BillingCheck: "monthly_expense"},
+	}
+	const journal = `2022-03-30 Journal | Insurance effective tomorrow
+    Expense:684.000:Insurance:General  $149.90  ; date: 2022-03-31
+    ` + testInsuranceAsset + `  $-149.90  ; date: 2022-03-31
+
+2022-03-31 Journal | Tax
+    ` + testTaxExpense + `  $209.18
+    ` + testTaxAsset + `  $-209.18
+
+2022-03-31 Journal | Accrual
+    Expense:615.000:Utility  $200.00  ; service-month: 2022-03
+    Liability:241.000:Treatment  $-200.00
+
+2022-04-15 Electric company
+    Liability:241.000:Treatment  $200.00
+    Bank:131.200:Checking  $-200.00
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	txs, err := b.transactions(b.Config.ManualJournal)
+	require.NoError(t, err)
+	short := billingSpan{"2022-03-01", "2022-03-30"}
+	r, err := b.localReadiness(short, txs)
+	require.NoError(t, err)
+	require.False(t, r.ready())
+	require.NotContains(t, r.missing, "2022-03", "the already-booked accrual must never be drafted again")
+	report := r.String()
+	require.Equal(t, 4, strings.Count(report, "\nNo |"))
+	require.Contains(t, report, "preview through 2022-03-31")
+	require.Contains(t, report, "$149.90 on 2022-03-31")
+	require.Contains(t, report, "$209.18 on 2022-03-31")
+	require.Contains(t, report, "Tagged for 2022-03 but outside cutoff")
+	require.Contains(t, report, "$200.00 expense posted after cutoff")
+	w, err := billingTotals(short, txs)
+	require.NoError(t, err)
+	require.Empty(t, w.expenseRows, "the diagnostic does not extend the bill")
+
+	r, err = b.localReadiness(billingSpan{short.first, "2022-03-31"}, txs)
+	require.NoError(t, err)
+	require.True(t, r.ready(), r.String())
+	require.Empty(t, r.cutoffHint())
+	r, err = b.localReadiness(billingSpan{"2022-02-01", "2022-02-25"}, nil)
+	require.NoError(t, err)
+	require.Empty(t, r.cutoffHint(), "do not suggest another date without actual evidence")
+}
+
 func TestBillingOperatorMixedChecks(t *testing.T) {
 	b := checkOperatorFixture(t)
 	const journal = `2021-03-31 Electric company
@@ -178,12 +228,22 @@ func TestBillingOperatorLinkedCheckIsNotAnAccrual(t *testing.T) {
 	require.Equal(t, checkNo, r.Checks[len(r.Checks)-1].Status, "a cited AI Yes cannot override the bank mismatch")
 }
 
-func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
+func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testing.T) {
 	b := checkOperatorFixture(t)
 	d := BillingDates{Month: "2021-03"}
 	opt := BillingOptions{MarginPercent: "0"}
 	plan, err := b.previewBillingClose(d, opt)
 	require.NoError(t, err)
+	require.Contains(t, plan.journal, "POSTING BLOCKED")
+	for line := range strings.SplitSeq(plan.journal, "\n") {
+		require.True(t, strings.TrimSpace(line) == "" || strings.HasPrefix(line, ";"), "blocked output must never be postable: %q", line)
+	}
+	_, err = plan.apply(plan.token)
+	require.ErrorContains(t, err, "every billing check")
+	export := filepath.Join(t.TempDir(), "out.journal")
+	_, err = b.BillingClosePeriod(d, BillingOptions{MarginPercent: "0", Output: export})
+	require.ErrorContains(t, err, "export blocked")
+	require.NoFileExists(t, export)
 	draft, _, err := plan.operatorAccrual("2021-03", "17.83", "Invoice reviewed")
 	require.NoError(t, err)
 	require.Empty(t, read(t, b.Config.ManualJournal))
@@ -195,13 +255,11 @@ func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = plan.operatorAccrual("2021-03", "17.83", "again")
 	require.ErrorContains(t, err, "missing")
-	require.Contains(t, plan.journal, "POSTING BLOCKED")
-	_, err = plan.apply(plan.token)
-	require.ErrorContains(t, err, "every billing check")
-	export := filepath.Join(t.TempDir(), "out.journal")
+	require.True(t, plan.readiness.ready(), "supported accrual suffices without a configured model")
+	token := plan.token
 	_, err = b.BillingClosePeriod(d, BillingOptions{MarginPercent: "0", Output: export})
-	require.ErrorContains(t, err, "export blocked")
-	require.NoFileExists(t, export)
+	require.NoError(t, err)
+	require.FileExists(t, export)
 	var calls atomic.Int32
 	var invented atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -234,7 +292,7 @@ func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
 			if invented.Load() {
 				quote = "invented"
 			}
-			resp.Answers = append(resp.Answers, readinessAnswer{q.Key, checkYes, []readinessCitation{{1, quote}}})
+			resp.Answers = append(resp.Answers, readinessAnswer{q.Key, checkNo, []readinessCitation{{1, quote}}})
 		}
 		raw, err := json.Marshal(resp)
 		if err != nil {
@@ -254,21 +312,31 @@ func TestBillingReadinessGatesPostingAndValidatesAI(t *testing.T) {
 	invented.Store(false)
 	report, err := b.BillingReadiness(context.Background(), d, true)
 	require.NoError(t, err)
-	require.Contains(t, report, "AI Yes")
+	require.Contains(t, report, "Yes | 2021-03 | Operator coverage")
+	require.Contains(t, report, "AI advice: No")
+	_, err = b.BillingReadiness(context.Background(), d, true)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), calls.Load(), "explicit advice with identical evidence can reuse its cache")
+	caches, err := filepath.Glob(filepath.Join(b.Config.root, "review", "billing-checks", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, caches, 1)
+	require.NoError(t, os.WriteFile(caches[0], []byte("{broken"), 0600))
 	plan, err = b.previewBillingClose(d, opt)
 	require.NoError(t, err)
 	require.True(t, plan.readiness.ready())
-	_, err = plan.apply(plan.token)
+	require.Equal(t, token, plan.token, "neither a model verdict nor a corrupt advice cache can affect a financial preview")
+	_, err = plan.apply(token)
 	require.NoError(t, err)
 	require.Equal(t, int32(2), calls.Load(), "preview and apply must not invoke the model")
 	report, err = b.BillingReadiness(context.Background(), d, false)
 	require.NoError(t, err, "historical checks after posting")
-	require.Contains(t, report, "AI Yes")
+	require.NotContains(t, report, "AI")
 	changed := strings.ReplaceAll(read(t, b.Config.ManualJournal), "17.83", "18.01")
 	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
 	report, err = b.BillingReadiness(context.Background(), d, false)
 	require.NoError(t, err)
-	require.Contains(t, report, "awaiting AI judgment")
+	require.Contains(t, report, "$18.01")
+	require.NotContains(t, report, "AI")
 }
 
 func TestBillingChecksPageBlocksPost(t *testing.T) {
@@ -325,21 +393,6 @@ func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
 	span := billingSpan{"2021-03-01", "2021-05-31"}
 	r, err := b.localReadiness(span, txs)
 	require.NoError(t, err)
-	var questions []readinessQuestion
-	var response readinessResponse
-	for _, c := range r.Checks {
-		if len(c.Refs) == 0 {
-			continue
-		}
-		q := readinessQuestion{Key: c.Key, Refs: c.Refs}
-		a := readinessAnswer{Key: c.Key, Answer: checkYes}
-		for _, ref := range c.Refs {
-			a.Citations = append(a.Citations, readinessCitation{ref, r.Facts[ref-1].Flow})
-		}
-		questions = append(questions, q)
-		response.Answers = append(response.Answers, a)
-	}
-	require.NoError(t, r.applyAnswers(questions, response))
 	t.Setenv("NO_COLOR", "")
 	var app *tview.Application
 	frame, key := registryTestTerminal(t, b, func(ui *terminal) {
@@ -347,7 +400,7 @@ func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
 		ui.closePeriodPreviewAt(&billingClosePlan{span: span, readiness: r}, ui.menu, ui.menu, "4")
 	})
 	require.Contains(t, frame.text, "passed hidden")
-	require.Contains(t, frame.text, "One tagged operator charge: 2/3 months")
+	require.Contains(t, frame.text, "By cutoff: one operator charge in 2/3 months")
 	require.NotContains(t, frame.text, "2021-03 | Operator coverage")
 	table := app.GetFocus().(*tview.Table)
 	require.Equal(t, checkNo, table.GetCell(1, 0).Text)
@@ -358,7 +411,8 @@ func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
 	require.NotEqual(t, no, review)
 	key(tcell.KeyDown, 0) // Select the period settlement, not the missing May expense.
 	frame = key(tcell.KeyEnter, 0)
-	require.Contains(t, frame.text, "AI review: Yes (does not override the local finding)")
+	require.Contains(t, frame.text, "Local check: No")
+	require.NotContains(t, frame.text, "AI review:")
 	require.Contains(t, frame.text, "Service month: 2021-04")
 	require.Contains(t, frame.text, "$40.00  Equity:218.000:Owner")
 	require.Contains(t, frame.text, "$160.00  Expense:615.000:Utility")
