@@ -118,9 +118,15 @@ fi
     fi
     export POND   # pond CLI reads $POND
 
+    # A probe that fails exits non-zero, so run-selfmon's step accounting
+    # records it and this tick has no row; a zero would chart as a value.
+
     # ── timed list ────────────────────────────────────────────────
     LIST_START=$(date +%s.%N)
-    "${PONDBIN}" list / >/dev/null 2>&1 || true
+    if ! LIST_ERR=$("${PONDBIN}" list / 2>&1 >/dev/null); then
+        echo "ERROR: measure-pond: 'pond list /' failed for '${POND_NAME}': ${LIST_ERR}" >&2
+        exit 1
+    fi
     LIST_END=$(date +%s.%N)
     LIST_SECONDS=$(awk -v a="${LIST_END}" -v b="${LIST_START}" \
         'BEGIN{printf "%.3f", a-b}')
@@ -130,19 +136,32 @@ fi
         | wc -l | tr -d ' ')
     DELTA_LOG_FILES=$(find "${POND}" -path '*_delta_log*' -name '*.json' \
         2>/dev/null | wc -l | tr -d ' ')
+    # Files can vanish while a pond writes, so du's per-file complaints are
+    # discarded; a missing total is a failure.
     SIZE_BYTES=$(du -sb "${POND}" 2>/dev/null | awk '{print $1}')
-    [ -z "${SIZE_BYTES}" ] && SIZE_BYTES=0
+    if [ -z "${SIZE_BYTES}" ]; then
+        echo "ERROR: measure-pond: du produced no total for ${POND}" >&2
+        exit 1
+    fi
 
     # ── current commit sequence ───────────────────────────────────
     # `pond log --limit 1` outputs human-readable boxes; the most
     # recent COMMITTED line looks like:
     #   +- Transaction 26 (write) ----------------
     # The transaction number IS committed.txn_ids.
-    TXN_SEQ=$("${PONDBIN}" log --limit 1 2>/dev/null \
+    # A pond with a POND dir has at least its bootstrap transaction.
+    if ! LOG_OUT=$("${PONDBIN}" log --limit 1 2>&1); then
+        echo "ERROR: measure-pond: 'pond log' failed for '${POND_NAME}': ${LOG_OUT}" >&2
+        exit 1
+    fi
+    TXN_SEQ=$(printf '%s\n' "${LOG_OUT}" \
         | grep -oE 'Transaction [0-9]+' \
         | head -1 \
         | awk '{print $2}')
-    [ -z "${TXN_SEQ}" ] && TXN_SEQ=0
+    if [ -z "${TXN_SEQ}" ]; then
+        echo "ERROR: measure-pond: no transaction in 'pond log' output for '${POND_NAME}'" >&2
+        exit 1
+    fi
 
     # ── peak RSS of previous tick ─────────────────────────────────
     # Stored in bytes (see config/semconv/watertown-pond.yaml: unit By).
