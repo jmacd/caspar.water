@@ -174,7 +174,8 @@ type billingClosePlan struct {
 	cost, markup, pool, assessed int64
 	marginBPS, earlyCost         int64
 	earlyThrough                 string
-	count, warnings              int
+	count                        int
+	warnings                     string
 	expenses                     closeExpenseComparison
 	readiness                    *billingReadiness
 	dates                        BillingDates
@@ -337,7 +338,7 @@ func (p billingPolicy) cost(expenses map[string]billingRollforward) (int64, erro
 	return cost, nil
 }
 
-func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy billingPolicy, opt BillingOptions, digest [32]byte) (string, error) {
+func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy billingPolicy, opt BillingOptions, reviewBasis io.Writer) (string, error) {
 	b, s := plan.snapshot.books, plan.span
 	bps, err := ParseCents(opt.MarginPercent) // percent with two decimal places = basis points
 	if err != nil || bps < 0 {
@@ -348,23 +349,20 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	if err != nil {
 		return "", err
 	}
-	var out strings.Builder
-	out.WriteString("; Water-service assessments. Not an issued invoice or a bank receipt.\n")
-	fmt.Fprintf(&out, "; Policy SHA256: %x; bill from: %s\n", digest, policy.BillFrom)
-	warnings, err := priorBillingWarnings(txs, b.Config.EvidenceVersion)
+	plan.warnings, err = priorBillingWarnings(txs, b.Config.EvidenceVersion)
 	if err != nil {
 		return "", err
 	}
-	out.WriteString(warnings)
 	list, err := m.listing(&policy)
 	if err != nil {
 		return "", err
 	}
-	out.WriteString(list.journalText())
-	plan.warnings = strings.Count(warnings, "; WARNING:")
+	// The review token still covers the detailed worksheet, even though we
+	// no longer print it above the entries.
+	io.WriteString(reviewBasis, list.journalText())
 	for _, row := range list.balances {
 		if row.debitLiability() {
-			plan.warnings++
+			plan.warnings += fmt.Sprintf("; WARNING: %s has a debit balance of %s at cutoff.\n", row.account, closeUSD(row.closing))
 		}
 	}
 	billFrom := policy.BillFrom + "-01"
@@ -391,7 +389,6 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&out, "; Before billing began (%s). Unassigned cost: %s; no markup or carry-forward.\n", early.key(), formatCents(cost))
 		plan.earlyThrough, plan.earlyCost = early.last, cost
 		earlyExpenses = early.expenses
 		if s.last >= billFrom {
@@ -400,7 +397,6 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 				return "", err
 			}
 			eligible = m.expenses
-			fmt.Fprintf(&out, "; Allocation covers %s only.\n", m.key())
 		} else {
 			eligible = nil
 		}
@@ -410,7 +406,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		return "", err
 	}
 	if s.last < billFrom {
-		return out.String() + marker(0), nil
+		return marker(0), nil
 	}
 	cost, err := policy.cost(m.expenses)
 	if err != nil {
@@ -430,13 +426,8 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	}
 	distributeBilling(total, shares)
 	plan.shares = shares
-	fmt.Fprintf(&out, "; Billable cost: %s; markup at %s%%: %s; pool: %s\n",
-		formatCents(cost), formatCents(bps), formatCents(markup), formatCents(total))
-	n := plan.billedShares()
-	fmt.Fprintf(&out, "; Fixed shares: %d = %d billed + %d unbilled (by connection billing start through %s)\n", billingShareCount, n, billingShareCount-n, m.last)
-	if n == 0 {
-		out.WriteString("; WARNING: No eligible connections. Check billing start dates and services before recording this cutoff.\n")
-		plan.warnings++
+	if plan.billedShares() == 0 {
+		plan.warnings += "; WARNING: No eligible connections. Check billing start dates and services before recording this cutoff.\n"
 	}
 	accounts, err := b.Accounts()
 	if err != nil {
@@ -449,21 +440,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	coverageKey := s.key()
 	for _, share := range shares {
 		s := share.service
-		label := s.ID
-		if label == "" {
-			label = "unassigned"
-		}
-		fmt.Fprintf(&out, ";   %s %s shares=%d  %s", share.key, label, share.units, formatCents(share.cents))
-		if share.start != "" {
-			fmt.Fprintf(&out, "  billing_start=%s", share.start)
-		}
-		if share.skip != "" {
-			fmt.Fprintf(&out, "  %s", share.skip)
-		}
-		if share.class != "" {
-			fmt.Fprintf(&out, "  class=%s", share.class)
-		}
-		out.WriteByte('\n')
+		fmt.Fprintf(reviewBasis, "%q %q %d %d %q %q %q\n", share.key, s.ID, share.units, share.cents, share.start, share.skip, share.class)
 		if s.ID == "" || share.cents == 0 {
 			continue
 		}
@@ -492,15 +469,75 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		billed += share.cents // same sign; bounded by the validated pool
 		count++
 	}
-	fmt.Fprintf(&out, "; Assessed: %s; unassigned: %s\n", formatCents(billed), formatCents(total-billed))
 	plan.cost, plan.markup, plan.pool = cost, markup, total
 	plan.assessed, plan.count = billed, count
+	var out strings.Builder
 	for _, income := range slices.Sorted(maps.Keys(decls)) {
 		fmt.Fprintf(&out, "\naccount %s\n", income)
 	}
 	out.WriteString(entries.String())
 	out.WriteString(marker(count))
 	return out.String(), nil
+}
+
+func (p *billingClosePlan) assessmentSummary() string {
+	if len(p.shares) == 0 {
+		return fmt.Sprintf("Before billing began. No charges allocated.\nSelected expenses left unbilled: %s", closeUSD(p.earlyCost))
+	}
+	n := p.billedShares()
+	row := func(label string, amount int64, allocation string, value int64) string {
+		return fmt.Sprintf("  %-17s %12s      %-18s %12s", label, closeUSD(amount), allocation, closeUSD(value))
+	}
+	lines := []string{
+		fmt.Sprintf("%-38sAllocation (%d shares)", "Cost to share", billingShareCount),
+		row("Billable expenses", p.cost, fmt.Sprintf("Billed (%d)", n), p.assessed),
+		row("Markup ("+formatCents(p.marginBPS)+"%)", p.markup, fmt.Sprintf("Unbilled (%d)", billingShareCount-n), p.pool-p.assessed),
+		row("Total", p.pool, "Approx. per share", p.roundedShare()),
+	}
+	if p.earlyThrough != "" {
+		lines = append(lines, "", fmt.Sprintf("Before billing began: %s through %s, not carried forward.", closeUSD(p.earlyCost), p.earlyThrough))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (p *billingClosePlan) assessmentJournal(entries string) string {
+	comment := func(s string) string {
+		return "; " + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n; ") + "\n"
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "; Billing assessment | %s through %s\n;\n", p.span.first, p.span.last)
+	out.WriteString(comment(p.assessmentSummary()))
+	if r := p.readiness; r != nil {
+		if r.ready() {
+			out.WriteString(";\n; Billing checks passed.\n")
+		} else {
+			out.WriteString(";\n; POSTING BLOCKED\n")
+			if hint := r.cutoffHint(); hint != "" {
+				out.WriteString(comment(hint))
+			}
+			const limit = 4
+			findings := 0
+			for _, c := range r.Checks {
+				if c.Status == checkYes {
+					continue
+				}
+				findings++
+				if findings <= limit {
+					out.WriteString(comment(strings.TrimSpace(c.Month+" "+c.Condition) + ": " + c.finding()))
+				}
+			}
+			if findings > limit {
+				fmt.Fprintf(&out, "; %d more. See billing checks --from %s --through %s.\n", findings-limit, p.span.first, p.span.last)
+			}
+			// A redirected blocked preview must not be a postable journal.
+			entries = comment(entries)
+		}
+	}
+	if p.warnings != "" {
+		out.WriteString(";\n; Review before posting\n" + p.warnings)
+	}
+	out.WriteString(";\n; Journal entries\n" + entries)
+	return out.String()
 }
 
 func (b *Books) BillingClose(month string, opt BillingOptions) (string, error) {
@@ -526,7 +563,8 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 		return nil, err
 	}
 	plan := &billingClosePlan{snapshot: snapshot, span: s, dates: d, options: opt}
-	text, err := plan.buildJournal(txs, source.policy, opt, sha256.Sum256(source.state.data))
+	reviewBasis := sha256.New()
+	entries, err := plan.buildJournal(txs, source.policy, opt, reviewBasis)
 	if err != nil {
 		return nil, err
 	}
@@ -535,20 +573,17 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 		if err != nil {
 			return nil, err
 		}
-		report := "; " + strings.ReplaceAll(plan.readiness.String(), "\n", "\n; ") + "\n"
-		if !plan.readiness.ready() {
-			// Even a redirected preview must not be usable as a postable journal.
-			text = "; POSTING BLOCKED: every readiness check must be Yes.\n" + report + "; " + strings.ReplaceAll(text, "\n", "\n; ")
-		} else {
-			text = report + text
-		}
+		fmt.Fprintln(reviewBasis, plan.readiness.String())
 	}
 	if err := snapshot.unchanged(); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(text))
-	plan.token = fmt.Sprintf("%x", sum[:16])
-	plan.journal = "; Review token: " + plan.token + "\n" + text
+	text := plan.assessmentJournal(entries) + fmt.Sprintf("\n; Policy SHA256: %x; bill from: %s\n", sha256.Sum256(source.state.data), source.policy.BillFrom)
+	end := fmt.Sprintf("; End billing assessment | %s through %s\n", s.first, s.last)
+	io.WriteString(reviewBasis, text)
+	io.WriteString(reviewBasis, end)
+	plan.token = fmt.Sprintf("%x", reviewBasis.Sum(nil)[:16])
+	plan.journal = text + "; Review token: " + plan.token + "\n" + end
 	return plan, nil
 }
 

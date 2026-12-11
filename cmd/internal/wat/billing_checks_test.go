@@ -238,6 +238,7 @@ func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testin
 	for line := range strings.SplitSeq(plan.journal, "\n") {
 		require.True(t, strings.TrimSpace(line) == "" || strings.HasPrefix(line, ";"), "blocked output must never be postable: %q", line)
 	}
+	require.NotContains(t, plan.journal, "Operator evidence (follow-up")
 	_, err = plan.apply(plan.token)
 	require.ErrorContains(t, err, "every billing check")
 	export := filepath.Join(t.TempDir(), "out.journal")

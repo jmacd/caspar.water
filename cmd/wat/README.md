@@ -531,12 +531,12 @@ wildcards are errors.
 
 - `billable_expenses`: only the net postings to these expense accounts enter
   the cost pool when billing is in effect.
-- `review_accounts` (optional): show these expenses (in `--all-expenses` or the close worksheet) or nonbank asset/liability
+- `review_accounts` (optional): show these expenses (in `billing review --all-expenses`) or nonbank asset/liability
   balances, even when zero, without billing them. For example, count the
   insurance **expense** and review the **prepaid asset**, not both as costs.
 - `excluded_accounts` (optional): omit these account rows and do not bill them.
 
-In the comparison or close worksheet, other in-scope activity is labeled **unclassified (not billed)**. The monthly
+In the `billing review --all-expenses` worksheet, other in-scope activity is labeled **unclassified (not billed)**. The monthly
 all-expense total still includes excluded activity; the separate billable
 subtotal does not. A policy doesn't bring 3xx plant or bank accounts into
 scope.
@@ -674,7 +674,8 @@ within the connection's eligible interval, split the close at that boundary.
 Each nonzero assessment is dated at the cutoff, debits the responsible
 service's `141` receivable and credits the selected revenue account (reversed
 for credits). The journal contains **no** payments, expenses or new accruals;
-costs and liabilities appear only as worksheet comments. A chart-valid
+the cutoff retains its supporting expense evidence. Use `billing review` for
+monthly expenses and nonbank balances. A chart-valid
 revenue account not yet declared is declared in the generated journal.
 
 For comparison with a six-month invoice, use a matching interval or sum
@@ -722,13 +723,14 @@ within this interval, split the billing period rather than backdating anyone.
 close**. Enter `2021-01-15` for **From**, `2022-03-31` for **Through**, `0`
 for **Markup**, then press **F2** to preview. If five connections have
 started billing by March 31 and have responsible service, Wat shows
-**5 billed + 9 unbilled = 14 total**. There is no count or checklist to enter.
+**Billed (5)** and **Unbilled (9)** under **Allocation (14 shares)**. There is no count or checklist to enter.
 
 The preview opens on **1 — Allocations**, showing who shares **only the billable pool**, after markup.
-The summary shows billed shares + unbilled shares = total shares and the
-approximate amount for one share. Each connection shows its billing start
+**Cost to share** shows billable expenses, markup, and total. **Allocation**
+shows how much is billed, how much is left unbilled, and the approximate
+amount per share. Each connection shows its billing start
 and either its assessed amount or why it was skipped.
-The remaining shares have no receivable. **Left unbilled from pool** is distinct
+The remaining shares have no receivable. **Unbilled** is distinct
 from **Outside the bill**.
 
 **2 — Included vs outside** compares net expense postings for the selected
@@ -737,7 +739,9 @@ interval, before markup. The outside column includes nonbillable expenses
 selected costs incurred before `bill_from`. The columns add up to all posted
 expenses; neither assets nor liabilities belong in this comparison.
 
-Use **3** for the full worksheet, warnings and exact proposed journal.
+Use **3 — Journal** for the exact proposed entries and any warnings. The
+monthly worksheet and nonbank balances stay in `wat billing review`;
+they are not repeated above the assessment.
 **Esc** lets you revise the terms. To book the displayed batch, press **p**
 and explicitly choose **Post reviewed charges** (the default is Cancel).
 No review-token copying is needed. A stale snapshot requires a new preview.
@@ -760,16 +764,16 @@ first_bill
 ```
 
 The review should show **no applied cutoff**. Inspect the close preview's
-`Billable cost`, every `C-…` to `S-…` assignment, and `Assessed` and
-`unassigned` totals. In this example the denominator is **14**, with five
+billable expenses and **Billed** and **Unbilled** totals. In this example
+the denominator is **14**, with five
 receivable entries. With zero markup,
 assessed plus unassigned must equal billable cost. Check each debit to the
 service's `141` account and the corresponding revenue credit. No part of the
 nine unbilled shares should appear as account debt. Stop if the preview
 leaves early costs outside the allocation unexpectedly or identifies a move.
 
-**Apply once, after review.** Copy the `Review token:` value from that
-**live close preview**, not from `billing review`, an old export or a test
+**Apply once, after review.** Copy the `Review token:` value just above
+`End billing assessment` in the **live close preview**, not from `billing review`, an old export or a test
 copy. Run the same command with just the token added:
 
 ```sh

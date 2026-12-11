@@ -417,7 +417,6 @@ func (list *billingListing) journalText() string {
 			fmt.Fprintf(&out, ";   Review: %s has a debit balance at cutoff.\n", r.account)
 		}
 	}
-	out.WriteString("; Review missing accruals and prepayments before allocating. No accruals are inferred.\n")
 	return out.String()
 }
 

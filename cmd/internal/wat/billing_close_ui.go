@@ -106,11 +106,7 @@ func closeExpenseTable(p *billingClosePlan) *tview.Table {
 	return table
 }
 
-func (p *billingClosePlan) shareSummary() string {
-	if len(p.shares) == 0 {
-		return "Before billing began; no charges allocated."
-	}
-	n := p.billedShares()
+func (p *billingClosePlan) roundedShare() int64 {
 	per, rem := p.pool/billingShareCount, p.pool%billingShareCount
 	const half = (billingShareCount + 1) / 2
 	if rem >= half {
@@ -118,7 +114,7 @@ func (p *billingClosePlan) shareSummary() string {
 	} else if rem <= -half {
 		per--
 	}
-	return fmt.Sprintf("Shares: %d billed + %d unbilled = %d total   |   About %s per share", n, billingShareCount-n, billingShareCount, closeUSD(per))
+	return per
 }
 
 func (ui *terminal) closePeriodPreview(p *billingClosePlan, edit, done func()) {
@@ -146,30 +142,45 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 			table.SetCell(i+1, col, cell)
 		}
 	}
-	summary := fmt.Sprintf("Posted expenses: %s   |   Included: %s   Outside the bill: %s\nBillable cost: %s   Markup (%s%%): %s   Pool: %s\n%s\nAssessed: %s   Left unbilled from pool: %s   Entries: %d",
-		closeUSD(p.expenses.posted), closeUSD(p.cost), closeUSD(p.expenses.outsideCost),
-		closeUSD(p.cost), formatCents(p.marginBPS), closeUSD(p.markup), closeUSD(p.pool),
-		p.shareSummary(), closeUSD(p.assessed), closeUSD(p.pool-p.assessed), p.count)
-	if p.earlyThrough != "" {
-		summary += fmt.Sprintf("\nOutside expenses include %s in selected costs through %s, before billing began.", closeUSD(p.earlyCost), p.earlyThrough)
+	withIntro := func(text string, view tview.Primitive) tview.Primitive {
+		if text == "" {
+			return view
+		}
+		heading, detail, more := strings.Cut(text, "\n")
+		styled := "[::b]" + tview.Escape(heading) + "[::-]"
+		if more {
+			styled += "\n" + tview.Escape(detail)
+		}
+		return tview.NewFlex().SetDirection(tview.FlexRow).
+			AddItem(tview.NewTextView().SetDynamicColors(true).SetWrap(false).SetText(styled), strings.Count(text, "\n")+2, 0, false).
+			AddItem(view, 0, 1, true)
 	}
-	if p.warnings > 0 {
-		summary += fmt.Sprintf("\n%d item(s) to review in the worksheet (3).", p.warnings)
+	var notices []string
+	if !p.readiness.ready() {
+		notices = append(notices, "Posting blocked. See billing checks (4).")
+		if hint := p.readiness.cutoffHint(); hint != "" {
+			notices = append(notices, hint)
+		}
+	} else if p.readiness != nil {
+		notices = append(notices, "Billing checks passed.")
+	}
+	if p.warnings != "" {
+		notices = append(notices, "Review warnings in the journal (3).")
+	}
+	summary := p.assessmentSummary()
+	if len(notices) > 0 {
+		summary += "\n\n" + strings.Join(notices, "\n")
 	}
 	journal := tview.NewTextView().SetWrap(false).SetText(p.journal)
-	journal.SetBorder(true).SetTitle(" Full worksheet and proposed journal | NOT POSTED ")
-	pages := tview.NewPages().AddPage("1", table, true, true).
-		AddPage("2", closeExpenseTable(p), true, false).AddPage("3", journal, true, false)
+	journal.SetBorder(true).SetTitle(" Proposed journal ")
+	pages := tview.NewPages().
+		AddPage("1", withIntro(summary, table), true, true).
+		AddPage("2", withIntro("All posted expenses: "+closeUSD(p.expenses.posted), closeExpenseTable(p)), true, false).
+		AddPage("3", journal, true, false)
 	var show func()
 	if p.readiness != nil {
 		checks := ui.readinessTable(p.readiness, func() { show() })
-		pages.AddPage("4", checks, true, false)
-		pages.SwitchToPage(page)
-		if p.readiness.ready() {
-			summary += "\nReady to bill: Yes (4)"
-		} else {
-			summary += "\nPosting blocked: review billing checks (4)."
-		}
+		var detail []string
 		var tagged, months int
 		for _, c := range p.readiness.Checks {
 			if strings.HasSuffix(c.Key, "/coverage") {
@@ -180,21 +191,25 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 			}
 		}
 		if months > 0 {
-			summary += fmt.Sprintf(" | By cutoff: one operator charge in %d/%d months", tagged, months)
+			detail = append(detail, fmt.Sprintf("By cutoff: one operator charge in %d/%d months", tagged, months))
 		}
 		if hint := p.readiness.cutoffHint(); hint != "" {
-			summary += "\n" + hint
+			detail = append(detail, hint)
 		}
+		pages.AddPage("4", withIntro(strings.Join(detail, "\n"), checks), true, false)
 	}
-	body := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(tview.NewTextView().SetText(summary), strings.Count(summary, "\n")+1, 0, false).AddItem(pages, 0, 1, true)
-	title := fmt.Sprintf("Billing preview: %s through %s | NOT POSTED", p.span.first, p.span.last)
+	pages.SwitchToPage(page)
+	title := fmt.Sprintf("Billing assessment | %s through %s | NOT POSTED", p.span.first, p.span.last)
 	show = func() {
-		hint := "1 Allocations | 2 Included vs outside | 3 Worksheet & journal | PgUp/PgDn Scroll | Esc Edit terms | P Post..."
+		hint := "1 Allocations | 2 Expenses | 3 Journal"
 		if p.readiness != nil {
-			hint = "1 Allocations | 2 Expenses | 3 Journal | 4 Ready to bill | P Post | Esc Edit terms\n On 4: Up/Down Select | Enter Evidence | V Show/hide passed | A Optional AI advice | D Draft accrual"
+			hint += " | 4 Checks"
 		}
-		ui.screen(title, body, hint)
+		hint += " | Esc Edit terms | P Post"
+		if front, _ := pages.GetFrontPage(); front == "4" {
+			hint += "\n Up/Down Select | Enter Evidence | V Show/hide passed | A Optional AI advice | D Draft accrual"
+		}
+		ui.screen(title, pages, hint)
 	}
 	refresh := func() {
 		next, err := ui.books.previewBillingClose(p.dates, p.options)
@@ -204,15 +219,17 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		}
 		ui.closePeriodPreviewAt(next, edit, done, "4")
 	}
-	body.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+	pages.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		page, _ := pages.GetFrontPage()
 		switch {
 		case event.Key() == tcell.KeyEscape:
 			edit()
 		case event.Rune() >= '1' && event.Rune() <= '3':
 			pages.SwitchToPage(string(event.Rune()))
+			show()
 		case event.Rune() == '4' && p.readiness != nil:
 			pages.SwitchToPage("4")
+			show()
 		case page == "4" && (event.Rune() == 'a' || event.Rune() == 'A') && ui.books.Config.BillingChecks != nil && ui.books.Config.BillingChecks.Operator != nil:
 			ui.readinessAI(p, show)
 		case page == "4" && (event.Rune() == 'd' || event.Rune() == 'D'):
@@ -220,6 +237,7 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		case event.Rune() == 'p' || event.Rune() == 'P':
 			if !p.readiness.ready() {
 				pages.SwitchToPage("4")
+				show()
 				return nil
 			}
 			modal := themedModal().SetText(tview.Escape(fmt.Sprintf(

@@ -109,7 +109,7 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 	if len(list.balances) == 0 {
 		balances.SetCell(1, 0, text("No balances to show."))
 	}
-	notes.WriteString("\nDr = debit; Cr = credit. #Dr and #Cr count postings.\nReview missing accruals and prepayments before allocating. No accruals are inferred.")
+	notes.WriteString("\nDr = debit; Cr = credit. #Dr and #Cr count postings.")
 	noteView := tview.NewTextView().SetText(notes.String()).SetWordWrap(true)
 	noteView.SetBorder(true).SetTitle(" Review notes ")
 
