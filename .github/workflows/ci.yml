@@ -74,6 +74,8 @@ jobs:
         run: /usr/bin/python3 config/scripts/test-beacons.py
       - name: Site publication and build-failure fallback
         run: /usr/bin/python3 config/scripts/test-run-site.py
+      - name: Monitor dispatch and container runtime
+        run: /usr/bin/python3 config/scripts/test-pond-runtime.py
       - name: Fetch the pinned Watertown browser suite
         run: |
           git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth=1 -- watertown
