@@ -72,6 +72,8 @@ jobs:
         run: /usr/bin/python3 config/scripts/test-selfmon.py
       - name: Pond measurements and failed probes
         run: /usr/bin/python3 config/scripts/test-measure-pond.py
+      - name: Native selfmon package updates
+        run: /usr/bin/python3 config/scripts/test-selfmon-update.py
       - name: Beacon ingestion and reports
         run: /usr/bin/python3 config/scripts/test-beacons.py
       - name: Site publication and build-failure fallback
