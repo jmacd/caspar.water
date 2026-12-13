@@ -996,7 +996,8 @@ type statementDraft struct {
 	statement         *Statement
 	index             int
 	bankAccount       string
-	accountSuggestion string
+	accountSuggestion statementAccountSuggestion
+	accountNotice     string
 }
 
 func (b *Books) statementRowMismatchError(
@@ -1069,18 +1070,18 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 		return nil, Entry{}, err
 	}
 	if notice != "" {
-		draft.statement.accountSuggestion = notice
+		draft.statement.accountNotice = notice
 	} else if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
 		suggestion := s.accountSuggestions[index]
 		if suggestion.Account != "" && !slices.Contains(draft.accounts, suggestion.Account) {
 			if b.Config.EvidenceVersion == readableEvidenceVersion {
-				draft.statement.accountSuggestion = fmt.Sprintf("Old suggestion %q is no longer declared. Choose the account or re-run suggestions.", suggestion.Account)
+				draft.statement.accountNotice = fmt.Sprintf("Old suggestion %q is no longer declared. Choose the account or re-run suggestions.", suggestion.Account)
 				return draft, entry, nil
 			}
 			return nil, Entry{}, fmt.Errorf("cached AI suggestion references undeclared account %q", suggestion.Account)
 		}
 		entry.Postings[1].Account = suggestion.Account
-		draft.statement.accountSuggestion = suggestion.hint()
+		draft.statement.accountSuggestion = suggestion
 	}
 	return draft, entry, nil
 }

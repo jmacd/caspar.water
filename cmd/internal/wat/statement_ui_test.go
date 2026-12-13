@@ -513,7 +513,19 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 			}
 			app.QueueUpdate(func() { ui.app.GetFocus().(*tview.List).SetCurrentItem(2) })
 			app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-			waitFor("Statement row 3/4")
+			editor := waitFor("Statement row 3/4")
+			require.NotContains(t, editor, "AI suggestion:")
+			if test.wantAccount != "" {
+				require.Contains(t, editor, "Account prefilled from history.")
+				require.NotContains(t, editor, "PGANDE is PG&E")
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyF1, 0, tcell.ModNone))
+				waitFor("PGANDE is PG&E")
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+				waitFor("Statement row 3/4")
+			} else if test.name == "abstention" {
+				require.Contains(t, editor, "No history match. Choose an account.")
+				require.NotContains(t, editor, "Vendor is ambiguous")
+			}
 			var focused *tview.InputField
 			var account string
 			app.QueueUpdate(func() {

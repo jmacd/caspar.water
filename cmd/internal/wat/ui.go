@@ -337,7 +337,13 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		} else if draft.revision != nil {
 			hint = "F5 Spread posting | " + hint
 		}
-		ui.screen(title, form, hint+"\nF3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept")
+		detail := "F3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept"
+		if draft.statement != nil {
+			if why := draft.statement.accountSuggestion.hint(); why != "" {
+				detail = why + "\n\n" + detail
+			}
+		}
+		ui.screen(title, form, hint+"\n"+detail)
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()

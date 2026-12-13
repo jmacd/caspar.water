@@ -111,13 +111,13 @@ func TestReadableStatementHandlesRenamedSuggestion(t *testing.T) {
 	d, e, err := b.StatementDraft(s, 1)
 	require.NoError(t, err)
 	require.Empty(t, e.Postings[1].Account)
-	require.Contains(t, d.statement.accountSuggestion, retired)
+	require.Contains(t, d.statement.accountNotice, retired)
 	s.checkPayees = map[int]statementCheckPayee{1: {Row: 2, Payee: "Electric company", Postings: []statementSuggestedPosting{
 		{Account: "Expense:615.000:Utility", Amount: "1.00"}, {Account: retired, Amount: "11.34"},
 	}}}
 	d, e, err = b.StatementDraft(s, 1)
 	require.NoError(t, err)
-	require.Contains(t, d.statement.accountSuggestion, "No split applied")
+	require.Contains(t, d.statement.accountNotice, "No split applied")
 	require.Equal(t, []Posting{{s.BankAccount, "-12.34"}, {"", "12.34"}}, e.Postings)
 }
 
