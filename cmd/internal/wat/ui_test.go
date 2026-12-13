@@ -59,12 +59,81 @@ func TestTerminalSecondaryTextAcrossPages(t *testing.T) {
 	applyTUITheme()
 	t.Cleanup(func() { tview.Styles = styles })
 	ui := &terminal{app: tview.NewApplication(), books: &Books{}}
-	ui.menu()
-	assertMutedListExplanation(t, ui.app.GetFocus().(*tview.List),
-		"Record a transaction", "Balanced postings with a live balance")
 	ui.quickBooksMappingAccount(&quickBooksMappingReview{}, "Utilities")
 	assertMutedListExplanation(t, ui.app.GetFocus().(*tview.List),
 		"UNRESOLVED", "Do not permit a deterministic account mapping")
+}
+
+func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
+	b, _ := fixture(t, "")
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.entry() })
+	require.Contains(t, frame.text, "F1 Help")
+	require.NotContains(t, frame.text, "Ctrl-N/P")
+	key(tcell.KeyTab, 0)
+	key(tcell.KeyRune, 'X')
+	frame = key(tcell.KeyF1, 0)
+	require.Contains(t, frame.text, "Shortcuts")
+	require.Contains(t, frame.text, "Ctrl-N/P")
+	require.Contains(t, frame.text, b.Config.Journal)
+	frame = key(tcell.KeyF2, 0)
+	require.Contains(t, frame.text, "Shortcuts", "help must not dispatch Save")
+	frame = key(tcell.KeyEscape, 0)
+	require.Contains(t, frame.text, "UNSAVED")
+	require.Equal(t, "X", frame.value, "return to the same field, with the draft intact")
+	require.Empty(t, read(t, b.Config.ManualJournal))
+}
+
+func TestProgressScreenFramesStatusBetweenBannerAndControls(t *testing.T) {
+	styles := tview.Styles
+	applyTUITheme()
+	t.Cleanup(func() { tview.Styles = styles })
+	s := tcell.NewSimulationScreen("UTF-8")
+	app := tview.NewApplication().SetScreen(s)
+	t.Cleanup(s.Fini)
+	s.SetSize(60, 10)
+	showWatScreen(app, "AI account suggestions", "", progressPanel().SetText("Matching statement rows to accounts..."), "Esc Skip suggestions")
+	app.ForceDraw()
+	background := func(x, y int) tcell.Color {
+		_, _, style, _ := s.GetContent(x, y)
+		_, bg, _ := style.Decompose()
+		return bg
+	}
+	require.Equal(t, background(2, 0), background(59, 0), "the banner extends beyond its title")
+	require.NotEqual(t, background(59, 0), background(58, 4), "the workspace is distinct from the banner")
+	left, _, _, _ := s.GetContent(0, 1)
+	right, _, _, _ := s.GetContent(59, 8)
+	require.Equal(t, tview.Borders.TopLeftFocus, left)
+	require.Equal(t, tview.Borders.BottomRightFocus, right)
+	f, _, _, _ := s.GetContent(1, 9)
+	require.Equal(t, 'F', f, "the action bar stays below the frame")
+}
+
+func TestNarrowActionBarKeepsHelpAndWholeShortcuts(t *testing.T) {
+	s := tcell.NewSimulationScreen("UTF-8")
+	require.NoError(t, s.Init())
+	t.Cleanup(s.Fini)
+	bar := actionBar("F1 Help | F2 Save | F6 Split deposit by payer")
+	draw := func(width int) string {
+		s.SetSize(width, 24)
+		bar.SetRect(0, 23, width, 1)
+		bar.Draw(s)
+		var line strings.Builder
+		for x := 0; x < width; x++ {
+			r, _, _, _ := s.GetContent(x, 23)
+			line.WriteRune(r)
+		}
+		return line.String()
+	}
+	line := draw(26)
+	require.Contains(t, line, "F1 Help")
+	require.Contains(t, line, "F2 Save")
+	require.NotContains(t, line, "F6")
+	_, _, keyStyle, _ := s.GetContent(1, 23)
+	_, _, labelStyle, _ := s.GetContent(4, 23)
+	fg, bg, _ := keyStyle.Decompose()
+	require.NotEqual(t, fg, bg)
+	require.NotEqual(t, labelStyle, keyStyle)
+	require.Contains(t, draw(80), "F6 Split deposit by payer")
 }
 
 func TestTerminalRecordReviewAndCancel(t *testing.T) {

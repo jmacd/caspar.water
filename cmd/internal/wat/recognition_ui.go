@@ -125,7 +125,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		}
 		return event
 	})
-	ui.screen("Spread saved posting", body, "Preview updates as you edit | PgUp/PgDn Scroll | Tab Choose | Esc Back")
+	ui.screen("Spread saved posting", body, "Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.")
 }
 
 // Keep terminal styling out of the plain CLI preview and its review token.

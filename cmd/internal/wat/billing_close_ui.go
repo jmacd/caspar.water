@@ -205,9 +205,13 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		if p.readiness != nil {
 			hint += " | 4 Checks"
 		}
-		hint += " | Esc Edit terms | P Post"
+		hint += " | P Post | Esc Edit"
 		if front, _ := pages.GetFrontPage(); front == "4" {
-			hint += "\n Up/Down Select | Enter Evidence | V Show/hide passed | A Optional AI advice | D Draft accrual"
+			pagesHint := hint
+			hint = "Enter Evidence | V Show/hide passed | Esc Edit\n" + pagesHint + "\nUp/Down Select | D Draft accrual"
+			if ui.books.Config.BillingChecks != nil && ui.books.Config.BillingChecks.Operator != nil {
+				hint += " | A Optional AI advice"
+			}
 		}
 		ui.screen(title, pages, hint)
 	}

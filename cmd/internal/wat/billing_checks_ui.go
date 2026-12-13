@@ -165,7 +165,7 @@ func (ui *terminal) readinessAI(p *billingClosePlan, back func()) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		cancelled := false
-		status := tview.NewTextView().SetText("Reviewing operator evidence. The journal is unchanged.")
+		status := progressPanel().SetText("Reviewing operator evidence. The journal is unchanged.")
 		status.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
 			if e.Key() == tcell.KeyEscape {
 				cancelled = true
@@ -259,7 +259,7 @@ func (ui *terminal) readinessAccrual(p *billingClosePlan, back, refresh func()) 
 		ui.screen("Review operator accrual", tview.NewFlex().SetDirection(tview.FlexRow).AddItem(v, 0, 1, false).AddItem(buttons, 3, 0, true), "Tab Select | Enter Confirm | Esc Back")
 	}).AddButton("Cancel", back).SetCancelFunc(back)
 	show = func() {
-		ui.screen("Billing checks", form, "Use an actual invoice or other support; Wat never guesses a fee.")
+		ui.screen("Billing checks", form, "Tab Choose field or button | Esc Back\nUse an actual invoice or other support.")
 	}
 	show()
 }

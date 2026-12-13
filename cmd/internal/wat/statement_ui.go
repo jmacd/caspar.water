@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ func (ui *terminal) bankStatements() {
 		}
 		return event
 	})
-	ui.screen("Bank statements", list, "Enter Open / extract one statement | Esc Menu")
+	ui.screen("Bank statements", list, "Enter Open | Esc Menu\nOpening a READY statement starts extraction.")
 }
 
 func statementAccountLabel(account string) string {
@@ -131,10 +132,10 @@ func (ui *terminal) extractCachedStatementPayees(statement *Statement) {
 	frames := []string{"|", "/", "-", "\\"}
 	started := time.Now()
 	name := filepath.Base(statement.Source)
-	status := tview.NewTextView().SetText(statementPayeeExtractionStatus(
+	status := progressPanel().SetText(statementPayeeExtractionStatus(
 		name, ui.books.Config.Statement.Model, frames[0], 0,
 	))
-	ui.screen("Check payee extraction", status, "Extraction in progress")
+	ui.screen("Check payee extraction", status, "")
 	var progress bytes.Buffer
 	result := make(chan error, 1)
 	go func() {
@@ -174,10 +175,10 @@ func (ui *terminal) extractCachedStatementPayees(statement *Statement) {
 func (ui *terminal) extractPendingStatement(pending *PendingStatement) {
 	frames := []string{"|", "/", "-", "\\"}
 	started := time.Now()
-	status := tview.NewTextView().SetText(statementExtractionStatus(
+	status := progressPanel().SetText(statementExtractionStatus(
 		pending.Name, ui.books.Config.Statement.Model, frames[0], 0,
 	))
-	ui.screen("Statement extraction", status, "Extraction in progress")
+	ui.screen("Statement extraction", status, "")
 	var progress bytes.Buffer
 	result := make(chan statementExtractionResult, 1)
 	go func() {
@@ -254,16 +255,19 @@ func (ui *terminal) statementList() {
 		return
 	}
 	list := themedList().ShowSecondaryText(true)
-	footer := "Enter Select | i Source/notices | Esc " + destination + " | Only Save records an entry"
+	footer := "Enter Open row | i Notices | Esc " + destination
 	recorded := 0
 	for index, row := range ui.statement.Rows {
 		status := statuses[index]
 		label := "PENDING"
+		color := tuiHighlight
 		if status.Recorded {
 			label = "RECORDED"
+			color = tcell.ColorLightGreen
 			recorded++
 		} else if status.PossibleMatch {
 			label = "POSSIBLE MATCH"
+			color = tcell.ColorLightSalmon
 		}
 		var hints []string
 		if status.CheckPayeeEvidence != "" {
@@ -278,23 +282,23 @@ func (ui *terminal) statementList() {
 		if status.Suggestion != "" {
 			hints = append(hints, "Learned account: "+status.Suggestion)
 		}
-		hint := strings.Join(hints, " | ")
-		if hint == "" {
-			hint = "No exact register match or learned account"
-		}
 		if status.Recorded {
-			hint = "Enter to revise"
+			hints = nil
 		}
 		if checkpoint != nil {
 			label = "RECONCILED"
-			hint = "Finished reconciliation; transaction is read-only"
+			color = tuiAccent
+			hints = nil
 		}
 		description := ui.books.canonicalDescription(row.Description)
 		if description != row.Description {
-			hint = "Bank description: " + row.Description + " | " + hint
+			hints = append([]string{"Bank description: " + row.Description}, hints...)
 		}
-		list.AddItem(tview.Escape(fmt.Sprintf("%s | %s | %s | %s USD", label, row.Date, description, formatCents(row.Cents))),
-			tview.Escape(hint), 0, func() { ui.statementOpen(index) })
+		if os.Getenv("NO_COLOR") == "" {
+			label = keycap(label, color)
+		}
+		list.AddItem(label+tview.Escape(fmt.Sprintf(" | %s | %s | %s USD", row.Date, description, formatCents(row.Cents))),
+			tview.Escape(strings.Join(hints, " | ")), 0, func() { ui.statementOpen(index) })
 	}
 	if checkpoint == nil && recorded == len(statuses) {
 		if _, err := ui.books.Reconciliation(ui.statement); err != nil {
@@ -303,7 +307,7 @@ func (ui *terminal) statementList() {
 			})
 		} else {
 			list.AddItem("Reconcile statement", "Compare the complete bank register; Finish locks cleared transactions", 'r', ui.reconciliation)
-			footer = "Enter/r Reconcile | i Source/notices | Esc " + destination
+			footer = "r Reconcile | Enter Open | i Notices | Esc " + destination
 		}
 		list.SetCurrentItem(len(ui.statement.Rows))
 	}
@@ -476,9 +480,9 @@ func (ui *terminal) statementOpen(index int) {
 func (ui *terminal) refreshStatementSuggestions() {
 	statement := ui.statement
 	prepared := *statement
-	status := tview.NewTextView().SetText(
+	status := progressPanel().SetText(
 		"Re-reading check images, then refreshing account suggestions for unmatched rows.\n\nNo journal entries or original statement data will be changed.")
-	ui.screen("Re-run AI suggestions", status, "Inference in progress")
+	ui.screen("Re-run AI suggestions", status, "")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 		defer cancel()
@@ -513,10 +517,7 @@ func (ui *terminal) prepareStatementAccounts(statement *Statement, open func()) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	cancelled := false
-	status := tview.NewTextView().SetText(fmt.Sprintf(
-		"Preparing account suggestions for the complete statement with model %s.\n\nThe configured endpoint receives unmatched rows, declared payees and accounts, and same-bank, same-direction journal examples.\nSuggestions are saved with the statement so transaction entry needs no model calls. No journal entries will be written.",
-		ui.books.Config.Statement.Model,
-	))
+	status := progressPanel().SetText("Matching statement rows to accounts...\nModel input: bank rows and journal examples.")
 	status.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
 			cancelled = true
@@ -526,7 +527,9 @@ func (ui *terminal) prepareStatementAccounts(statement *Statement, open func()) 
 		}
 		return event
 	})
-	ui.screen("AI account suggestions", status, "Esc Cancel and review statement manually")
+	ui.screen("AI account suggestions", status, "Esc Skip suggestions\nModel: "+ui.books.Config.Statement.Model+
+		"\n\nSent to the model:\n  Unmatched rows\n  Declared payees and accounts\n  Same-bank journal examples with the same debit or credit direction"+
+		"\n\nSuggestions are saved with the statement. No journal entries are written.")
 	prepared := *statement
 	go func() {
 		defer cancel()

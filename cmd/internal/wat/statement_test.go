@@ -502,8 +502,7 @@ fi
 	require.Empty(t, read(t, books.Config.ManualJournal), "AI defaults must not write journals")
 	statuses, err := books.StatementStatuses(statement)
 	require.NoError(t, err)
-	require.Contains(t, statuses[1].CheckPayeeEvidence, "Feiner Fixings")
-	require.Contains(t, statuses[1].CheckPayeeEvidence, "97% confidence")
+	require.Equal(t, "Feiner Fixings (97%)", statuses[1].CheckPayeeEvidence)
 	require.NoError(t, books.saveQuickBooksMappings([]quickBooksAccountMapping{{
 		Label: "Utilities", Account: "Expense:615.000:Utility",
 	}}))

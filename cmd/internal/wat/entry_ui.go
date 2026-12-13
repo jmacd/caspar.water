@@ -60,9 +60,15 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 		box.SetFocusFunc(func() {
 			*focus = index
 			if field, ok := primitive.(*tview.InputField); ok {
+				field.SetFieldStyle(highlightStyle())
+				field.SetPlaceholderStyle(highlightStyle())
 				field.Autocomplete()
 			}
 		})
+		if field, ok := primitive.(*tview.InputField); ok {
+			normal, placeholder := field.GetFieldStyle(), field.GetPlaceholderStyle()
+			box.SetBlurFunc(func() { field.SetFieldStyle(normal).SetPlaceholderStyle(placeholder) })
+		}
 	}
 	metadata := []struct {
 		label string

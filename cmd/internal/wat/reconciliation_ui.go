@@ -36,8 +36,7 @@ func (ui *terminal) reconciliationAt(selected int) {
 			" Outstanding deposits:    %12s\n"+
 			" Outstanding payments:    %12s\n"+
 			" Adjusted statement:      %12s\n"+
-			" Unexplained difference:  %12s\n"+
-			"\n Outstanding items are existing book entries not yet cleared by the bank; no transaction is created.",
+			" Unexplained difference:  %12s",
 		formatCents(value.Statement.OpeningCents), formatCents(value.StatementCredits),
 		formatCents(value.StatementDebits), formatCents(value.Statement.ClosingCents),
 		formatCents(value.BookOpening), formatCents(value.BookCredits),
@@ -47,10 +46,10 @@ func (ui *terminal) reconciliationAt(selected int) {
 	list := themedList().ShowSecondaryText(true)
 	for _, item := range value.Items {
 		state := "UNEXPLAINED"
-		hint := "Review or edit it from the journal; o marks an existing genuine outstanding item"
+		hint := "Review or edit it from the journal"
 		if item.Outstanding {
 			state = "OUTSTANDING"
-			hint = "No transaction was created; o removes the outstanding classification"
+			hint = ""
 		}
 		list.AddItem(tview.Escape(fmt.Sprintf("%s | %s | %s | %s", state, item.Date, item.Description, formatCents(item.Cents))),
 			hint, 0, nil)
@@ -110,9 +109,9 @@ func (ui *terminal) reconciliationAt(selected int) {
 		return event
 	})
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(summary, 16, 0, false).
+		AddItem(summary, 14, 0, false).
 		AddItem(list, 0, 1, true)
 	ui.screen("Reconcile | "+value.Statement.Period.Start+" to "+value.Statement.Period.End, body,
-		"o Toggle existing outstanding item | f Finish | Esc Back")
+		"o Toggle outstanding | f Finish | Esc Back\nOutstanding items are existing book entries not yet cleared by the bank; no transaction is created.")
 	ui.app.SetFocus(list)
 }

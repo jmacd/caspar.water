@@ -177,7 +177,7 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 				return
 			}
 			review()
-		}, back, "Enter only what each payer contributed to this deposit. Leave other names blank.\n Tab Next payer | F2 Review address split | Esc Cancel")
+		}, back, "F2 Review addresses | Tab Next payer | Esc Cancel\nLeave other payers blank.")
 	}
 	review = func() {
 		form := themedForm().SetItemPadding(0)
@@ -221,7 +221,7 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 				}
 			})
 			ui.app.SetRoot(modal, true).SetFocus(modal)
-		}, totals, "Tab Next address | F2 Use split in unsaved transaction | Esc Edit payer totals\n Each payer's address amounts must add up to their payment.")
+		}, totals, "F2 Use split in draft | Tab Next address | Esc Payer totals\nEach payer's address amounts must add up to their payment.")
 	}
 	totals()
 }

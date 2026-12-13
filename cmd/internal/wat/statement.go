@@ -976,11 +976,11 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 		}
 		statuses[index].QuickBooksEvidence = register.hint()
 		if !statuses[index].Recorded && statuses[index].Suggestion == "" && register.Account == "" {
-			statuses[index].AIAccountEvidence = s.accountSuggestions[index].hint()
+			statuses[index].AIAccountEvidence = s.accountSuggestions[index].rowHint()
 		}
 		if suggestion, ok := s.checkPayees[index]; ok {
 			statuses[index].CheckPayeeEvidence = fmt.Sprintf(
-				"AI check image: %s (%.0f%% confidence)",
+				"%s (%.0f%%)",
 				suggestion.Payee,
 				suggestion.Confidence*100,
 			)

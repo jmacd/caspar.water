@@ -54,10 +54,9 @@ func TestBankStatementsMenuResumesRecordedRows(t *testing.T) {
 	list = ui.app.GetFocus().(*tview.List)
 	label, hint := list.GetItemText(0)
 	require.Contains(t, label, "RECORDED")
-	require.Equal(t, "Enter to revise", hint)
+	require.Empty(t, hint, "recorded rows don't repeat keyboard instructions")
 	label, _ = list.GetItemText(1)
 	require.Contains(t, label, "PENDING")
-	assertMutedListExplanation(t, list, "RECORDED |", "Enter to revise")
 	press(tcell.KeyEnter, 0)
 	account, ok := ui.app.GetFocus().(*tview.InputField)
 	require.True(t, ok, "recorded rows must reopen in the existing revision form")
@@ -224,8 +223,9 @@ func TestFinishedStatementIsReadOnlyInStatementMenus(t *testing.T) {
 	for index := range statement.Rows {
 		label, hint := list.GetItemText(index)
 		require.Contains(t, label, "RECONCILED")
-		require.Contains(t, hint, "read-only")
+		require.Empty(t, hint)
 	}
+	require.Contains(t, list.GetTitle(), "read-only")
 	label, hint := list.GetItemText(len(statement.Rows))
 	require.Equal(t, "Reopen reconciliation", label)
 	require.Contains(t, hint, "recorded entries remain")
@@ -378,22 +378,22 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 		{
 			name:     "suggestion",
 			content:  knownVendor,
-			wantText: "AI suggestion: Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
+			wantText: "Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
 		},
 		{
 			name: "direct statement", direct: true, content: knownVendor,
-			wantText: "AI suggestion: Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
+			wantText: "Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
 		},
 		{
 			name: "explicit refresh", refresh: true, content: knownVendor,
-			wantText: "AI suggestion: Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
+			wantText: "Expense:615.000:Utility", wantAccount: "Expense:615.000:Utility",
 		},
 		{
 			name: "abstention", content: `{"suggestions":[{"row":3,"account":"","example":0,"explanation":"Vendor is ambiguous."},{"row":4,"account":"","example":0,"explanation":"Vendor is ambiguous."}]}`,
 			wantText: "no confident account match",
 		},
 		{name: "failure", fail: true, wantText: "AI account suggestions failed"},
-		{name: "cancel", cancel: true, wantText: "No exact register match or learned account"},
+		{name: "cancel", cancel: true, wantText: "Bank statement review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			books, statement := statementAccountFixture(t)
@@ -478,7 +478,14 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				}
 			}
 			if test.cancel {
-				waitFor("Preparing account suggestions for the complete statement")
+				progress := waitFor("Matching statement rows to accounts")
+				require.Contains(t, progress, "Esc Skip suggestions")
+				require.NotContains(t, progress, "Declared payees and accounts")
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyF1, 0, tcell.ModNone))
+				help := waitFor("Declared payees and accounts")
+				require.Contains(t, help, books.Config.Statement.Model)
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+				waitFor("Matching statement rows to accounts")
 				select {
 				case <-started:
 				case <-time.After(5 * time.Second):
@@ -487,10 +494,14 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 			}
 			current := waitFor(test.wantText)
+			if test.wantAccount != "" {
+				require.NotContains(t, current, "AI suggestion:")
+				require.NotContains(t, current, "PGANDE is PG&E")
+			}
 			if test.fail {
 				require.Contains(t, current, "503")
 				app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
-				waitFor("No exact register match or learned account")
+				waitFor("Bank statement review")
 			}
 			if test.refresh {
 				app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone))
