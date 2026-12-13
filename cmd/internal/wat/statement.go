@@ -893,12 +893,29 @@ func transactionTag(tx journalTransaction, name string) string {
 }
 
 type StatementStatus struct {
-	Recorded           bool
-	PossibleMatch      bool
-	Suggestion         string
-	QuickBooksEvidence string
-	CheckPayeeEvidence string
-	AIAccountEvidence  string
+	Recorded               bool
+	RecordedPayee          string
+	RecordedCounteraccount string
+	PossibleMatch          bool
+	Suggestion             string
+	RegisterAccount        string
+	QuickBooksEvidence     string
+	CheckPayeeEvidence     string
+	AIAccountEvidence      string
+}
+
+func singleCounteraccount(tx journalTransaction, bank string) string {
+	var other string
+	for _, posting := range tx.Postings {
+		if posting.Account == bank {
+			continue
+		}
+		if other != "" && other != posting.Account {
+			return ""
+		}
+		other = posting.Account
+	}
+	return other
 }
 
 func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
@@ -932,6 +949,8 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			if err != nil {
 				return nil, err
 			}
+			payee, _, _ := strings.Cut(tx.Description, "|")
+			payee = strings.TrimSpace(payee)
 			if transactionTag(tx, "bank-row") == s.key(index) {
 				if statuses[index].Recorded {
 					return nil, fmt.Errorf("statement row %d is recorded more than once", index+1)
@@ -940,27 +959,19 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 					return nil, b.statementRowMismatchError(index, row, tx, amount)
 				}
 				statuses[index].Recorded = true
+				statuses[index].RecordedPayee = payee
+				statuses[index].RecordedCounteraccount = singleCounteraccount(tx, s.BankAccount)
 			}
 			if tx.Date == row.Date && amount == row.Cents {
 				statuses[index].PossibleMatch = true
 			}
-			payee, _, _ := strings.Cut(tx.Description, "|")
 			if !statementAccountHasIdentity(row.Description) ||
 				amount == 0 || (amount < 0) != (row.Cents < 0) ||
 				(transactionTag(tx, "bank-description") != descriptionKey(row.Description) &&
-					descriptionKey(b.canonicalPayee(strings.TrimSpace(payee))) != descriptionKey(b.canonicalPayee(row.Description))) {
+					descriptionKey(b.canonicalPayee(payee)) != descriptionKey(b.canonicalPayee(row.Description))) {
 				continue
 			}
-			other := ""
-			for _, posting := range tx.Postings {
-				if posting.Account != s.BankAccount {
-					if other != "" && other != posting.Account {
-						other = ""
-						break
-					}
-					other = posting.Account
-				}
-			}
+			other := singleCounteraccount(tx, s.BankAccount)
 			if other != "" && slices.Contains(accounts, other) {
 				choices[other] = true
 			}
@@ -975,6 +986,7 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			return nil, err
 		}
 		statuses[index].QuickBooksEvidence = register.hint()
+		statuses[index].RegisterAccount = register.Account
 		if !statuses[index].Recorded && statuses[index].Suggestion == "" && register.Account == "" {
 			statuses[index].AIAccountEvidence = s.accountSuggestions[index].rowHint()
 		}
@@ -984,9 +996,6 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 				suggestion.Payee,
 				suggestion.Confidence*100,
 			)
-			if suggestion.MemoOmitted {
-				statuses[index].CheckPayeeEvidence += " | Memo omitted"
-			}
 		}
 	}
 	return statuses, nil

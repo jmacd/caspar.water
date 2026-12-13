@@ -336,6 +336,7 @@ func TestStatementRecordingLearningAndProvenance(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, status[0].PossibleMatch, "overlapping/manual rows must be flagged, not silently posted or skipped")
 	require.False(t, status[0].Recorded)
+	require.Empty(t, status[0].RecordedPayee, "another row's payment must not supply a recorded payee")
 }
 
 func TestStatementSplitAndChangedRecordedRow(t *testing.T) {

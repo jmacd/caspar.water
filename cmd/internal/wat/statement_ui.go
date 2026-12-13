@@ -237,11 +237,9 @@ func statementPayeeExtractionStatus(name, model, frame string, elapsed time.Dura
 
 func (ui *terminal) statementList() {
 	back := ui.menu
-	backLabel := "Back to menu"
 	destination := "Menu"
 	if ui.statementBack != nil {
 		back = ui.statementBack
-		backLabel = "Back to statements"
 		destination = "Statements"
 	}
 	statuses, err := ui.books.StatementStatuses(ui.statement)
@@ -254,8 +252,32 @@ func (ui *terminal) statementList() {
 		ui.message(" Statement review failed ", err.Error(), back)
 		return
 	}
-	list := themedList().ShowSecondaryText(true)
-	footer := "Enter Open row | i Notices | Esc " + destination
+	table := themedTable().SetSelectable(true, false).SetFixed(1, 0).SetEvaluateAllRows(true)
+	const (
+		stateCol = iota
+		dateCol
+		amountCol
+		payeeCol
+		accountCol
+	)
+	put := func(r, col int, text string) *tview.TableCell {
+		cell := tview.NewTableCell(tview.Escape(text))
+		switch col {
+		case amountCol:
+			cell.SetAlign(tview.AlignRight)
+		case payeeCol:
+			cell.SetMaxWidth(32)
+		case accountCol:
+			cell.SetExpansion(1)
+		}
+		table.SetCell(r, col, cell)
+		return cell
+	}
+	for col, heading := range []string{"Status", "Date", "Amount (USD)", "Payee", "Account"} {
+		put(0, col, heading).SetAttributes(tcell.AttrBold).SetSelectable(false)
+	}
+	notes := make(map[int]string)
+	controls := []string{"Enter Open row"}
 	recorded := 0
 	for index, row := range ui.statement.Rows {
 		status := statuses[index]
@@ -269,65 +291,82 @@ func (ui *terminal) statementList() {
 			label = "POSSIBLE MATCH"
 			color = tcell.ColorLightSalmon
 		}
-		var hints []string
-		if status.CheckPayeeEvidence != "" {
-			hints = append(hints, status.CheckPayeeEvidence)
-		}
-		if status.QuickBooksEvidence != "" {
-			hints = append(hints, status.QuickBooksEvidence)
-		}
-		if status.AIAccountEvidence != "" {
-			hints = append(hints, status.AIAccountEvidence)
-		}
-		if status.Suggestion != "" {
-			hints = append(hints, "Learned account: "+status.Suggestion)
-		}
-		if status.Recorded {
-			hints = nil
-		}
 		if checkpoint != nil {
 			label = "RECONCILED"
 			color = tuiAccent
-			hints = nil
 		}
-		description := ui.books.canonicalDescription(row.Description)
-		if description != row.Description {
-			hints = append([]string{"Bank description: " + row.Description}, hints...)
+		r := index + 1
+		payee := ui.books.canonicalDescription(row.Description)
+		account := ""
+		if status.Recorded {
+			payee = status.RecordedPayee
+			account = status.RecordedCounteraccount
+			if account == "" {
+				account = "(Split)"
+			}
+		} else if checkpoint == nil {
+			if status.CheckPayeeEvidence != "" {
+				payee = status.CheckPayeeEvidence
+			} else if statementRowIsCheck(row) && !statementAccountHasIdentity(payee) {
+				payee = "Check"
+			}
+			notes[r] = status.QuickBooksEvidence
+			switch {
+			case status.RegisterAccount != "":
+				account = status.RegisterAccount
+			case status.Suggestion != "":
+				account = status.Suggestion
+				notes[r] = strings.TrimSpace(notes[r] + "  Account learned from history.")
+			default:
+				account = status.AIAccountEvidence
+			}
+			if ui.statement.checkPayees[index].MemoOmitted {
+				notes[r] = strings.TrimSpace(notes[r] + "  Memo omitted.")
+			}
 		}
+		stateCell := put(r, stateCol, label).SetAttributes(tcell.AttrBold)
 		if os.Getenv("NO_COLOR") == "" {
-			label = keycap(label, color)
+			stateCell.SetTextColor(color)
 		}
-		list.AddItem(label+tview.Escape(fmt.Sprintf(" | %s | %s | %s USD", row.Date, description, formatCents(row.Cents))),
-			tview.Escape(strings.Join(hints, " | ")), 0, func() { ui.statementOpen(index) })
+		put(r, dateCol, row.Date)
+		put(r, amountCol, formatCents(row.Cents))
+		put(r, payeeCol, payee)
+		put(r, accountCol, account)
 	}
+	shortcuts := map[rune]func(){'q': back}
+	addShortcut := func(key rune, label string, run func()) {
+		shortcuts[key] = run
+		controls = append(controls, string(key)+" "+label)
+	}
+	// When a statement is complete, Enter still offers the next step. Keep
+	// that button separate from the bank rows and let Tab return to them.
+	var next *tview.Button
+	var warning string
 	if checkpoint == nil && recorded == len(statuses) {
 		if _, err := ui.books.Reconciliation(ui.statement); err != nil {
-			list.AddItem("Reconciliation blocked", err.Error(), 0, func() {
+			warning = "Reconciliation blocked: " + err.Error()
+			next = themedButton("Reconciliation blocked - details").SetSelectedFunc(func() {
 				ui.message(" Cannot begin reconciliation ", err.Error(), ui.statementList)
 			})
 		} else {
-			list.AddItem("Reconcile statement", "Compare the complete bank register; Finish locks cleared transactions", 'r', ui.reconciliation)
-			footer = "r Reconcile | Enter Open | i Notices | Esc " + destination
+			next = themedButton("Reconcile statement").SetSelectedFunc(ui.reconciliation)
+			addShortcut('r', "Reconcile", ui.reconciliation)
 		}
-		list.SetCurrentItem(len(ui.statement.Rows))
 	}
 	if ui.queue != nil && checkpoint != nil {
 		label := "Next statement"
 		if ui.queue.position == ui.queue.total {
 			label = "Exit statement batch"
 		}
-		list.AddItem(label, "This statement is reconciled and read-only", 'n', func() {
+		advance := func() {
 			ui.queue.advance = true
 			ui.app.Stop()
-		})
-		list.SetCurrentItem(len(ui.statement.Rows))
-		footer = "Enter/n " + label + " | i Source/notices | Esc Menu"
+		}
+		next = themedButton(label).SetSelectedFunc(advance)
+		addShortcut('n', label, advance)
 	}
 	if checkpoint != nil {
-		list.AddItem(
-			"Reopen reconciliation",
-			"Remove Finish checkpoint; recorded entries remain and become editable",
-			'u',
+		addShortcut('u', "Reopen",
 			func() {
 				modal := themedModal().
 					SetText("Reopen this reconciliation?\n\nIts recorded entries will remain in the journal and become editable. Any later finished reconciliation for the same bank account will also be reopened.").
@@ -354,10 +393,9 @@ func (ui *terminal) statementList() {
 				ui.app.SetRoot(modal, true).SetFocus(modal)
 			},
 		)
-		footer += " | u Reopen"
 	}
 	if checkpoint == nil && recorded < len(statuses) && ui.books.statementAccountAIConfigured() {
-		list.AddItem("Re-run AI suggestions", "Read check images again, then refresh unmatched accounts", 'a', func() {
+		addShortcut('a', "Refresh suggestions", func() {
 			modal := themedModal().
 				SetText("Re-run check payee recognition and account suggestions?\n\nThis sends statement images and relevant journal examples to the configured model. Saved transactions and original statement data will not change.").
 				AddButtons([]string{"Cancel", "Re-run"})
@@ -370,9 +408,8 @@ func (ui *terminal) statementList() {
 			})
 			ui.app.SetRoot(modal, true).SetFocus(modal)
 		})
-		footer += " | a Re-run AI"
 	}
-	list.AddItem("Statement notices / source", "Extraction warnings and PDF location; balance checks are not proof of reconciliation", 'i', func() {
+	addShortcut('i', "Notices", func() {
 		period := "Statement dates unavailable"
 		if ui.statement.Period != nil {
 			period = ui.statement.Period.Start + " to " + ui.statement.Period.End
@@ -381,19 +418,37 @@ func (ui *terminal) statementList() {
 			"\n\nCompare extracted rows with the PDF. Matching opening/closing balances alone does not establish completeness or reconciliation."
 		ui.message(" Statement source ", message, ui.statementList)
 	})
-	list.AddItem(backLabel, "Saved rows remain recorded; pending rows can be resumed", 'q', back)
+	controls = append(controls, "Esc Back")
 	state := fmt.Sprintf("%d/%d recorded", recorded, len(statuses))
 	if checkpoint != nil {
 		state = "RECONCILED - read-only"
 	}
-	list.SetBorder(true).SetTitle(fmt.Sprintf(" Bank statement | %s | %d notices (i) ", state, len(ui.statement.Warnings)))
-	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+	table.SetBorder(true).SetTitle(fmt.Sprintf(" Bank statement | %s | %d notices (i) ", state, len(ui.statement.Warnings)))
+	table.SetSelectedFunc(func(r, _ int) {
+		if r >= 1 && r <= len(ui.statement.Rows) {
+			ui.statementOpen(r - 1)
+		}
+	})
+	capture := func(event *tcell.EventKey) *tcell.EventKey {
+		if next != nil && (event.Key() == tcell.KeyTab || event.Key() == tcell.KeyBacktab) {
+			if next.HasFocus() {
+				ui.app.SetFocus(table)
+			} else {
+				ui.app.SetFocus(next)
+			}
+			return nil
+		}
 		if event.Key() == tcell.KeyEscape {
 			back()
 			return nil
 		}
+		if run := shortcuts[event.Rune()]; event.Key() == tcell.KeyRune && run != nil {
+			run()
+			return nil
+		}
 		return event
-	})
+	}
+	table.SetInputCapture(capture)
 	title := "Bank statement review"
 	if ui.statement.Period != nil {
 		title += " | " + ui.statement.Period.Start + " to " + ui.statement.Period.End
@@ -401,7 +456,31 @@ func (ui *terminal) statementList() {
 	if ui.queue != nil {
 		title = fmt.Sprintf("Statement %d/%d | %s", ui.queue.position, ui.queue.total, ui.queue.path)
 	}
-	ui.screen(title, list, footer)
+	table.SetBackgroundColor(tuiBackground)
+	body := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(table, 0, 1, next == nil)
+	note := tview.NewTextView().SetWordWrap(true)
+	note.SetBackgroundColor(tuiBackground)
+	body.AddItem(note, 0, 0, false)
+	updateNote := func(row, _ int) {
+		text := notes[row]
+		if warning != "" {
+			text = warning
+		}
+		note.SetText(text).ScrollToBeginning()
+		height := 0
+		if text != "" {
+			height = 2
+		}
+		body.ResizeItem(note, height, 0)
+	}
+	table.SetSelectionChangedFunc(updateNote).Select(1, 0)
+	updateNote(1, 0)
+	if next != nil {
+		next.SetInputCapture(capture)
+		body.AddItem(next, 1, 0, true)
+		controls[0] = "Enter Select | Tab Rows/action"
+	}
+	ui.screen(title, body, strings.Join(controls, " | ")+"\nq Back to "+destination)
 }
 
 func (ui *terminal) statementNext(previous int) {
