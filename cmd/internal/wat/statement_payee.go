@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -41,11 +40,12 @@ type statementAISettings struct {
 }
 
 type statementCheckPayee struct {
-	Row        int                         `json:"row"`
-	Payee      string                      `json:"payee"`
-	Confidence float64                     `json:"confidence"`
-	Memo       string                      `json:"memo,omitempty"`
-	Postings   []statementSuggestedPosting `json:"postings,omitempty"`
+	Row         int                         `json:"row"`
+	Payee       string                      `json:"payee"`
+	Confidence  float64                     `json:"confidence"`
+	Memo        string                      `json:"memo,omitempty"`
+	MemoOmitted bool                        `json:"memo_omitted,omitempty"`
+	Postings    []statementSuggestedPosting `json:"postings,omitempty"`
 }
 
 type statementSuggestedPosting struct {
@@ -268,7 +268,8 @@ func decodeStatementCheckPayeesWithCoverage(data []byte, statement *Statement, r
 		if suggestion.Confidence < 0 || suggestion.Confidence > 1 {
 			return nil, fmt.Errorf("check payee extraction row %d has an invalid confidence", suggestion.Row)
 		}
-		if strings.TrimSpace(suggestion.Memo) != suggestion.Memo ||
+		if (suggestion.MemoOmitted && suggestion.Memo != "") ||
+			strings.TrimSpace(suggestion.Memo) != suggestion.Memo ||
 			!singleLine(suggestion.Memo) ||
 			strings.ContainsAny(suggestion.Memo, ";|") {
 			return nil, fmt.Errorf("check payee extraction row %d has an invalid memo", suggestion.Row)
@@ -434,19 +435,6 @@ func (b *Books) extractStatementCheckPayees(
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		settings.Python,
-		"-c",
-		statementPayeeParser,
-		path,
-		settings.APIBase,
-		settings.APIVersion,
-		settings.Model,
-		statement.Hash,
-	)
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.Stderr = progress
 	fmt.Fprintf(
 		progress,
 		"Reading check payees with configured %s model %s; sending statement page images to %s. No journal entries will be written.\n",
@@ -454,10 +442,7 @@ func (b *Books) extractStatementCheckPayees(
 		settings.Model,
 		settings.APIBase,
 	)
-	data, err := cmd.Output()
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("check payee extraction: %w", ctx.Err())
-	}
+	data, err := settings.runReader(ctx, progress, input, statementPayeeParser, path, statement.Hash)
 	if err != nil {
 		return nil, fmt.Errorf("check payee extraction failed: %w", err)
 	}

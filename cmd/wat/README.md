@@ -55,7 +55,12 @@ credentials or a statement parser. New PDF extraction uses the configured
 the configured model service. `WAT_STATEMENT_PYTHON` explicitly overrides the
 configured Python executable. For Azure, supply a short-lived `AZURE_AD_TOKEN`
 through the environment using the operator's credential setup; never put tokens
-in workspace files or Git. `--azure-cli` and `--inbox` were wrapper options,
+in workspace files or Git. If Azure returns **401 Unauthorized** while reading
+statement text or check images, Wat retries just that step once with the same
+token. A successful retry continues normally. If both attempts return 401,
+quit Wat and relaunch with a fresh token. If the
+Azure CLI is supplying it and a fresh launch still fails, sign in to the
+tenant that owns the resource before relaunching. `--azure-cli` and `--inbox` were wrapper options,
 not Wat CLI flags.
 
 Keep `wat/wat.yaml`, journals, source documents, and review artifacts out of this
@@ -1460,10 +1465,14 @@ PDF extraction uses `bankstatementparser` with the configured model.
 Azure uses a short-lived `AZURE_AD_TOKEN`; Ollama uses its direct local HTTP
 bridge. Text extraction has a 20-minute limit; check-image extraction has a
 separate 12-minute limit. Extraction never posts automatically.
-`wat` asks `bankstatementparser` to parse all embedded text available in the
-complete PDF. The extracted opening balance, transactions, and closing balance
+Wat uses Poppler's `pdftotext -layout` when installed so the model sees
+amounts aligned under the bank's Deposit and Withdrawal headings. Without
+Poppler, it reports that it is using the existing plain-text PDF reader.
+Both paths read the complete PDF. The extracted opening balance, transactions, and closing balance
 must balance-verify. Missing text or a discrepancy is reported as an extraction
-failure.
+failure. Wat saves the verified rows **before** reading check images. If check
+suggestions fail, the bank statement browser can still open those rows for
+manual review without extracting the PDF text again.
 
 When an extracted debit row contains the word `CHECK`, or has the exact
 `NUMBER MM/DD/YYYY $AMOUNT` form with a date and amount matching the row, Wat
@@ -1479,8 +1488,10 @@ no separate action. The validated suggestions are stored separately in
 `check-payees.json`, tied to the statement fingerprint and row numbers, and
 prefill only editable fields. For an exact configured payee, the sidecar may
 also hold a validated memo and balanced split proposed from its
-`transaction_prompts` rule. They do not alter extracted statement rows,
-reconciliation evidence, payee declarations, or journals. An exact QuickBooks
+`transaction_prompts` rule. Wat omits an unusable AI memo and flags its row;
+it keeps the payee and any separately validated split. Suggestions do not
+alter extracted statement rows, reconciliation evidence, payee declarations,
+or journals. An exact QuickBooks
 payee takes precedence and suppresses a split for a different payee; a nonempty
 QuickBooks memo takes precedence, while a matched AI split remains editable.
 The progress screen identifies that page images are being sent to the

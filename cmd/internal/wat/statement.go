@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -21,6 +22,36 @@ import (
 
 //go:embed statement_parser.py
 var statementParser string
+
+var errStatementAzureUnauthorized = errors.New("Azure rejected both attempts (401 Unauthorized). Quit Wat and restart with a fresh Azure token. If you use wat/run.sh, run bash wat/run.sh again.")
+
+func (s statementAISettings) runReader(ctx context.Context, progress io.Writer, input []byte, script, path string, extra ...string) ([]byte, error) {
+	args := append([]string{"-c", script, path, s.APIBase, s.APIVersion, s.Model}, extra...)
+	for attempt := 1; ; attempt++ {
+		cmd := exec.CommandContext(ctx, s.Python, args...)
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stderr = progress
+		data, err := cmd.Output()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Both readers use exit 77 only for an explicit Azure HTTP 401.
+		// Don't replay a timeout (unknown delivery) or a rejected bank result.
+		var exit *exec.ExitError
+		if s.Provider != "azure" || !errors.As(err, &exit) || exit.ExitCode() != 77 {
+			return data, err
+		}
+		if attempt == 2 {
+			return nil, errStatementAzureUnauthorized
+		}
+		fmt.Fprintln(progress, "Azure returned 401. Retrying this step once.")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
 
 type Statement struct {
 	Hash, Source             string
@@ -177,6 +208,19 @@ func descriptionKey(text string) string {
 }
 
 func (b *Books) LoadStatement(path string, options StatementOptions, progress io.Writer) (*Statement, error) {
+	statement, err := b.loadStatementRows(path, options, progress)
+	if err != nil {
+		return nil, err
+	}
+	if options.Extraction == "" {
+		if err := b.EnsureStatementCheckPayees(statement, progress); err != nil {
+			return nil, fmt.Errorf("verified bank rows are saved; check suggestions unavailable: %w", err)
+		}
+	}
+	return statement, nil
+}
+
+func (b *Books) loadStatementRows(path string, options StatementOptions, progress io.Writer) (*Statement, error) {
 	if progress == nil {
 		progress = io.Discard
 	}
@@ -201,14 +245,7 @@ func (b *Books) LoadStatement(path string, options StatementOptions, progress io
 			if options.Extraction != "" {
 				return nil, fmt.Errorf("statement already cached; omit --statement-extraction to reuse its stable row identities")
 			}
-			statement, err := b.cachedStatement(hash)
-			if err != nil {
-				return nil, err
-			}
-			if err := b.EnsureStatementCheckPayees(statement, progress); err != nil {
-				return nil, err
-			}
-			return statement, nil
+			return b.cachedStatement(hash)
 		} else if !os.IsNotExist(extractedErr) {
 			return nil, extractedErr
 		}
@@ -253,18 +290,6 @@ func (b *Books) LoadStatement(path string, options StatementOptions, progress io
 	data, err = bindStatementExtraction(data, statement.BankAccount)
 	if err != nil {
 		return nil, err
-	}
-	var checkPayees []byte
-	if options.Extraction == "" {
-		checkPayees, err = b.extractStatementCheckPayees(stagedPDF, statement, progress)
-		if err != nil {
-			return nil, err
-		}
-		if len(checkPayees) != 0 {
-			if err := createSyncedFile(filepath.Join(stage, statementCheckPayeesFile), checkPayees, 0600); err != nil {
-				return nil, err
-			}
-		}
 	}
 	extractionFile, err := os.CreateTemp(stage, ".source-")
 	if err != nil {
@@ -364,22 +389,8 @@ func (b *Books) extractStatement(path string, options StatementOptions, progress
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		settings.Python,
-		"-c",
-		statementParser,
-		path,
-		settings.APIBase,
-		settings.APIVersion,
-		settings.Model,
-	)
-	cmd.Stderr = progress
 	fmt.Fprintf(progress, "Extracting bank statement with configured %s model %s; no journal entries will be written.\n", settings.Provider, settings.Model)
-	data, err := cmd.Output()
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("statement extraction: %w", ctx.Err())
-	}
+	data, err := settings.runReader(ctx, progress, nil, statementParser, path)
 	if err != nil {
 		return nil, fmt.Errorf("statement extraction failed: %w", err)
 	}
@@ -421,15 +432,6 @@ func (b *Books) ExtractPendingStatement(hash string, options StatementOptions, p
 	data, err = bindStatementExtraction(data, statement.BankAccount)
 	if err != nil {
 		return nil, err
-	}
-	if options.Extraction == "" {
-		checkPayees, err := b.extractStatementCheckPayees(filepath.Join(dir, "original.pdf"), statement, progress)
-		if err != nil {
-			return nil, err
-		}
-		if err := publishStatementCheckPayees(dir, checkPayees); err != nil {
-			return nil, err
-		}
 	}
 	temp, err := os.CreateTemp(dir, ".extracted-")
 	if err != nil {
@@ -982,6 +984,9 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 				suggestion.Payee,
 				suggestion.Confidence*100,
 			)
+			if suggestion.MemoOmitted {
+				statuses[index].CheckPayeeEvidence += " | Memo omitted"
+			}
 		}
 	}
 	return statuses, nil

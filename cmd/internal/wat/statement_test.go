@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -58,6 +59,61 @@ func TestStatementCacheAndValidation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(books.Config.root, s.Source), []byte("%PDF-changed"), 0600))
 	_, err = books.LoadStatement(pdf, StatementOptions{}, nil)
 	require.ErrorContains(t, err, "fingerprint")
+}
+
+func TestStatementAzureUnauthorizedOffersFreshSignIn(t *testing.T) {
+	books, root := fixture(t, "")
+	parser := filepath.Join(root, "parser")
+	calls := filepath.Join(root, "calls")
+	t.Setenv("WAT_FAKE_CALLS", calls)
+	require.NoError(t, os.WriteFile(parser, []byte("#!/bin/sh\necho called >> \"$WAT_FAKE_CALLS\"\nexit 77\n"), 0700))
+	books.Config.Statement = StatementConfig{Python: parser, APIBase: "https://synthetic.cognitiveservices.azure.com", APIVersion: "test", Model: "azure/test"}
+	var progress strings.Builder
+	_, err := books.extractStatement("unused.pdf", StatementOptions{}, &progress)
+	require.ErrorIs(t, err, errStatementAzureUnauthorized)
+	require.Equal(t, "called\ncalled\n", read(t, calls))
+	message := statementFailureDetail(err, progress.String())
+	require.Contains(t, message, "401 Unauthorized")
+	require.Contains(t, message, "bash wat/run.sh")
+	require.NotContains(t, message, "exit status")
+	require.NotContains(t, message, "Extracting bank statement")
+}
+
+func TestStatementReaderOnlyRetriesExplicitAzureUnauthorized(t *testing.T) {
+	for _, tc := range []struct{ name, provider, firstExit, calls string }{
+		{"transient 401", "azure", "77", "rows\nrows\n"},
+		{"ordinary reader failure", "azure", "1", "rows\n"},
+		{"not Azure", "ollama", "77", "rows\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			t.Setenv("WAT_FAKE_CALLS", calls)
+			t.Setenv("WAT_FAKE_FIRST_EXIT", tc.firstExit)
+			parser := filepath.Join(dir, "parser")
+			require.NoError(t, os.WriteFile(parser, []byte(`#!/bin/sh
+set -eu
+if [ ! -e "$WAT_FAKE_CALLS" ]; then
+  cat >> "$WAT_FAKE_CALLS"
+  exit "$WAT_FAKE_FIRST_EXIT"
+fi
+cat >> "$WAT_FAKE_CALLS"
+echo recovered
+`), 0700))
+			settings := statementAISettings{Provider: tc.provider, Python: parser}
+			var progress strings.Builder
+			data, err := settings.runReader(context.Background(), &progress, []byte("rows\n"), "synthetic", "unused.pdf")
+			if tc.name == "transient 401" {
+				require.NoError(t, err)
+				require.Equal(t, "recovered\n", string(data))
+				require.Contains(t, progress.String(), "Retrying")
+			} else {
+				require.Error(t, err)
+				require.Empty(t, progress.String())
+			}
+			require.Equal(t, tc.calls, read(t, calls))
+		})
+	}
 }
 
 func TestStatementCanCrossCalendarYearBoundary(t *testing.T) {
@@ -544,6 +600,44 @@ func TestEnsureStatementCheckPayeesEnrichesOlderCache(t *testing.T) {
 	require.True(t, statement.checkPayeesLoaded)
 	require.Equal(t, "Feiner Fixings", statement.checkPayees[1].Payee)
 	require.FileExists(t, filepath.Join(cacheDir, statementCheckPayeesFile))
+}
+
+func TestStatementPreservesVerifiedRowsWhenCheckReaderFails(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "direct"
+		if pending {
+			name = "inbox"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, root := fixture(t, "")
+			content := []byte("%PDF-1.7\nsynthetic checks\n")
+			pdf := filepath.Join(root, "checks.pdf")
+			require.NoError(t, os.WriteFile(pdf, content, 0600))
+			if pending {
+				_, err := b.importPendingStatement(pdf, "checks.pdf")
+				require.NoError(t, err)
+			}
+			extraction := filepath.Join(root, "rows.json")
+			require.NoError(t, os.WriteFile(extraction, []byte(strings.Replace(statementJSON, "POWER CO", "CHECK 123", 1)), 0600))
+			t.Setenv("WAT_FAKE_EXTRACTION", extraction)
+			fake := filepath.Join(root, "parser")
+			require.NoError(t, os.WriteFile(fake, []byte(`#!/bin/sh
+	if printf '%s' "$2" | grep -q CHECK_PAYEE_SYSTEM_PROMPT; then exit 1; fi
+	cat "$WAT_FAKE_EXTRACTION"
+	`), 0700))
+			b.Config.Statement = StatementConfig{Python: fake, APIBase: "http://invalid.test", Model: "ollama/test"}
+			_, err := b.LoadStatement(pdf, StatementOptions{}, nil)
+			require.ErrorContains(t, err, "verified bank rows are saved")
+			require.NoError(t, os.Remove(extraction))
+			statement, err := b.cachedStatement(statementHash(content))
+			require.NoError(t, err)
+			require.Len(t, statement.Rows, 3)
+			require.Equal(t, int64(-1234), statement.Rows[1].Cents)
+			require.False(t, statement.checkPayeesLoaded)
+			require.NoFileExists(t, filepath.Join(root, filepath.Dir(statement.Source), statementCheckPayeesFile))
+			require.Empty(t, read(t, b.Config.ManualJournal))
+		})
+	}
 }
 
 func TestStatementTransactionPromptRequiresDeclaredPayee(t *testing.T) {

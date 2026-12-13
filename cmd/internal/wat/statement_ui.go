@@ -3,6 +3,7 @@ package wat
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -116,6 +117,16 @@ func (ui *terminal) showStatementFromBrowser(statement *Statement) {
 	ui.statementList()
 }
 
+func statementFailureDetail(err error, progress string) string {
+	if errors.Is(err, errStatementAzureUnauthorized) {
+		return errStatementAzureUnauthorized.Error()
+	}
+	if s := strings.TrimSpace(progress); s != "" {
+		return s + "\n\n" + err.Error()
+	}
+	return err.Error()
+}
+
 func (ui *terminal) extractCachedStatementPayees(statement *Statement) {
 	frames := []string{"|", "/", "-", "\\"}
 	started := time.Now()
@@ -138,13 +149,9 @@ func (ui *terminal) extractCachedStatementPayees(statement *Statement) {
 			case err := <-result:
 				ui.app.QueueUpdateDraw(func() {
 					if err != nil {
-						detail := strings.TrimSpace(progress.String())
-						if detail != "" {
-							detail += "\n\n"
-						}
-						detail += err.Error() + "\n\nThe statement remains available without AI payee defaults."
-						ui.message(" Check payee extraction failed ", detail, func() {
-							ui.prepareStatementAccounts(statement, func() { ui.showStatementFromBrowser(statement) })
+						detail := statementFailureDetail(err, progress.String())
+						ui.message(" Check suggestions unavailable ", "Your verified bank rows are saved. Press OK to review them without check suggestions.\n\n"+detail, func() {
+							ui.showStatementFromBrowser(statement)
 						})
 						return
 					}
@@ -186,11 +193,7 @@ func (ui *terminal) extractPendingStatement(pending *PendingStatement) {
 			case outcome := <-result:
 				ui.app.QueueUpdateDraw(func() {
 					if outcome.err != nil {
-						detail := strings.TrimSpace(progress.String())
-						if detail != "" {
-							detail += "\n\n"
-						}
-						detail += outcome.err.Error()
+						detail := statementFailureDetail(outcome.err, progress.String())
 						ui.message(" Statement extraction failed ", detail, ui.bankStatements)
 						return
 					}
