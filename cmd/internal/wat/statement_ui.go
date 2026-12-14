@@ -344,20 +344,10 @@ func (ui *terminal) statementList() {
 		shortcuts[key] = run
 		controls = append(controls, string(key)+" "+label)
 	}
-	// When a statement is complete, Enter still offers the next step. Keep
-	// that button separate from the bank rows and let Tab return to them.
+	// Only a finished batch statement defaults to advancing to the next one.
 	var next *tview.Button
-	var warning string
 	if checkpoint == nil && recorded == len(statuses) {
-		if _, err := ui.books.Reconciliation(ui.statement); err != nil {
-			warning = "Reconciliation blocked: " + err.Error()
-			next = themedButton("Reconciliation blocked - details").SetSelectedFunc(func() {
-				ui.message(" Cannot begin reconciliation ", err.Error(), ui.statementList)
-			})
-		} else {
-			next = themedButton("Reconcile statement").SetSelectedFunc(ui.reconciliation)
-			addShortcut('r', "Reconcile", ui.reconciliation)
-		}
+		addShortcut('r', "Reconcile", ui.reconciliation)
 	}
 	if ui.queue != nil && checkpoint != nil {
 		label := "Next statement"
@@ -469,9 +459,6 @@ func (ui *terminal) statementList() {
 	body.AddItem(note, 0, 0, false)
 	updateNote := func(row, _ int) {
 		text := notes[row]
-		if warning != "" {
-			text = warning
-		}
 		note.SetText(text).ScrollToBeginning()
 		height := 0
 		if text != "" {

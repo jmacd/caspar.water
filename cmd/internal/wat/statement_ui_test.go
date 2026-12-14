@@ -218,9 +218,6 @@ func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	ui.bankStatements()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
 	require.Nil(t, ui.queue, "a cached review must not advance a command-line batch")
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Equal(t, "Reconcile statement", button.GetLabel())
-	button.InputHandler()(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone), func(tview.Primitive) {})
 	table := ui.app.GetFocus().(*tview.Table)
 	require.Equal(t, len(statement.Rows)+1, table.GetRowCount())
 	table.InputHandler()(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone), func(tview.Primitive) {})
@@ -230,7 +227,7 @@ func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	require.False(t, queue.advance)
 	ui.menu()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyRune, '6', tcell.ModNone), func(tview.Primitive) {})
-	require.Equal(t, "Reconcile statement", ui.app.GetFocus().(*tview.Button).GetLabel())
+	require.IsType(t, (*tview.Table)(nil), ui.app.GetFocus())
 }
 
 func TestStatementListShowsRegisterDefault(t *testing.T) {
@@ -368,19 +365,22 @@ func TestReconciliationScreenDoesNotOpenTransactionEditor(t *testing.T) {
 	require.Same(t, list, ui.app.GetFocus(), "Enter must not open a reconciliation transaction or editor")
 }
 
-func TestStatementPageShowsBlockedReconciliationForOpeningMismatch(t *testing.T) {
+func TestStatementReviewOpensRowsAndOnlyChecksReconciliationOnRequest(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	saveBankEntry(t, books, "2021-03-31", "Preexisting mistake", "25.00")
 	recordStatement(t, books, statement)
-	ui := &terminal{app: tview.NewApplication(), books: books, statement: statement}
-	ui.statementList()
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Contains(t, button.GetLabel(), "Reconciliation blocked")
-	text := strings.Join(statementReviewText(t, ui.app), "\n")
-	require.Contains(t, text, "book opening balance -25.00")
-	require.NotContains(t, text, "outstanding")
-	button.InputHandler()(tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModNone), func(tview.Primitive) {})
-	require.Same(t, button, ui.app.GetFocus(), "blocked reconciliation has no r shortcut")
+	frame, key := registryTestTerminal(t, books, func(ui *terminal) {
+		ui.statement = statement
+		ui.statementList()
+	})
+	require.Contains(t, frame.text, "r Reconcile")
+	require.NotContains(t, frame.text, "book opening balance")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Revise existing transaction")
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statement review")
+	frame = key(tcell.KeyRune, 'r')
+	require.Contains(t, frame.text, "Cannot reconcile statement")
+	require.Contains(t, frame.text, "balance -25.00")
 }
 
 func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
@@ -704,14 +704,13 @@ func TestStatementBatchAdvanceRequiresRecordedRows(t *testing.T) {
 		require.NoError(t, err)
 	}
 	ui.statementList()
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Equal(t, "Reconcile statement", button.GetLabel(), "offer advancement directly after recording the final row")
+	require.IsType(t, (*tview.Table)(nil), ui.app.GetFocus(), "recording the final row must not switch to reconciliation")
 	ui.menu()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone), func(tview.Primitive) {})
 	require.False(t, queue.advance, "Quit must end the batch, not load the next file")
 	require.NoError(t, books.FinishReconciliation(statement))
 	ui.statementList()
-	button = ui.app.GetFocus().(*tview.Button)
+	button := ui.app.GetFocus().(*tview.Button)
 	require.Equal(t, "Next statement", button.GetLabel())
 	button.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
 	require.True(t, queue.advance)

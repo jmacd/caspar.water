@@ -1336,7 +1336,8 @@ the original PDF before recording.
 
 ## Reconcile and finish a statement
 
-After every row is recorded, choose **Reconcile statement (r)**. The reconciliation
+After every row is recorded, **Enter** still opens the selected transaction for
+review or revision. Press **r** when you want to reconcile. The reconciliation
 uses every posting to the statement's bound bank account through the statement
 closing date, including manual entries and not only transactions imported from
 that PDF. It shows:
@@ -1350,9 +1351,9 @@ that PDF. It shows:
 Reconciliation cannot begin with an unexplained opening balance. For the first
 statement, the book opening must equal the statement opening. For each later
 statement, it must equal the prior finished checkpoint's book closing, while the
-new statement opening must equal the prior statement closing. A mismatch appears
-as **Reconciliation blocked** on the statement page and must be corrected in the
-journal first; it cannot be classified as a current-period outstanding item.
+new statement opening must equal the prior statement closing. Wat reports an
+opening mismatch when you request reconciliation, not when you open the statement.
+Correct it before reconciling; it cannot be classified as a current-period outstanding item.
 
 Unmatched bank entries start as **UNEXPLAINED**. The reconciliation page is
 diagnostic and does not edit or enter transactions. Return to
