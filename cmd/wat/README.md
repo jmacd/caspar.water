@@ -1549,8 +1549,11 @@ Spreading never edits the payment or posts another bank movement.
 The required posting accounts and `Journal` payee must be declared. The
 amount is divided in whole cents, with extra cents going to the earliest
 months. F5 previews the automatic accounting method without a method selector.
-Dated entries are green and warnings are bold yellow
-(`NO_COLOR=1` omits this styling). Use PgUp/PgDn to scroll. Changing the
+The preview shows one row per monthly expense. Any payment-day clearing of
+accrued tax appears separately; it is not another expense. **F4** toggles the
+full posting details, including exact account names and the source ID.
+Warnings remain visible in both views (`NO_COLOR=1` omits styling).
+Use PgUp/PgDn to scroll. Changing the
 inputs clears any warning acknowledgment; only **Apply schedule** posts.
 The preview lists the dated debit and credit entries, not a second
 month-by-month asset balance forecast. It warns if the asset would go negative,
