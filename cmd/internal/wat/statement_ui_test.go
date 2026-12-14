@@ -471,8 +471,8 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 		`"explanation":"PGANDE is PG&E with the payment amount appended."},` +
 		`{"row":4,"account":"Expense:615.000:Utility","example":1,"explanation":"Same vendor."}]}`
 	for _, test := range []struct {
-		name, content, wantText, wantAccount string
-		fail, cancel, direct, refresh        bool
+		name, content, wantText, wantAccount    string
+		fail, cancel, direct, refresh, conflict bool
 	}{
 		{
 			name:     "suggestion",
@@ -492,10 +492,14 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 			wantText: "no confident account match",
 		},
 		{name: "failure", fail: true, wantText: "AI account suggestions failed"},
+		{name: "conflicting history", conflict: true, content: knownVendor, wantText: "Choose an account"},
 		{name: "cancel", cancel: true, wantText: "Bank statement review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			books, statement := statementAccountFixture(t)
+			if test.conflict {
+				saveBankEntry(t, books, "2021-04-25", "PG&E", "19.00")
+			}
 			journal := bankJournal(t, books, statement.BankAccount)
 			saved := read(t, journal)
 			started, release := make(chan struct{}), make(chan struct{})
@@ -610,7 +614,17 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				waitFor("Re-reading check images")
 				waitFor(test.wantText)
 			}
-			app.QueueUpdate(func() { ui.app.GetFocus().(*tview.Table).Select(3, 0) })
+			if test.conflict {
+				require.Contains(t, current, "Row 3 | 2021-05-05 | -20.00 USD")
+				require.Contains(t, current, "2021-04-05  PG&E | Electricity")
+				require.Contains(t, current, "Expense:615.000:Utility")
+				require.Contains(t, current, "2021-04-25  PG&E")
+				require.Contains(t, current, "Equity:218.000:Owner")
+				require.Contains(t, current, "Enter Review row 3")
+				require.NoFileExists(t, filepath.Join(books.Config.root, filepath.Dir(statement.Source), statementAccountSuggestionsFile))
+			} else {
+				app.QueueUpdate(func() { ui.app.GetFocus().(*tview.Table).Select(3, 0) })
+			}
 			app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 			editor := waitFor("Statement row 3/4")
 			require.NotContains(t, editor, "AI suggestion:")

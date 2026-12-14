@@ -211,7 +211,7 @@ belongs in the report workflow rather than persistent workspace configuration.
 A statement may cross a calendar-year boundary.
 
 The first time you open a statement, Wat uses the configured statement model to
-suggest accounts for all unmatched rows in one request, before transaction
+suggest accounts for unmatched rows with an identified payer or payee in one request, before transaction
 review begins. The request includes those bank rows, their suggested payees,
 declared payees, configured nonbank accounts, and accepted same-bank,
 same-direction journal description/account examples. This recognizes vendor
@@ -219,11 +219,21 @@ aliases and descriptions that include the payment amount without changing the
 original bank evidence. Listing statements does not make these requests, and
 workspaces without a configured statement model remain manual.
 
+`Deposit` is a valid journal payee, but not a payer identity. Wat does not
+learn an account from that label or use earlier generic deposits as examples.
+Without an independent match, choose the counteraccount yourself; for customer
+payments, open the row and press **F6** to split the deposit by payer.
+
 Validated suggestions and abstentions are saved in the statement's private
 `account-suggestions.json` sidecar, together with the evidence used for inference.
 Reopening the statement reuses this snapshot, and entering or advancing through
 transactions never calls the model. Existing exact-match defaults and check
-image splits take precedence over cached account suggestions.
+image splits take precedence over cached account suggestions. For a check
+whose resolved payee has a `transaction_prompts` rule, Wat skips generic
+account learning entirely. If the rule supplies no allocation and there is
+no exact mapped register account, the row shows **Review allocation**.
+Choose the account or split from the supporting record; a prior expense and
+a later payment against a payable are not interchangeable.
 
 Use **Re-run AI suggestions** (`a`) on an unfinished statement to read its check
 images again, then refresh account suggestions. This retries previously

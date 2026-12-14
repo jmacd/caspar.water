@@ -312,8 +312,14 @@ func (ui *terminal) statementList() {
 			}
 			notes[r] = status.QuickBooksEvidence
 			switch {
+			case len(status.rulePostings) > 1:
+				account = "(Split)"
+			case len(status.rulePostings) == 1:
+				account = status.rulePostings[0].Account
 			case status.RegisterAccount != "":
 				account = status.RegisterAccount
+			case status.checkRule:
+				account = "Review allocation"
 			case status.Suggestion != "":
 				account = status.Suggestion
 				notes[r] = strings.TrimSpace(notes[r] + "  Account learned from history.")
@@ -572,12 +578,43 @@ func (ui *terminal) refreshStatementSuggestions() {
 			statement.accountSuggestions = prepared.accountSuggestions
 			statement.accountSuggestionsLoaded = prepared.accountSuggestionsLoaded
 			if err != nil {
+				if ui.showStatementAccountConflict(err, statement, ui.statementList) {
+					return
+				}
 				ui.message(" AI refresh failed ", err.Error()+"\n\nCheck payees may have refreshed before account inference failed. Saved transactions are unchanged.", ui.statementList)
 				return
 			}
 			ui.statementList()
 		})
 	}()
+}
+
+func (ui *terminal) showStatementAccountConflict(err error, statement *Statement, back func()) bool {
+	var conflict *statementAccountConflict
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	view := tview.NewTextView().SetWordWrap(true).SetText(err.Error() +
+		"\n\nNo account defaults were applied. Check the invoice or receipt and choose the account or split for this payment.")
+	view.SetBorder(true).SetTitle(" Journal evidence ")
+	view.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		switch event.Key() {
+		case tcell.KeyEnter:
+			back()
+			// The browser callback establishes the statement context. Don't bypass
+			// an error opening the statement, or its normal duplicate/lock checks.
+			if _, ok := ui.app.GetFocus().(*tview.Table); ok && ui.statement == statement {
+				ui.statementOpen(conflict.row - 1)
+			}
+		case tcell.KeyEscape:
+			back()
+		default:
+			return event
+		}
+		return nil
+	})
+	ui.screen("Choose an account", view, fmt.Sprintf("Enter Review row %d | Esc Statement | PgUp/PgDn Scroll", conflict.row))
+	return true
 }
 
 func (ui *terminal) prepareStatementAccounts(statement *Statement, open func()) {
@@ -618,6 +655,9 @@ func (ui *terminal) prepareStatementAccounts(statement *Statement, open func()) 
 				return
 			}
 			if err != nil {
+				if ui.showStatementAccountConflict(err, statement, open) {
+					return
+				}
 				ui.message(" AI account suggestions failed ", err.Error()+"\n\nNo AI account defaults were applied. Continue to review the statement manually.", open)
 				return
 			}

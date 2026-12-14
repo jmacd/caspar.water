@@ -902,6 +902,8 @@ type StatementStatus struct {
 	QuickBooksEvidence     string
 	CheckPayeeEvidence     string
 	AIAccountEvidence      string
+	checkRule              bool
+	rulePostings           []statementSuggestedPosting
 }
 
 func singleCounteraccount(tx journalTransaction, bank string) string {
@@ -930,9 +932,26 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	rules, err := b.canonicalTransactionPrompts()
+	if err != nil {
+		return nil, err
+	}
 	statuses := make([]StatementStatus, len(s.Rows))
 	for index, row := range s.Rows {
+		register, err := b.statementRegisterDefault(row)
+		if err != nil {
+			return nil, err
+		}
+		check := s.checkPayees[index]
+		if len(rules) != 0 && statementRowIsCheck(row) {
+			payee := b.statementRowPayee(row, check, register)
+			statuses[index].checkRule = slices.ContainsFunc(rules, func(rule StatementTransactionPrompt) bool { return rule.Payee == payee })
+			if statuses[index].checkRule && payee == b.canonicalPayee(check.Payee) {
+				statuses[index].rulePostings = check.Postings
+			}
+		}
 		choices := make(map[string]bool)
+		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && !genericStatementDeposit(b.canonicalDescription(row.Description))
 		for _, tx := range transactions {
 			for _, name := range []string{"bank-row", "bank-description"} {
 				count := 0
@@ -965,7 +984,7 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			if tx.Date == row.Date && amount == row.Cents {
 				statuses[index].PossibleMatch = true
 			}
-			if !statementAccountHasIdentity(row.Description) ||
+			if !learn ||
 				amount == 0 || (amount < 0) != (row.Cents < 0) ||
 				(transactionTag(tx, "bank-description") != descriptionKey(row.Description) &&
 					descriptionKey(b.canonicalPayee(payee)) != descriptionKey(b.canonicalPayee(row.Description))) {
@@ -981,13 +1000,9 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 				statuses[index].Suggestion = account
 			}
 		}
-		register, err := b.statementRegisterDefault(row)
-		if err != nil {
-			return nil, err
-		}
 		statuses[index].QuickBooksEvidence = register.hint()
 		statuses[index].RegisterAccount = register.Account
-		if !statuses[index].Recorded && statuses[index].Suggestion == "" && register.Account == "" {
+		if !statuses[index].Recorded && !statuses[index].checkRule && statuses[index].Suggestion == "" && register.Account == "" {
 			statuses[index].AIAccountEvidence = s.accountSuggestions[index].rowHint()
 		}
 		if suggestion, ok := s.checkPayees[index]; ok {
@@ -1081,6 +1096,10 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 	if notice != "" {
 		draft.statement.accountNotice = notice
 	} else if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
+		if statuses[index].checkRule {
+			draft.statement.accountNotice = "No allocation from the payee rule. Choose the account or split for this check."
+			return draft, entry, nil
+		}
 		suggestion := s.accountSuggestions[index]
 		if suggestion.Account != "" && !slices.Contains(draft.accounts, suggestion.Account) {
 			if b.Config.EvidenceVersion == readableEvidenceVersion {
@@ -1095,6 +1114,18 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 	return draft, entry, nil
 }
 
+func (b *Books) statementRowPayee(row StatementRow, suggestion statementCheckPayee, register statementRegisterDefault) string {
+	payee := b.canonicalPayee(row.Description)
+	knownPayee := b.payeeRegistry != nil && b.payeeRegistry.names[payeeKey(row.Description)] != ""
+	if suggestion.Payee != "" && !knownPayee {
+		payee = suggestion.Payee
+	}
+	if register.exact() && register.Payee != "" {
+		payee = register.Payee
+	}
+	return b.canonicalPayee(payee)
+}
+
 func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, accounts []string) (Entry, string, error) {
 	row := s.Rows[index]
 	register, err := b.statementRegisterDefault(row)
@@ -1105,17 +1136,10 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 	if register.Account != "" {
 		counteraccount = register.Account
 	}
-	payee := b.canonicalPayee(row.Description)
 	suggestion, hasSuggestion := s.checkPayees[index]
-	knownPayee := b.payeeRegistry != nil && b.payeeRegistry.names[payeeKey(row.Description)] != ""
-	if hasSuggestion && !knownPayee {
-		payee = suggestion.Payee
-	}
+	payee := b.statementRowPayee(row, suggestion, register)
 	description, reference := "", statementRowReference(row)
-	if register.exact() && register.Payee != "" {
-		payee = register.Payee
-	}
-	applyInstructions := hasSuggestion && b.canonicalPayee(payee) == b.canonicalPayee(suggestion.Payee)
+	applyInstructions := hasSuggestion && payee == b.canonicalPayee(suggestion.Payee)
 	if applyInstructions {
 		description = suggestion.Memo
 	}
@@ -1149,7 +1173,7 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 			postings = append(postings, Posting{posting.Account, posting.Amount})
 		}
 	}
-	entry := Entry{Date: row.Date, Payee: b.canonicalPayee(payee), Description: description, Reference: reference, Source: s.Source,
+	entry := Entry{Date: row.Date, Payee: payee, Description: description, Reference: reference, Source: s.Source,
 		BankRow: s.key(index), BankDescription: descriptionKey(row.Description),
 		Postings: postings}
 	return entry, notice, nil
