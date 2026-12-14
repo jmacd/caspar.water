@@ -84,15 +84,21 @@ type statementAccountCache struct {
 	CheckPayees   map[int]statementCheckPayee     `json:"check_payees"`
 }
 
-func (s statementAccountSuggestion) hint() string {
+func (s statementAccountSuggestion) rowHint() string {
 	if s.Explanation == "" {
 		return ""
 	}
-	account := s.Account
-	if account == "" {
-		account = "no confident account match"
+	if s.Account == "" {
+		return "no confident account match"
 	}
-	return "AI suggestion: " + account + " | " + s.Explanation
+	return s.Account
+}
+
+func (s statementAccountSuggestion) hint() string {
+	if label := s.rowHint(); label != "" {
+		return "AI suggestion: " + label + " | " + s.Explanation
+	}
+	return ""
 }
 
 func (b *Books) statementAccountAIConfigured() bool {
@@ -147,7 +153,7 @@ func (b *Books) statementAccountInputs(statement *Statement) ([]statementAccount
 		if statuses[index].Recorded {
 			continue
 		}
-		entry, err := b.statementEntry(statement, index, statuses[index], allAccounts)
+		entry, _, err := b.statementEntry(statement, index, statuses[index], allAccounts)
 		if err != nil {
 			return nil, err
 		}

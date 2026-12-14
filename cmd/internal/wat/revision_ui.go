@@ -144,7 +144,7 @@ func (ui *terminal) journalEntryList(selectedID string) {
 		}
 		return event
 	})
-	footer := "Up/Down Select | / Search | Enter Revise | F5 Spread posting | Esc/q Menu"
+	footer := "Enter Revise | / Search | F5 Spread posting | Esc Menu\nUp/Down Select | q Menu"
 	if len(ui.books.Config.BankAccounts) == 1 {
 		footer += "\n Bank columns: " + ui.books.Config.BankAccounts[0].Account
 	} else if len(ui.books.Config.BankAccounts) > 1 {

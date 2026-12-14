@@ -1,0 +1,231 @@
+package wat
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+func (cfg Config) validateRecognitionRules() error {
+	seen := map[string]bool{}
+	for _, r := range cfg.RecognitionRules {
+		if seen[r.Asset] {
+			return fmt.Errorf("repeated recognition asset %q", r.Asset)
+		}
+		seen[r.Asset] = true
+		roles := []struct{ name, path, prefix string }{{"asset", r.Asset, "Asset:174."}, {"expense", r.Expense, "Expense:"}}
+		switch r.Kind {
+		case "insurance":
+			roles[1].prefix = "Expense:684."
+			if r.Liability != "" {
+				return fmt.Errorf("insurance recognition rule must not have a liability")
+			}
+		case "plant_tax":
+			roles[1].prefix = "Expense:408.1"
+			roles = append(roles, struct{ name, path, prefix string }{"liability", r.Liability, "Liability:236."})
+		default:
+			return fmt.Errorf("unrecognized recognition_rules kind %q", r.Kind)
+		}
+		for _, role := range roles {
+			if !strings.HasPrefix(role.path, role.prefix) || !slices.Contains(cfg.postingAccounts(), role.path) {
+				return fmt.Errorf("%s recognition %s %q must be a declared %s account", r.Kind, role.name, role.path, role.prefix)
+			}
+		}
+	}
+	return nil
+}
+
+func (cfg Config) recognitionRule(asset string) (recognitionRule, bool) {
+	if cfg.EvidenceVersion != readableEvidenceVersion {
+		return recognitionFor(asset)
+	}
+	for _, r := range cfg.RecognitionRules {
+		if r.Asset == asset {
+			n := 12
+			if r.Kind == "plant_tax" {
+				n = 6
+			}
+			return recognitionRule{r.Asset, r.Expense, r.Liability, n}, true
+		}
+	}
+	return recognitionRule{}, false
+}
+
+func sameEvidenceTransaction(a, b journalTransaction) bool {
+	a.Source, b.Source = nil, nil
+	return reflect.DeepEqual(a, b)
+}
+
+const sourceHeader = "; Expected payment sources for recognition. Evidence only: do not include in the books.\ninclude books/accounts.journal\n"
+
+// Parse with only the generated declarations; do not let an evidence journal
+// import the live payments and thereby compare a transaction with itself.
+func (b *Books) recognitionEvidence() (map[string]journalTransaction, *fileState, error) {
+	path := filepath.Join(b.Config.root, recognitionSourcesFile)
+	state, err := readNonsymlinkFileState(path, "recognition evidence")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	listing, err := b.run(path, "files")
+	if err != nil {
+		return nil, nil, err
+	}
+	files := strings.Split(strings.TrimSpace(listing), "\n")
+	if len(files) != 2 || !slices.Contains(files, b.Config.LocalAccounts) || !slices.Contains(files, path) {
+		return nil, nil, fmt.Errorf("%s must include only books/accounts.journal", recognitionSourcesFile)
+	}
+	txs, err := b.transactions(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	all := map[string]journalTransaction{}
+	for _, tx := range txs {
+		id, err := transactionID(tx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if b.transactionFile(tx) != path {
+			return nil, nil, fmt.Errorf("recognition evidence %s did not originate in %s", id, path)
+		}
+		if _, dup := all[id]; dup {
+			return nil, nil, fmt.Errorf("duplicate recognition evidence for %s", id)
+		}
+		all[id] = tx
+	}
+	return all, &state, nil
+}
+
+func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling bool) error {
+	if _, err := appliedBillingSpans(txs, readableEvidenceVersion); err != nil {
+		return err
+	}
+	sources, _, err := b.recognitionEvidence()
+	if err != nil {
+		return err
+	}
+	for _, tx := range txs {
+		if b.transactionFile(tx) == filepath.Join(b.Config.root, recognitionSourcesFile) {
+			return fmt.Errorf("%s must not be included in the books", recognitionSourcesFile)
+		}
+	}
+	if err = b.verifyRecognition(txs, sources, nil); err != nil {
+		return err
+	}
+	if strictBilling {
+		warn, err := priorBillingWarnings(txs, readableEvidenceVersion)
+		if err != nil {
+			return err
+		}
+		if warn != "" {
+			return fmt.Errorf("billing evidence: %s", strings.TrimSpace(warn))
+		}
+	}
+	return nil
+}
+
+// Publish a source before the journal save. A failure between saves leaves
+// only a verified evidence record, never a booked schedule without its source.
+func (p *recognitionPlan) preserveSource() error {
+	d := p.snapshot
+	b := d.books
+	path := filepath.Join(b.Config.root, recognitionSourcesFile)
+	existing, state, err := b.recognitionEvidence()
+	if err != nil {
+		return err
+	}
+	id := transactionTag(p.source, "id")
+	if prior, ok := existing[id]; ok {
+		if !sameEvidenceTransaction(prior, p.source) {
+			return fmt.Errorf("saved recognition source %s changed", id)
+		}
+		d.inputs[path] = *state
+		return nil
+	}
+	data := d.files[b.transactionFile(p.source)].data
+	start, end, err := entryOffsets(p.source, data)
+	if err != nil {
+		return err
+	}
+	base := []byte(sourceHeader)
+	if state != nil {
+		base = state.data
+	}
+	proposed := bytes.Join([][]byte{base, data[start:end], nil}, []byte("\n"))
+	validate := func() error {
+		return d.withProposedBooks(nil, func(journal string) error {
+			staged := *b
+			// withProposedBooks stages the master at books/books.journal.
+			staged.Config.root = filepath.Dir(filepath.Dir(journal))
+			staged.Config.LocalAccounts = filepath.Join(filepath.Dir(journal), accountsJournal)
+			if err := createExclusiveFile(filepath.Join(staged.Config.root, recognitionSourcesFile), proposed); err != nil {
+				return err
+			}
+			records, _, err := staged.recognitionEvidence()
+			if err != nil {
+				return err
+			}
+			if len(records) != len(existing)+1 || !sameEvidenceTransaction(records[id], p.source) {
+				return fmt.Errorf("recognition evidence for %s cannot be preserved", id)
+			}
+			for key, prior := range existing {
+				if !sameEvidenceTransaction(prior, records[key]) {
+					return fmt.Errorf("recognition evidence for %s would change", key)
+				}
+			}
+			return nil
+		})
+	}
+	if state == nil {
+		if err := validate(); err != nil {
+			return err
+		}
+		if err := d.unchanged(); err != nil {
+			return err
+		}
+		// Publish the complete file atomically; never overwrite a racing writer.
+		tmp, err := os.CreateTemp(b.Config.root, ".wat-recognition-")
+		if err != nil {
+			return err
+		}
+		name := tmp.Name()
+		err = tmp.Close()
+		if err == nil {
+			err = writeSynced(name, proposed, 0600)
+		}
+		if err == nil {
+			err = os.Link(name, path)
+		}
+		if err == nil {
+			err = syncDirectory(b.Config.root)
+		}
+		if err = errors.Join(err, os.Remove(name)); err != nil {
+			return err
+		}
+	} else {
+		if prior, ok := d.inputs[path]; ok && !bytes.Equal(prior.data, state.data) {
+			return fmt.Errorf("recognition evidence changed; reopen the spread preview")
+		}
+		d.inputs[path] = *state
+		if _, _, err := saveSingleFile(path, *state, proposed, d.unchanged, validate); err != nil {
+			return err
+		}
+	}
+	existing, state, err = b.recognitionEvidence()
+	if err != nil {
+		return err
+	}
+	if state == nil || !bytes.Equal(state.data, proposed) || !sameEvidenceTransaction(existing[id], p.source) {
+		return fmt.Errorf("recognition source %s did not round-trip; no schedule posted", id)
+	}
+	d.inputs[path] = *state
+	return nil
+}

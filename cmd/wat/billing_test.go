@@ -11,6 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func billingReviewToken(t *testing.T, preview string) string {
+	t.Helper()
+	_, token, ok := strings.Cut(preview, "\n; Review token: ")
+	require.True(t, ok)
+	token, _, _ = strings.Cut(token, "\n")
+	require.Regexp(t, "^[0-9a-f]{32}$", token)
+	return token
+}
+
 func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
 	if _, err := exec.LookPath("hledger"); err != nil {
 		t.Skip("requires hledger")
@@ -214,12 +223,12 @@ accounts:
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
 	require.Contains(t, out, "No eligible connections")
-	require.Contains(t, out, "Assessed: 0.00; unassigned: 30.00")
+	require.Contains(t, strings.Join(strings.Fields(out), " "), "Unbilled (14) $30.00")
 	require.Contains(t, out, "billing-count: 0")
 	after, err := os.ReadFile(declarations)
 	require.NoError(t, err)
 	require.Equal(t, original, after, "read-only review and close do not regenerate the reordered declarations")
-	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	token := billingReviewToken(t, out)
 	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-32")
 	require.ErrorContains(t, err, "C-0001: billing_start")
 	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-31")
@@ -230,8 +239,9 @@ accounts:
 	require.ErrorContains(t, err, "token does not match")
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
-	require.Contains(t, out, "Fixed shares: 14 = 1 billed + 13 unbilled")
-	require.Contains(t, out, "Assessed: 2.14; unassigned: 27.86")
+	require.Contains(t, out, "Allocation (14 shares)")
+	require.Contains(t, strings.Join(strings.Fields(out), " "), "Billed (1) $2.14")
+	require.Contains(t, strings.Join(strings.Fields(out), " "), "Unbilled (13) $27.86")
 	for _, flag := range []string{"--bill", "--effective-connections", "--default-weight", "--unbilled-weight", "--weight"} {
 		_, err := run(append(closeArgs, flag, "1")...)
 		require.ErrorContains(t, err, "unknown flag: "+flag)
@@ -240,7 +250,8 @@ accounts:
 	require.NoError(t, os.WriteFile(policy, []byte("version: 1\nbill_from: 2021-12\nrevenue_account: Income:460.100:Service\nbillable_expenses: [Expense:615.001:Other]\n"), 0600))
 	out, err = run(append(closeArgs, "--policy", policy)...)
 	require.NoError(t, err)
-	require.Contains(t, out, "Assessed: 0.50; unassigned: 6.50")
+	require.Contains(t, strings.Join(strings.Fields(out), " "), "Billed (1) $0.50")
+	require.Contains(t, strings.Join(strings.Fields(out), " "), "Unbilled (13) $6.50")
 	after, err = os.ReadFile(declarations)
 	require.NoError(t, err)
 	require.Equal(t, original, after, "billing review and previews do not refresh declarations")
@@ -326,7 +337,7 @@ services: []
 	decls, err := os.ReadFile(filepath.Join(root, "books", "accounts.journal"))
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
-	token, _, _ := strings.Cut(strings.TrimPrefix(out, "; Review token: "), "\n")
+	token := billingReviewToken(t, out)
 	_, err = run("connection", "edit", "Shop", "--billing-class", "normal")
 	require.NoError(t, err)
 	_, err = run(append(closeArgs, "--apply", token)...)

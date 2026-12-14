@@ -55,7 +55,7 @@ func (ui *terminal) registryMenu() {
 		}
 		return event
 	})
-	ui.screen("Accounts / services", list, "1 Browse connections | 2 Browse accounts | a Add account | n Add connection | o Open service | Esc Back")
+	ui.screen("Accounts / services", list, "Enter Open | 1 Connections | 2 Accounts | Esc Back\na Add account | n Add connection | o Open service")
 }
 
 func (ui *terminal) accountDetails(kind, id string) {
@@ -119,7 +119,7 @@ func (ui *terminal) registryForm(title string, form *tview.Form, draft *Registry
 func (ui *terminal) accountSaveForm(title string, form *tview.Form, save func() (string, bool, error)) {
 	var show func()
 	show = func() {
-		ui.screen(title, form, "F2 Save this step | Esc Discard draft | Earlier saves are retained")
+		ui.screen(title, form, "F2 Save this step | Esc Discard draft\nEarlier saves are retained.")
 		ui.app.SetFocus(form)
 	}
 	discard := func() {
@@ -389,7 +389,7 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 	}
 	var show func()
 	show = func() {
-		ui.screen(action+" "+id, form, "Preview before saving | Esc Back | No automatic tariff or refund")
+		ui.screen(action+" "+id, form, "Tab Choose field or button | Esc Back\nPreview before saving. No automatic tariff or refund.")
 		ui.app.SetFocus(form)
 	}
 	back := func() { ui.accountDetails("service", id) }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,6 +104,18 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	if b.Config.EvidenceVersion == readableEvidenceVersion {
+		sources, state, err := b.recognitionEvidence()
+		if err != nil {
+			return nil, err
+		}
+		if err := b.verifyRecognition(txs, sources, nil); err != nil {
+			return nil, err
+		}
+		if state != nil {
+			d.inputs[filepath.Join(b.Config.root, recognitionSourcesFile)] = *state
+		}
+	}
 	var source *journalTransaction
 	for i, tx := range txs {
 		for _, t := range tx.Tags {
@@ -154,6 +167,7 @@ func recognitionCents(tx journalTransaction, i int) (int64, error) {
 
 type recognitionPlan struct {
 	snapshot                *Draft
+	source                  journalTransaction
 	journal, preview, token string
 	existing, warnings      bool
 }
@@ -163,7 +177,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, fmt.Errorf("select a posting number from 1 to %d", len(s.tx.Postings))
 	}
 	p := s.tx.Postings[number-1]
-	r, ok := recognitionFor(p.Account)
+	r, ok := s.draft.books.Config.recognitionRule(p.Account)
 	if !ok {
 		return nil, fmt.Errorf("posting %d is not a supported prepaid insurance or plant property-tax asset", number)
 	}
@@ -185,7 +199,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	for _, tx := range s.txs {
 		id := transactionTag(tx, "id")
 		sameSource := transactionTag(tx, "recognition-source") == s.id
-		if sameSource && transactionTag(tx, "recognition-digest") != s.digest {
+		if sameSource && s.draft.books.Config.EvidenceVersion != 2 && transactionTag(tx, "recognition-digest") != s.digest {
 			return nil, fmt.Errorf("the saved source of an existing recognition schedule changed; reconcile it before creating another")
 		}
 		if !strings.HasPrefix(id, key+"-") && !(sameSource && transactionTag(tx, "recognition-posting") == strconv.Itoa(number)) {
@@ -208,7 +222,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if err != nil {
 		return nil, err
 	}
-	plan := &recognitionPlan{snapshot: s.draft, existing: len(stored) != 0}
+	plan := &recognitionPlan{snapshot: s.draft, source: s.tx, existing: len(stored) != 0}
 	if plan.existing && len(stored) != len(lines) {
 		return nil, fmt.Errorf("existing recognition schedule is incomplete; reconcile it rather than generating duplicates")
 	}
@@ -226,9 +240,13 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 				return nil, fmt.Errorf("existing recognition entry %s does not match the saved schedule; reconcile it manually", id)
 			}
 		}
+		evidenceTag := "recognition-digest: " + s.digest
+		if s.draft.books.Config.EvidenceVersion == 2 {
+			evidenceTag = "recognition-evidence-version: 2"
+		}
 		entry := Entry{Date: l.date, Payee: "Journal", Description: l.purpose + " " + coverage,
 			comments: []string{"recognition-source: " + s.id, "recognition-posting: " + strconv.Itoa(number),
-				"recognition-digest: " + s.digest, "recognition-coverage: " + coverage, "recognition-method: " + method},
+				evidenceTag, "recognition-coverage: " + coverage, "recognition-method: " + method},
 			Postings: []Posting{{l.debit, formatCents(l.cents)}, {l.credit, formatCents(-l.cents)}}}
 		text, err := entry.render(s.draft.accounts, id)
 		if err != nil {
@@ -249,6 +267,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, fmt.Errorf("declare the Journal payee before creating a recognition schedule")
 	}
 	reviewHash := sha256.New()
+	io.WriteString(reviewHash, s.digest) // ephemeral: a fresh review is required if the source changes
 	plan.warnings, err = s.reviewWarnings(&out, reviewHash, r, span, lines)
 	if err != nil {
 		return nil, err
@@ -305,7 +324,7 @@ func (s *recognitionSource) reviewWarnings(out *strings.Builder, evidence io.Wri
 		events = append(events, activity{l.date, l.purpose, l.credit, -l.cents, true})
 	}
 	slices.SortStableFunc(events, func(a, b activity) int { return cmp.Compare(a.date, b.date) })
-	spans, err := appliedBillingSpans(s.txs)
+	spans, err := appliedBillingSpans(s.txs, s.draft.books.Config.EvidenceVersion)
 	if err != nil {
 		return false, err
 	}
@@ -360,9 +379,29 @@ func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error)
 		return "", fmt.Errorf("review and explicitly acknowledge the schedule warnings before applying")
 	}
 	d := p.snapshot
+	if d.books.Config.EvidenceVersion == 2 {
+		if err := d.unchanged(); err != nil {
+			return "", err
+		}
+		if err := p.preserveSource(); err != nil {
+			return "", fmt.Errorf("recognition evidence (no schedule posted): %w", err)
+		}
+	}
 	data := d.proposedText(p.journal)
 	backup, _, err := saveSingleFile(d.target, d.files[d.target], data, d.unchanged, func() error {
-		return d.withProposedBooks(map[string][]byte{d.target: data}, d.books.checkSyntax)
+		return d.withProposedBooks(map[string][]byte{d.target: data}, func(journal string) error {
+			if err := d.books.checkSyntax(journal); err != nil {
+				return err
+			}
+			if d.books.Config.EvidenceVersion != readableEvidenceVersion {
+				return nil
+			}
+			txs, err := d.books.transactions(journal)
+			if err != nil {
+				return err
+			}
+			return d.books.validateReadableRecords(txs, false)
+		})
 	})
 	return backup, err
 }

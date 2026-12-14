@@ -34,7 +34,7 @@ func monthSpan(month string) (billingSpan, error) {
 
 // Coverage is authoritative only in included journals. The standalone
 // transaction also represents periods with no assessments or money movement.
-func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
+func appliedBillingSpans(txs []journalTransaction, version int) ([]billingSpan, error) {
 	markers := map[billingSpan]int{}
 	charges := map[billingSpan]int{}
 	legacy := map[billingSpan]bool{}
@@ -49,15 +49,18 @@ func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
 	for _, tx := range txs {
 		tags := map[string]string{}
 		for _, t := range tx.Tags {
-			switch t[0] {
-			case "billing-close", "billing-period", "billing-count", "billing-expenses", "billing-month":
-				if _, exists := tags[t[0]]; exists || t[1] == "" {
-					return nil, fmt.Errorf("%s: empty or duplicate %s", tx.Date, t[0])
-				}
-				tags[t[0]] = t[1]
+			if !strings.HasPrefix(t[0], "billing-") {
+				continue
 			}
+			if _, exists := tags[t[0]]; exists || t[1] == "" {
+				return nil, fmt.Errorf("%s: empty or duplicate %s", tx.Date, t[0])
+			}
+			tags[t[0]] = t[1]
 		}
 		if len(tags) == 0 {
+			if version == 2 && strings.HasPrefix(transactionTag(tx, "id"), "billing-") {
+				return nil, fmt.Errorf("%s: billing entry without coverage", tx.Date)
+			}
 			continue
 		}
 		id, err := transactionID(tx)
@@ -66,7 +69,7 @@ func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
 		}
 		if month := tags["billing-month"]; month != "" {
 			s, err := monthSpan(month)
-			if err != nil || len(tags) != 1 || tx.Date != s.last {
+			if version == 2 || err != nil || len(tags) != 1 || tx.Date != s.last {
 				return nil, fmt.Errorf("%s: invalid legacy billing-month", tx.Date)
 			}
 			legacy[s] = true
@@ -84,10 +87,16 @@ func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
 		}
 		if marker {
 			count, err := strconv.Atoi(tags["billing-count"])
-			hash, hashErr := hex.DecodeString(tags["billing-expenses"])
-			if _, exists := markers[s]; exists || len(tags) != 3 || hashErr != nil || len(hash) != 32 || err != nil || count < 0 ||
+			if _, exists := markers[s]; exists || err != nil || count < 0 ||
 				len(tx.Postings) != 0 || id != "billing-close-"+s.key() {
 				return nil, fmt.Errorf("%s: invalid or duplicate billing cutoff marker", raw)
+			}
+			if version == 2 {
+				if _, err := readExpenseEvidence(s, tags); err != nil {
+					return nil, err
+				}
+			} else if hash, err := hex.DecodeString(tags["billing-expenses"]); err != nil || len(hash) != 32 || len(tags) != 3 {
+				return nil, fmt.Errorf("%s: invalid legacy billing cutoff evidence", s.key())
 			}
 			markers[s] = count
 		} else {
@@ -127,7 +136,7 @@ func appliedBillingSpans(txs []journalTransaction) ([]billingSpan, error) {
 
 // Backdated costs belong to the already assessed period. Never silently
 // include them in a new pool; flag the original cutoff for reconciliation.
-func priorBillingWarnings(txs []journalTransaction) (string, error) {
+func priorBillingWarnings(txs []journalTransaction, version int) (string, error) {
 	var out strings.Builder
 	for _, tx := range txs {
 		key := transactionTag(tx, "billing-close")
@@ -139,8 +148,27 @@ func priorBillingWarnings(txs []journalTransaction) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if m.expenseDigest() != transactionTag(tx, "billing-expenses") {
+		detail := ""
+		changed := false
+		if version == 2 {
+			tags := map[string]string{}
+			for _, tag := range tx.Tags {
+				if strings.HasPrefix(tag[0], "billing-") {
+					tags[tag[0]] = tag[1]
+				}
+			}
+			expected, err := readExpenseEvidence(m.billingSpan, tags)
+			if err != nil {
+				return "", err
+			}
+			detail = expenseDifference(expected, m.expenseRows)
+			changed = detail != ""
+		} else {
+			changed = m.expenseDigest() != transactionTag(tx, "billing-expenses")
+		}
+		if changed {
 			fmt.Fprintf(&out, "; WARNING: expense postings for applied period %s changed. Reconcile the difference separately; this period will not be rebilled.\n", key)
+			out.WriteString(detail)
 		}
 	}
 	return out.String(), nil
@@ -194,7 +222,7 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 			if err != nil {
 				return err
 			}
-			spans, err := appliedBillingSpans(txs)
+			spans, err := appliedBillingSpans(txs, b.Config.EvidenceVersion)
 			if err != nil {
 				return err
 			}

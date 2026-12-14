@@ -15,6 +15,7 @@ func (b *Books) BrowseBillingReview(d BillingDates, policyPath string, allExpens
 	if err != nil {
 		return err
 	}
+	applyTUITheme()
 	app := tview.NewApplication()
 	list.showPager(app, notices, os.Getenv("NO_COLOR") == "")
 	return app.Run()
@@ -109,7 +110,7 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 	if len(list.balances) == 0 {
 		balances.SetCell(1, 0, text("No balances to show."))
 	}
-	notes.WriteString("\nDr = debit; Cr = credit. #Dr and #Cr count postings.\nReview missing accruals and prepayments before allocating. No accruals are inferred.")
+	notes.WriteString("\nDr = debit; Cr = credit. #Dr and #Cr count postings.")
 	noteView := tview.NewTextView().SetText(notes.String()).SetWordWrap(true)
 	noteView.SetBorder(true).SetTitle(" Review notes ")
 
@@ -117,15 +118,12 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 		AddPage("1", expenses, true, true).
 		AddPage("2", balances, true, false).
 		AddPage("3", noteView, true, false)
-	header := tview.NewTextView().SetText(fmt.Sprintf(" Billing review | %s through %s | USD | Read-only", list.first, list.last))
-	hint := " 1 Expenses   2 Balances   3 Notes"
+	title := fmt.Sprintf("Billing review | %s through %s | USD | Read-only", list.first, list.last)
+	hint := "1 Expenses | 2 Balances | 3 Notes"
 	if warnings > 0 {
 		hint += fmt.Sprintf(" (%d to review)", warnings)
 	}
-	footer := tview.NewTextView().SetText(hint + "   q/Esc Quit\n Up/Down: line   PgUp/PgDn: page   Home/End: first/last   Left/Right: columns")
-	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(header, 1, 0, false).AddItem(pages, 0, 1, true).AddItem(footer, 2, 0, false)
-	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+	pages.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch {
 		case event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyCtrlC || event.Rune() == 'q':
 			app.Stop()
@@ -136,5 +134,5 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 		}
 		return event
 	})
-	app.SetRoot(root, true).SetFocus(pages)
+	showWatScreen(app, title, "", pages, hint+" | Esc Quit\nUp/Down Line | PgUp/PgDn Page | Home/End First/last | Left/Right Columns | q Quit")
 }

@@ -35,7 +35,8 @@ choose a declared payee based only on familiarity, frequency, or amount.
 
 The user may supply transaction_prompts keyed by exact payee. If the identified
 payee exactly matches a configured rule, follow its prompt to propose a
-single-line memo and balanced counterpostings. Use only declared_accounts.
+single-line memo and balanced counterpostings. The memo is optional: use ""
+if uncertain. Do not use semicolons, pipes, or line breaks in it. Use only declared_accounts.
 Posting amounts are positive decimal strings with exactly two decimal places
 and must sum to the absolute statement-row amount. If the instruction or image
 does not support a reliable split, return an empty postings array. For payees
@@ -340,6 +341,8 @@ else:
         json={"messages": messages},
         timeout=600,
     )
+    if response.status_code == 401:
+        sys.exit(77)  # Same authentication signal as the statement text reader.
     if response.status_code >= 400:
         raise ValueError(
             f"Azure check payee request failed ({response.status_code}): "
@@ -353,18 +356,14 @@ if set(payload) != {"payees"} or not isinstance(payload["payees"], list):
 seen = set()
 payees = []
 for suggestion in payload["payees"]:
-    if not isinstance(suggestion, dict) or set(suggestion) != {
-        "row",
-        "payee",
-        "confidence",
-        "memo",
-        "postings",
+    if not isinstance(suggestion, dict) or set(suggestion) - {"memo"} != {
+        "row", "payee", "confidence", "postings",
     }:
         raise ValueError("check payee response item has invalid fields")
     row = suggestion["row"]
     payee = suggestion["payee"]
     confidence = suggestion["confidence"]
-    memo = suggestion["memo"]
+    memo = suggestion.get("memo", "")
     postings = suggestion["postings"]
     if (
         not isinstance(row, int)
@@ -388,13 +387,14 @@ for suggestion in payload["payees"]:
         or confidence > 1
     ):
         raise ValueError("check payee response contains an invalid confidence")
-    if (
+    bad_memo = (
         not isinstance(memo, str)
         or memo != memo.strip()
         or (memo and not memo.isprintable())
         or any(delimiter in memo for delimiter in ";|")
-    ):
-        raise ValueError("check payee response contains an invalid memo")
+    )
+    if bad_memo:
+        memo = ""
     if not isinstance(postings, list):
         raise ValueError("check payee response postings must be an array")
     if (memo or postings) and payee not in prompts_by_payee:
@@ -434,6 +434,7 @@ for suggestion in payload["payees"]:
             "payee": payee,
             "confidence": float(confidence),
             "memo": memo,
+            **({"memo_omitted": True} if bad_memo else {}),
             "postings": parsed_postings,
         }
     )

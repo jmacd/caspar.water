@@ -25,34 +25,37 @@ type statementQueue struct {
 }
 
 var (
-	tuiHighlight  = tcell.NewHexColor(0xfcfe54)
-	tuiText       = tcell.NewHexColor(0x54fefc)
-	tuiMutedText  = tcell.NewHexColor(0x8999b8)
-	tuiBackground = tcell.NewHexColor(0x0402ac)
+	tuiBackground = tcell.NewHexColor(0x203c65)
+	tuiPanel      = tcell.NewHexColor(0x324f76)
+	tuiBanner     = tcell.NewHexColor(0x345f9d)
+	tuiText       = tcell.NewHexColor(0xf2f6fa)
+	tuiMutedText  = tcell.NewHexColor(0xb4c4d2)
+	tuiAccent     = tcell.NewHexColor(0x7dddea)
+	tuiHighlight  = tcell.NewHexColor(0xffda73)
 )
 
 func applyTUITheme() {
 	tview.Styles = tview.Theme{
 		PrimitiveBackgroundColor:    tuiBackground,
-		ContrastBackgroundColor:     tuiBackground,
-		MoreContrastBackgroundColor: tuiHighlight,
-		BorderColor:                 tuiHighlight,
-		TitleColor:                  tuiHighlight,
-		GraphicsColor:               tuiHighlight,
+		ContrastBackgroundColor:     tuiPanel,
+		MoreContrastBackgroundColor: tuiPanel,
+		BorderColor:                 tuiMutedText,
+		TitleColor:                  tuiAccent,
+		GraphicsColor:               tuiAccent,
 		PrimaryTextColor:            tuiText,
-		SecondaryTextColor:          tuiHighlight,
+		SecondaryTextColor:          tuiAccent,
 		TertiaryTextColor:           tuiMutedText,
 		InverseTextColor:            tuiBackground,
-		ContrastSecondaryTextColor:  tuiHighlight,
+		ContrastSecondaryTextColor:  tuiText,
 	}
 }
 
 func highlightStyle() tcell.Style {
-	return tcell.StyleDefault.Foreground(tuiBackground).Background(tuiHighlight)
+	return tcell.StyleDefault.Foreground(tuiBackground).Background(tuiHighlight).Bold(true)
 }
 
 func themedList() *tview.List {
-	return tview.NewList().SetSelectedStyle(highlightStyle())
+	return tview.NewList().SetHighlightFullLine(true).SetSelectedStyle(highlightStyle())
 }
 
 func themedTable() *tview.Table {
@@ -60,11 +63,11 @@ func themedTable() *tview.Table {
 }
 
 func themedButton(label string) *tview.Button {
-	return tview.NewButton(label).SetActivatedStyle(highlightStyle())
+	return tview.NewButton(label).SetStyle(tcell.StyleDefault.Foreground(tuiText).Background(tuiPanel)).SetActivatedStyle(highlightStyle())
 }
 
 func themedForm() *tview.Form {
-	return tview.NewForm().SetButtonActivatedStyle(highlightStyle())
+	return tview.NewForm().SetButtonStyle(tcell.StyleDefault.Foreground(tuiText).Background(tuiPanel)).SetButtonActivatedStyle(highlightStyle())
 }
 
 func themedModal() *tview.Modal {
@@ -75,9 +78,9 @@ func themedModal() *tview.Modal {
 }
 
 func themedInputField() *tview.InputField {
-	return tview.NewInputField().SetAutocompleteStyles(
-		tuiBackground,
-		tcell.StyleDefault.Foreground(tuiText).Background(tuiBackground),
+	return tview.NewInputField().SetLabelColor(tuiAccent).SetFieldBackgroundColor(tuiPanel).SetAutocompleteStyles(
+		tuiPanel,
+		tcell.StyleDefault.Foreground(tuiText).Background(tuiPanel),
 		highlightStyle(),
 	)
 }
@@ -129,18 +132,6 @@ func (ui *terminal) captureGlobalInput() {
 	})
 }
 
-func (ui *terminal) screen(title string, body tview.Primitive, footer string) {
-	header := tview.NewTextView().SetDynamicColors(true)
-	header.SetText(tview.Escape(fmt.Sprintf(" %s | %s\n %s",
-		ui.books.Config.Name, title, ui.books.Config.Journal)))
-	hint := tview.NewTextView().SetTextColor(tuiMutedText).SetText(" " + footer)
-	frame := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(header, 3, 0, false).
-		AddItem(body, 0, 1, true).
-		AddItem(hint, 2, 0, false)
-	ui.app.SetRoot(frame, true).SetFocus(body)
-}
-
 func (ui *terminal) message(title, text string, back func()) {
 	modal := themedModal().SetText(tview.Escape(text)).AddButtons([]string{"OK"})
 	modal.SetTitle(title).SetBorder(true)
@@ -149,7 +140,7 @@ func (ui *terminal) message(title, text string, back func()) {
 }
 
 func (ui *terminal) menu() {
-	list := themedList().ShowSecondaryText(true)
+	list := themedList().ShowSecondaryText(false)
 	list.SetBorder(true).SetTitle(" Water Accounting Terminal ")
 	list.AddItem("Bank statements", "Extract one pending inbox PDF or reopen a statement", '1', ui.bankStatements).
 		AddItem("Review / revise journal", "Browse entries; revise entries in the working journal", '2', ui.journalEntries).
@@ -165,10 +156,10 @@ func (ui *terminal) menu() {
 		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
 		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).
 		AddItem("Quit", "Leave all saved journal files in place", 'q', ui.app.Stop)
-	footer := "Enter Select | 1-5 Shortcut | a Accounts | b Billing close | q Quit"
+	shortcuts := "1-5 Open numbered item | a Accounts | b Billing close"
 	if ui.statement != nil {
 		list.AddItem("Continue bank statement", "Return to the current statement review", '6', ui.statementList)
-		footer = "Enter Select | 1-6 Shortcut | a Accounts | b Billing close | q Quit"
+		shortcuts = "1-6 Open numbered item | a Accounts | b Billing close"
 	}
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
@@ -177,7 +168,7 @@ func (ui *terminal) menu() {
 		}
 		return event
 	})
-	ui.screen("Menu", list, footer)
+	ui.screen("Menu", list, "Enter Open | q Quit\n"+shortcuts)
 }
 
 func (ui *terminal) reports() {
@@ -281,7 +272,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			form.SetTitle(" Revise existing transaction - UNSAVED ")
 		}
 		navigate := form.GetInputCapture()
-		payerSplit := draft.statement != nil && draft.revision == nil && ui.books.Config.AccountRegistry &&
+		payerSplit := draft.statement != nil && ui.books.Config.AccountRegistry &&
 			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if payerSplit && event.Key() == tcell.KeyF6 {
@@ -294,6 +285,8 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			}
 			if event.Key() == tcell.KeyF5 {
 				switch {
+				case payerSplit:
+					ui.message(" Split deposit ", "Use F6 to split this deposit by payer. F5 spreads a prepaid expense over several months.", showForm)
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
 					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
 				case focus < 5 || focus >= 5+2*len(entry.Postings):
@@ -338,11 +331,19 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			return navigate(event)
 		})
 		target := focus
-		hint := "Esc Back (confirm discard) | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting"
+		hint := "F2 Save | Esc Back"
 		if payerSplit {
-			hint = "F6 Split deposit by payer | F2 Save | F3 Service | F4 Ledger editor | F5 Spread posting | Esc Back"
+			hint = "F6 Split deposit by payer | " + hint
+		} else if draft.revision != nil {
+			hint = "F5 Spread posting | " + hint
 		}
-		ui.screen(title, form, hint+"\n Up/Down Move | Tab/Shift-Tab Next/Previous | Ctrl-N/P Suggest | Enter Accept")
+		detail := "F3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept"
+		if draft.statement != nil {
+			if why := draft.statement.accountSuggestion.hint(); why != "" {
+				detail = why + "\n\n" + detail
+			}
+		}
+		ui.screen(title, form, hint+"\n"+detail)
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()

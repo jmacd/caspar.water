@@ -15,20 +15,31 @@ import (
 )
 
 type BillingEvidence struct {
-	ID     string `yaml:"id"`
-	Digest string `yaml:"sha256"`
+	ID          string               `yaml:"id"`
+	Digest      string               `yaml:"sha256,omitempty"`
+	Transaction *transactionSnapshot `yaml:"transaction,omitempty"`
 }
 
 type BillingConfirmation struct {
-	Through     string            `yaml:"through"`
-	ConfirmedOn string            `yaml:"confirmed_on"`
-	Review      string            `yaml:"review"`
-	Evidence    []BillingEvidence `yaml:"evidence"`
+	EvidenceVersion int               `yaml:"evidence_version,omitempty"`
+	Through         string            `yaml:"through"`
+	ConfirmedOn     string            `yaml:"confirmed_on"`
+	Review          string            `yaml:"review"`
+	Evidence        []BillingEvidence `yaml:"evidence"`
 }
 
 func validServiceDate(date string) bool {
 	_, err := time.Parse("2006-01-02", date)
 	return err == nil && date != "9999-12-31"
+}
+
+func (r AccountRegistry) checkConfirmationVersion(version int) error {
+	for _, s := range r.Services {
+		if c := s.FinalBilling; c != nil && c.EvidenceVersion != version {
+			return fmt.Errorf("%s: final billing evidence version %d does not match workspace version %d", s.ID, c.EvidenceVersion, version)
+		}
+	}
+	return nil
 }
 
 func (s Service) validateBillingConfirmation() error {
@@ -41,10 +52,17 @@ func (s Service) validateBillingConfirmation() error {
 		!validRegistryText(c.Review) || c.Evidence == nil {
 		return fmt.Errorf("%s: final billing requires closure coverage, a confirmation date on/after closure, review evidence, and an evidence array", s.ID)
 	}
+	if c.EvidenceVersion != 0 && c.EvidenceVersion != readableEvidenceVersion {
+		return fmt.Errorf("%s: unsupported final billing evidence version %d", s.ID, c.EvidenceVersion)
+	}
 	last := ""
 	for _, evidence := range c.Evidence {
 		digest, err := hex.DecodeString(evidence.Digest)
-		if !validRegistryText(evidence.ID) || evidence.ID <= last || err != nil || len(digest) != 32 {
+		valid := evidence.Transaction == nil && err == nil && len(digest) == 32
+		if c.EvidenceVersion == readableEvidenceVersion {
+			valid = evidence.Digest == "" && evidence.Transaction.validID(evidence.ID)
+		}
+		if !validRegistryText(evidence.ID) || evidence.ID <= last || !valid {
 			return fmt.Errorf("%s: invalid or unsorted billing evidence", s.ID)
 		}
 		last = evidence.ID
@@ -136,7 +154,7 @@ func checkServiceTransactions(registry *AccountRegistry, transactions []journalT
 	return nil
 }
 
-func serviceEvidence(service Service, transactions []journalTransaction) ([]BillingEvidence, error) {
+func serviceEvidence(service Service, transactions []journalTransaction, version int) ([]BillingEvidence, error) {
 	evidence := []BillingEvidence{}
 	ids := make(map[string]int)
 	for _, tx := range transactions {
@@ -154,11 +172,16 @@ func serviceEvidence(service Service, transactions []journalTransaction) ([]Bill
 		if err != nil || !validRegistryText(id) || ids[id] != 1 {
 			return nil, fmt.Errorf("%s: every related transaction requires one unique nonempty id before confirming billing", service.ID)
 		}
-		digest, err := transactionDigest(tx)
+		record := BillingEvidence{ID: id}
+		if version == readableEvidenceVersion {
+			record.Transaction, err = captureTransaction(tx)
+		} else {
+			record.Digest, err = transactionDigest(tx)
+		}
 		if err != nil {
 			return nil, err
 		}
-		evidence = append(evidence, BillingEvidence{id, digest})
+		evidence = append(evidence, record)
 	}
 	slices.SortFunc(evidence, func(a, b BillingEvidence) int { return strings.Compare(a.ID, b.ID) })
 	return evidence, nil
@@ -195,11 +218,11 @@ func (d *RegistryDraft) ConfirmServiceBilling(id, through, date, review string) 
 	if err != nil {
 		return err
 	}
-	evidence, err := serviceEvidence(service, transactions)
+	evidence, err := serviceEvidence(service, transactions, d.books.Config.EvidenceVersion)
 	if err != nil {
 		return err
 	}
-	service.FinalBilling = &BillingConfirmation{through, date, review, evidence}
+	service.FinalBilling = &BillingConfirmation{EvidenceVersion: d.books.Config.EvidenceVersion, Through: through, ConfirmedOn: date, Review: review, Evidence: evidence}
 	if err := service.validateBillingConfirmation(); err != nil {
 		return err
 	}
@@ -284,7 +307,7 @@ func (b *Books) ServiceSettlement(id, asOf string) (ServiceSettlement, error) {
 	if err != nil {
 		return status, err
 	}
-	evidence, err := serviceEvidence(service, transactions)
+	evidence, err := serviceEvidence(service, transactions, b.Config.EvidenceVersion)
 	if err != nil {
 		return status, err
 	}
@@ -499,12 +522,15 @@ func (b *Books) IssueClosingStatement(id, asOf string) (path string, err error) 
 	var references strings.Builder
 	for _, tx := range transactions {
 		if status.Service.touches(tx) && tx.Date <= asOf {
-			digest, err := transactionDigest(tx)
-			if err != nil {
-				return "", err
+			fmt.Fprintf(&references, "%s | %s", tx.Date, transactionTag(tx, "id"))
+			if b.Config.EvidenceVersion != readableEvidenceVersion {
+				digest, err := transactionDigest(tx)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&references, " | sha256:%s", digest)
 			}
-			fmt.Fprintf(&references, "%s | %s | sha256:%s\n  reference: %s\n  source: %s | bank-row: %s\n",
-				tx.Date, transactionTag(tx, "id"), digest, transactionTag(tx, "reference"),
+			fmt.Fprintf(&references, "\n  reference: %s\n  source: %s | bank-row: %s\n", transactionTag(tx, "reference"),
 				transactionTag(tx, "source"), transactionTag(tx, "bank-row"))
 		}
 	}

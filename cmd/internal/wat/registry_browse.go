@@ -57,7 +57,7 @@ func (b *Books) registryDirectory(asOf string) (*registryDirectory, error) {
 			sums[role.account] = 0
 		}
 	}
-	if err := b.sumServicePostings(&r, asOf, sums); err != nil {
+	if err := b.sumServicePostings(&r, asOf, sums, ""); err != nil {
 		return nil, err
 	}
 	for _, s := range current {
@@ -82,7 +82,7 @@ func (b *Books) registryDirectory(asOf string) (*registryDirectory, error) {
 }
 
 // Sum postings under each requested account, including its subaccounts.
-func (b *Books) sumServicePostings(r *AccountRegistry, asOf string, sums map[string]int64) error {
+func (b *Books) sumServicePostings(r *AccountRegistry, asOf string, sums map[string]int64, excludeID string) error {
 	txs, err := b.transactions(b.Config.Journal, "--strict", "--end", billingDay(asOf, 1))
 	if err != nil {
 		return err
@@ -90,7 +90,12 @@ func (b *Books) sumServicePostings(r *AccountRegistry, asOf string, sums map[str
 	if err := checkServiceTransactions(r, txs); err != nil {
 		return err
 	}
+	excluded := 0
 	for _, tx := range txs {
+		if excludeID != "" && transactionTag(tx, "id") == excludeID {
+			excluded++
+			continue
+		}
 		for _, p := range tx.Postings {
 			for path := p.Account; ; {
 				if total, ok := sums[path]; ok {
@@ -111,6 +116,9 @@ func (b *Books) sumServicePostings(r *AccountRegistry, asOf string, sums map[str
 			}
 		}
 	}
+	if excludeID != "" && excluded != 1 {
+		return fmt.Errorf("expected one saved deposit %q through %s, found %d; reopen the transaction", excludeID, asOf, excluded)
+	}
 	return nil
 }
 
@@ -126,7 +134,7 @@ type unpaidPayer struct {
 	owed      int64
 }
 
-func (b *Books) unpaidPayers(asOf string) ([]unpaidPayer, error) {
+func (b *Books) unpaidPayers(asOf, excludeID string) ([]unpaidPayer, error) {
 	if !validServiceDate(asOf) {
 		return nil, fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")
 	}
@@ -138,7 +146,7 @@ func (b *Books) unpaidPayers(asOf string) ([]unpaidPayer, error) {
 	for _, s := range r.Services {
 		receivables[s.ReceivableAccount] = 0
 	}
-	if err := b.sumServicePostings(&r, asOf, receivables); err != nil {
+	if err := b.sumServicePostings(&r, asOf, receivables, excludeID); err != nil {
 		return nil, err
 	}
 	byAccount := map[string][]unpaidAddress{}
@@ -175,7 +183,7 @@ func (b *Books) unpaidPayers(asOf string) ([]unpaidPayer, error) {
 }
 
 func (b *Books) Uncollected(asOf string, out io.Writer) error {
-	payers, err := b.unpaidPayers(asOf)
+	payers, err := b.unpaidPayers(asOf, "")
 	if err != nil {
 		return err
 	}

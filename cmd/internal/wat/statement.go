@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -21,6 +22,36 @@ import (
 
 //go:embed statement_parser.py
 var statementParser string
+
+var errStatementAzureUnauthorized = errors.New("Azure rejected both attempts (401 Unauthorized). Quit Wat and restart with a fresh Azure token. If you use wat/run.sh, run bash wat/run.sh again.")
+
+func (s statementAISettings) runReader(ctx context.Context, progress io.Writer, input []byte, script, path string, extra ...string) ([]byte, error) {
+	args := append([]string{"-c", script, path, s.APIBase, s.APIVersion, s.Model}, extra...)
+	for attempt := 1; ; attempt++ {
+		cmd := exec.CommandContext(ctx, s.Python, args...)
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stderr = progress
+		data, err := cmd.Output()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Both readers use exit 77 only for an explicit Azure HTTP 401.
+		// Don't replay a timeout (unknown delivery) or a rejected bank result.
+		var exit *exec.ExitError
+		if s.Provider != "azure" || !errors.As(err, &exit) || exit.ExitCode() != 77 {
+			return data, err
+		}
+		if attempt == 2 {
+			return nil, errStatementAzureUnauthorized
+		}
+		fmt.Fprintln(progress, "Azure returned 401. Retrying this step once.")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
 
 type Statement struct {
 	Hash, Source             string
@@ -177,6 +208,19 @@ func descriptionKey(text string) string {
 }
 
 func (b *Books) LoadStatement(path string, options StatementOptions, progress io.Writer) (*Statement, error) {
+	statement, err := b.loadStatementRows(path, options, progress)
+	if err != nil {
+		return nil, err
+	}
+	if options.Extraction == "" {
+		if err := b.EnsureStatementCheckPayees(statement, progress); err != nil {
+			return nil, fmt.Errorf("verified bank rows are saved; check suggestions unavailable: %w", err)
+		}
+	}
+	return statement, nil
+}
+
+func (b *Books) loadStatementRows(path string, options StatementOptions, progress io.Writer) (*Statement, error) {
 	if progress == nil {
 		progress = io.Discard
 	}
@@ -201,14 +245,7 @@ func (b *Books) LoadStatement(path string, options StatementOptions, progress io
 			if options.Extraction != "" {
 				return nil, fmt.Errorf("statement already cached; omit --statement-extraction to reuse its stable row identities")
 			}
-			statement, err := b.cachedStatement(hash)
-			if err != nil {
-				return nil, err
-			}
-			if err := b.EnsureStatementCheckPayees(statement, progress); err != nil {
-				return nil, err
-			}
-			return statement, nil
+			return b.cachedStatement(hash)
 		} else if !os.IsNotExist(extractedErr) {
 			return nil, extractedErr
 		}
@@ -253,18 +290,6 @@ func (b *Books) LoadStatement(path string, options StatementOptions, progress io
 	data, err = bindStatementExtraction(data, statement.BankAccount)
 	if err != nil {
 		return nil, err
-	}
-	var checkPayees []byte
-	if options.Extraction == "" {
-		checkPayees, err = b.extractStatementCheckPayees(stagedPDF, statement, progress)
-		if err != nil {
-			return nil, err
-		}
-		if len(checkPayees) != 0 {
-			if err := createSyncedFile(filepath.Join(stage, statementCheckPayeesFile), checkPayees, 0600); err != nil {
-				return nil, err
-			}
-		}
 	}
 	extractionFile, err := os.CreateTemp(stage, ".source-")
 	if err != nil {
@@ -364,22 +389,8 @@ func (b *Books) extractStatement(path string, options StatementOptions, progress
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		settings.Python,
-		"-c",
-		statementParser,
-		path,
-		settings.APIBase,
-		settings.APIVersion,
-		settings.Model,
-	)
-	cmd.Stderr = progress
 	fmt.Fprintf(progress, "Extracting bank statement with configured %s model %s; no journal entries will be written.\n", settings.Provider, settings.Model)
-	data, err := cmd.Output()
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("statement extraction: %w", ctx.Err())
-	}
+	data, err := settings.runReader(ctx, progress, nil, statementParser, path)
 	if err != nil {
 		return nil, fmt.Errorf("statement extraction failed: %w", err)
 	}
@@ -421,15 +432,6 @@ func (b *Books) ExtractPendingStatement(hash string, options StatementOptions, p
 	data, err = bindStatementExtraction(data, statement.BankAccount)
 	if err != nil {
 		return nil, err
-	}
-	if options.Extraction == "" {
-		checkPayees, err := b.extractStatementCheckPayees(filepath.Join(dir, "original.pdf"), statement, progress)
-		if err != nil {
-			return nil, err
-		}
-		if err := publishStatementCheckPayees(dir, checkPayees); err != nil {
-			return nil, err
-		}
 	}
 	temp, err := os.CreateTemp(dir, ".extracted-")
 	if err != nil {
@@ -891,12 +893,29 @@ func transactionTag(tx journalTransaction, name string) string {
 }
 
 type StatementStatus struct {
-	Recorded           bool
-	PossibleMatch      bool
-	Suggestion         string
-	QuickBooksEvidence string
-	CheckPayeeEvidence string
-	AIAccountEvidence  string
+	Recorded               bool
+	RecordedPayee          string
+	RecordedCounteraccount string
+	PossibleMatch          bool
+	Suggestion             string
+	RegisterAccount        string
+	QuickBooksEvidence     string
+	CheckPayeeEvidence     string
+	AIAccountEvidence      string
+}
+
+func singleCounteraccount(tx journalTransaction, bank string) string {
+	var other string
+	for _, posting := range tx.Postings {
+		if posting.Account == bank {
+			continue
+		}
+		if other != "" && other != posting.Account {
+			return ""
+		}
+		other = posting.Account
+	}
+	return other
 }
 
 func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
@@ -930,6 +949,8 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			if err != nil {
 				return nil, err
 			}
+			payee, _, _ := strings.Cut(tx.Description, "|")
+			payee = strings.TrimSpace(payee)
 			if transactionTag(tx, "bank-row") == s.key(index) {
 				if statuses[index].Recorded {
 					return nil, fmt.Errorf("statement row %d is recorded more than once", index+1)
@@ -938,27 +959,19 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 					return nil, b.statementRowMismatchError(index, row, tx, amount)
 				}
 				statuses[index].Recorded = true
+				statuses[index].RecordedPayee = payee
+				statuses[index].RecordedCounteraccount = singleCounteraccount(tx, s.BankAccount)
 			}
 			if tx.Date == row.Date && amount == row.Cents {
 				statuses[index].PossibleMatch = true
 			}
-			payee, _, _ := strings.Cut(tx.Description, "|")
 			if !statementAccountHasIdentity(row.Description) ||
 				amount == 0 || (amount < 0) != (row.Cents < 0) ||
 				(transactionTag(tx, "bank-description") != descriptionKey(row.Description) &&
-					descriptionKey(b.canonicalPayee(strings.TrimSpace(payee))) != descriptionKey(b.canonicalPayee(row.Description))) {
+					descriptionKey(b.canonicalPayee(payee)) != descriptionKey(b.canonicalPayee(row.Description))) {
 				continue
 			}
-			other := ""
-			for _, posting := range tx.Postings {
-				if posting.Account != s.BankAccount {
-					if other != "" && other != posting.Account {
-						other = ""
-						break
-					}
-					other = posting.Account
-				}
-			}
+			other := singleCounteraccount(tx, s.BankAccount)
 			if other != "" && slices.Contains(accounts, other) {
 				choices[other] = true
 			}
@@ -973,12 +986,13 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			return nil, err
 		}
 		statuses[index].QuickBooksEvidence = register.hint()
+		statuses[index].RegisterAccount = register.Account
 		if !statuses[index].Recorded && statuses[index].Suggestion == "" && register.Account == "" {
-			statuses[index].AIAccountEvidence = s.accountSuggestions[index].hint()
+			statuses[index].AIAccountEvidence = s.accountSuggestions[index].rowHint()
 		}
 		if suggestion, ok := s.checkPayees[index]; ok {
 			statuses[index].CheckPayeeEvidence = fmt.Sprintf(
-				"AI check image: %s (%.0f%% confidence)",
+				"%s (%.0f%%)",
 				suggestion.Payee,
 				suggestion.Confidence*100,
 			)
@@ -991,7 +1005,8 @@ type statementDraft struct {
 	statement         *Statement
 	index             int
 	bankAccount       string
-	accountSuggestion string
+	accountSuggestion statementAccountSuggestion
+	accountNotice     string
 }
 
 func (b *Books) statementRowMismatchError(
@@ -1059,26 +1074,32 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 		return nil, Entry{}, err
 	}
 	draft.statement = &statementDraft{statement: s, index: index, bankAccount: s.BankAccount}
-	entry, err := b.statementEntry(s, index, statuses[index], draft.accounts)
+	entry, notice, err := b.statementEntry(s, index, statuses[index], draft.accounts)
 	if err != nil {
 		return nil, Entry{}, err
 	}
-	if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
+	if notice != "" {
+		draft.statement.accountNotice = notice
+	} else if len(entry.Postings) == 2 && entry.Postings[1].Account == "" {
 		suggestion := s.accountSuggestions[index]
 		if suggestion.Account != "" && !slices.Contains(draft.accounts, suggestion.Account) {
+			if b.Config.EvidenceVersion == readableEvidenceVersion {
+				draft.statement.accountNotice = fmt.Sprintf("Old suggestion %q is no longer declared. Choose the account or re-run suggestions.", suggestion.Account)
+				return draft, entry, nil
+			}
 			return nil, Entry{}, fmt.Errorf("cached AI suggestion references undeclared account %q", suggestion.Account)
 		}
 		entry.Postings[1].Account = suggestion.Account
-		draft.statement.accountSuggestion = suggestion.hint()
+		draft.statement.accountSuggestion = suggestion
 	}
 	return draft, entry, nil
 }
 
-func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, accounts []string) (Entry, error) {
+func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, accounts []string) (Entry, string, error) {
 	row := s.Rows[index]
 	register, err := b.statementRegisterDefault(row)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	counteraccount := status.Suggestion
 	if register.Account != "" {
@@ -1110,11 +1131,17 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 		{s.BankAccount, formatCents(row.Cents)},
 		{counteraccount, formatCents(-row.Cents)},
 	}
+	notice := ""
 	if applyInstructions && len(suggestion.Postings) != 0 {
 		postings = []Posting{{s.BankAccount, formatCents(row.Cents)}}
 		for _, posting := range suggestion.Postings {
 			if !slices.Contains(accounts, posting.Account) {
-				return Entry{}, fmt.Errorf(
+				if b.Config.EvidenceVersion == readableEvidenceVersion {
+					notice = fmt.Sprintf("Old split uses undeclared account %q. No split applied; classify manually or re-run suggestions.", posting.Account)
+					postings = []Posting{{s.BankAccount, formatCents(row.Cents)}, {"", formatCents(-row.Cents)}}
+					break
+				}
+				return Entry{}, "", fmt.Errorf(
 					"cached AI split references undeclared account %q",
 					posting.Account,
 				)
@@ -1125,7 +1152,7 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 	entry := Entry{Date: row.Date, Payee: b.canonicalPayee(payee), Description: description, Reference: reference, Source: s.Source,
 		BankRow: s.key(index), BankDescription: descriptionKey(row.Description),
 		Postings: postings}
-	return entry, nil
+	return entry, notice, nil
 }
 
 func (d *Draft) checkStatement(tx journalTransaction) error {
@@ -1133,6 +1160,16 @@ func (d *Draft) checkStatement(tx journalTransaction) error {
 		return nil
 	}
 	source := d.statement
+	if d.revision != nil {
+		// Finish can lock an open draft without changing any journal bytes.
+		checkpoint, err := d.books.loadCheckpoint(source.statement)
+		if err != nil {
+			return err
+		}
+		if checkpoint != nil {
+			return fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s", checkpoint.Period.Start, checkpoint.Period.End)
+		}
+	}
 	row := source.statement.Rows[source.index]
 	for name, expected := range map[string]string{
 		"bank-row": source.statement.key(source.index), "bank-description": descriptionKey(row.Description),

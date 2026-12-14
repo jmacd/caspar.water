@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 from bankstatementparser.hybrid import (
@@ -17,7 +19,13 @@ from importlib.metadata import version
 from urllib.parse import quote, urlparse
 
 
-STATEMENT_PERIOD_INSTRUCTION = """
+STATEMENT_INSTRUCTIONS = """
+
+On deposit-account statements, read the amount under its printed column:
+deposits are positive; withdrawals and checks paid are negative, even when
+printed without a minus sign. Cross-check the numbers and sums of debits
+and credits against the printed summary when present. Do not invent, omit,
+or change any transaction to make the totals match.
 
 Also extract the explicit statement cycle dates. Add this top-level field
 to the JSON object:
@@ -67,7 +75,7 @@ if provider == "azure":
 
 def completion(**kwargs):
     messages = [dict(message) for message in kwargs["messages"]]
-    messages[0]["content"] += STATEMENT_PERIOD_INSTRUCTION
+    messages[0]["content"] += STATEMENT_INSTRUCTIONS
     kwargs["messages"] = messages
     if provider == "ollama":
         kwargs["timeout"] = 1100
@@ -84,11 +92,23 @@ def completion(**kwargs):
         json={"messages": kwargs["messages"]},
         timeout=300,
     )
+    if response.status_code == 401:
+        sys.exit(77)  # Wat handles Azure authentication failures outside the LLM wrapper.
     response.raise_for_status()
     return response.json()
 
 
-layout = "\n".join(extract_text_pages(path))
+pdftotext = shutil.which("pdftotext")
+if pdftotext:
+    layout = subprocess.run(
+        [pdftotext, "-layout", "-enc", "UTF-8", os.path.abspath(path), "-"],
+        stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    ).stdout
+    text_extractor = "pdftotext-layout"
+else:
+    print("pdftotext not installed; using PDF text without column alignment.", file=sys.stderr)
+    layout = "\n".join(extract_text_pages(path))
+    text_extractor = "pypdf"
 extractor = LLMExtractor(
     model=model,
     api_base=endpoint,
@@ -101,9 +121,8 @@ verification = verify_transactions(
     closing_balance=text_result.closing_balance,
 )
 if verification.status != VerificationStatus.VERIFIED:
-    raise ValueError(
-        f"bank statement text extraction did not balance-verify: {verification.message}"
-    )
+    sys.exit(f"Extracted rows did not balance-verify: {verification.message}\n"
+             "No rows were saved. Check the deposits and withdrawals against the PDF.")
 payload = parse_json_payload(text_result.raw_response)
 period = payload.get("statement_period")
 if not isinstance(period, dict):
@@ -135,6 +154,7 @@ document = json.loads(result.to_json())
 document["wat_statement_period"] = period
 document["wat_extraction"] = {
     "parser_version": version("bankstatementparser"),
+    "text_extractor": text_extractor,
     "provider": provider,
     "api_base": endpoint,
     "api_version": api_version or None,

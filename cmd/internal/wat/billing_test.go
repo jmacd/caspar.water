@@ -17,6 +17,136 @@ billable_expenses: [Expense:615.000:Utility]
 revenue_account: Income:460.100:Reconstruction
 `
 
+func TestBillingCutoverPreview(t *testing.T) {
+	b := accountFixture(t)
+	const activity = `2024-04-30 Journal | Costs recognized in May
+    Expense:615.000:Utility  $20  ; date: 2024-05-03
+    Expense:615.000:Utility  $2  ; date: 2024-05-03
+    Equity:218.000:Owner  $-22
+
+2024-05-03 Journal | Another charge and a credit
+    Expense:615.000:Utility  $20
+    Expense:615.000:Utility  $-1.25
+    Equity:218.000:Owner  $-18.75
+
+2024-05-31 Example Account | May assessment
+    ; id: billing-2024-05-01..2024-05-31-S-0001
+    ; billing-period: 2024-05-01..2024-05-31
+    Asset:141.000:Accounts:S-0001  $2.91
+    Income:460.100:Service  $-2.91
+
+2024-05-31 Journal | Billing cutoff
+    ; id: billing-close-2024-05-01..2024-05-31
+    ; billing-close: 2024-05-01..2024-05-31
+    ; billing-count: 1
+    ; billing-expenses: 507d9a178c8ff4e7d778e953182f9309bb118d7e691c7084b6020551ba32aa79
+
+2024-06-30 Journal | No costs or assessments
+    ; id: billing-close-2024-06-01..2024-06-30
+    ; billing-close: 2024-06-01..2024-06-30
+    ; billing-count: 0
+    ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(activity), 0600))
+	b, err := OpenPrepared(b.Config)
+	require.NoError(t, err)
+	before, err := b.snapshot()
+	require.NoError(t, err)
+	report, err := b.PreviewBillingEvidenceCutover()
+	require.NoError(t, err)
+	require.Contains(t, report, "2024-05-01..2024-05-31 | assessments: 1 | expense rows: 4")
+	require.Contains(t, report, "2024-06-01..2024-06-30 | assessments: 0 | expense rows: 0")
+	after, err := b.snapshot()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	// These must be native, distinct hledger tags even when two rows are identical.
+	_, annotations, ok := strings.Cut(report, "expense rows: 4\n")
+	require.True(t, ok)
+	annotations, _, _ = strings.Cut(annotations, "\n\n")
+	example := filepath.Join(t.TempDir(), "roundtrip.journal")
+	require.NoError(t, os.WriteFile(example, []byte("2024-05-31 Journal | Example\n"+annotations+"\n"), 0600))
+	txs, err := b.transactions(example)
+	require.NoError(t, err)
+	require.Len(t, txs, 1)
+	require.Empty(t, txs[0].Postings)
+	require.ElementsMatch(t, [][2]string{
+		{"billing-evidence-version", "2"},
+		{"billing-expense-0001", "2024-05-03  Expense:615.000:Utility  -1.25"},
+		{"billing-expense-0002", "2024-05-03  Expense:615.000:Utility  2.00"},
+		{"billing-expense-0003", "2024-05-03  Expense:615.000:Utility  20.00"},
+		{"billing-expense-0004", "2024-05-03  Expense:615.000:Utility  20.00"},
+	}, txs[0].Tags)
+
+	for _, tc := range []struct{ name, change, want string }{
+		{"stale second cutoff", activity + "\n2024-06-01 Journal | Backdated\n    Expense:615.000:Utility  $1\n    Equity:218.000:Owner  $-1\n", "cutoff 2024-06-01..2024-06-30: expense fingerprint"},
+		{"wrong assessment count", strings.Replace(activity, "billing-count: 1", "billing-count: 2", 1), "expects 2 assessments, found 1"},
+		{"mixed evidence", activity + "    ; billing-evidence-version: 2\n", "unexpected tag"},
+		{"month without evidence", activity + "\n2024-07-31 Journal | Old month\n    ; billing-month: 2024-07\n", "no expense fingerprint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(tc.change), 0600))
+			out, err := b.PreviewBillingEvidenceCutover()
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, out, "no partial baseline when any included cutoff fails")
+			require.Equal(t, tc.change, read(t, b.Config.ManualJournal))
+		})
+	}
+}
+
+func TestReadableBillingCloseAndManualRename(t *testing.T) {
+	b := accountFixture(t)
+	path := b.Config.configPath
+	config := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "", 1) + "\nevidence_version: 2\nbillable_expenses: [Expense:615.000:Utility]\nbilling: {bill_from: 2021-02, revenue_account: Income:460.100:Service}\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	journal := `2021-01-31 Journal | Before billing
+    Expense:615.000:Utility  $1
+    Equity:218.000:Owner  $-1
+
+2021-02-28 Journal | Both postings count
+    Expense:615.000:Utility  $7
+    Expense:615.000:Utility  $7
+    Equity:218.000:Owner  $-14
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	p, err := b.previewBillingClose(BillingDates{From: "2021-01-01", Through: "2021-02-28"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	require.Contains(t, p.journal, "billing-expense-0001: 2021-01-31")
+	require.NotContains(t, p.journal, "billing-expenses:")
+	_, err = p.apply(p.token)
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	// Change one posting first. Check must explain the difference without rebilling.
+	old := read(t, b.Config.ManualJournal)
+	changed := strings.Replace(strings.Replace(old, "  $7\n", "  $6.99\n", 1), "  $-14\n", "  $-13.99\n", 1)
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	err = b.Check()
+	require.ErrorContains(t, err, "missing: 2021-02-28  Expense:615.000:Utility  7.00 (1 posting")
+	require.ErrorContains(t, err, "unexpected: 2021-02-28  Expense:615.000:Utility  6.99")
+	rename := func(text string) string {
+		return strings.ReplaceAll(text, "Expense:615.000:Utility", "Expense:615.000:Power")
+	}
+	require.NoError(t, os.WriteFile(path, []byte(rename(config)), 0600))
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(rename(old)), 0600))
+	cfg, err = LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	s, _, _, err := b.billingInputs(BillingDates{Through: "2021-03-01"}, true)
+	require.NoError(t, err)
+	require.Equal(t, "2021-03-01", s.first)
+	// Mixed-format evidence cannot be opened as a valid v2 workspace.
+	mixed := strings.Replace(rename(old), "billing-evidence-version: 2", "billing-expenses: "+strings.Repeat("0", 64), 1)
+	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(mixed), 0600))
+	_, err = OpenPrepared(cfg)
+	require.ErrorContains(t, err, "expected billing-evidence-version: 2")
+}
+
 func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
 	b, root := fixture(t, "")
 	path := filepath.Join(root, "activity.journal")
@@ -98,7 +228,6 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.Equal(t, []closeExpense{{"Expense:615.001:Excluded", 2000}, {"Expense:615.000:Utility (before billing)", 500}}, plan.expenses.outside)
 	require.Equal(t, int64(4500), plan.expenses.posted)
 	require.Equal(t, plan.expenses.posted, plan.cost+plan.expenses.outsideCost)
-	require.Equal(t, "Shares: 1 billed + 13 unbilled = 14 total   |   About $1.50 per share", plan.shareSummary())
 	review, err := b.BillingReview(BillingDates{From: "2021-11-01", Through: "2021-12-31"}, policyPath, false)
 	require.NoError(t, err)
 	require.Contains(t, review, "; 2021-11 billable before markup: 0.00\n; 2021-12 billable before markup: 20.00")
@@ -106,23 +235,33 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.NotContains(t, review, "Expense:615.001:Excluded")
 	before, err := b.BillingClose("2021-11", opt)
 	require.NoError(t, err)
-	require.Contains(t, before, "Unassigned cost: 5.00; no markup or carry-forward")
+	require.Contains(t, before, "Selected expenses left unbilled: $5.00")
 	require.Contains(t, before, "billing-count: 0")
 	preview, err := b.BillingClose("2021-12", opt)
 	require.NoError(t, err)
-	for _, line := range []string{
-		liability + "  -5.00 / -30.00 / -35.00 review only", "Expense:615.001:Excluded  20.00 unclassified (not billed)",
-		"Billable cost: 20.00; markup at 5.00%: 1.00; pool: 21.00", "Assessed: 1.50; unassigned: 19.50",
-		"Asset:141.000:Accounts:S-0001  $1.50", "Income:460.100:Reconstruction  $-1.50",
-	} {
-		require.Contains(t, preview, line)
+	preamble, entries, ok := strings.Cut(preview, "\n; Journal entries\n")
+	require.True(t, ok)
+	require.True(t, strings.HasPrefix(preamble, "; Billing assessment | 2021-12-01 through 2021-12-31\n;\n; Cost to share"))
+	require.True(t, strings.HasSuffix(preamble, "\n;"))
+	require.Regexp(t, `\n; Policy SHA256: [0-9a-f]{64}; bill from: 2021-12\n; Review token: [0-9a-f]{32}\n; End billing assessment \| 2021-12-01 through 2021-12-31\n$`, entries)
+	for _, detail := range []string{"Review token:", "Nonbank assets", liability, "Expense:615.", "shares=", "Billing worksheet"} {
+		require.NotContains(t, preamble, detail)
 	}
+	summary := strings.Join(strings.Fields(preamble), " ")
+	require.Contains(t, summary, "Billable expenses $20.00 Billed (1) $1.50")
+	require.Contains(t, summary, "Markup (5.00%) $1.00 Unbilled (13) $19.50")
+	require.Contains(t, summary, "Total $21.00 Approx. per share $1.50")
+	require.Contains(t, entries, "Asset:141.000:Accounts:S-0001  $1.50")
+	require.Contains(t, entries, "Income:460.100:Reconstruction  $-1.50")
 	require.NotContains(t, preview, "Bank:")
 	jan, err := b.BillingClose("2022-01", opt)
 	require.NoError(t, err)
-	require.Contains(t, jan, liability+"  -35.00 / 35.00 / 0.00")
-	require.Contains(t, jan, "Billable cost: 0.00")
+	require.NotContains(t, jan, liability)
+	require.Contains(t, strings.Join(strings.Fields(jan), " "), "Billable expenses $0.00")
 	require.Contains(t, jan, "billing-count: 0")
+	worksheet, err := b.BillingReview(BillingDates{Month: "2022-01"}, policyPath, false)
+	require.NoError(t, err)
+	require.Contains(t, worksheet, liability+"  -35.00 / 35.00 / 0.00")
 	opt.Output = filepath.Join(t.TempDir(), "assessment.journal")
 	out, err := b.BillingClose("2021-12", opt)
 	require.NoError(t, err)
@@ -257,14 +396,17 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.Contains(t, review, "80.00  (charges: 2, credits: 1)")
 	tokenFrom := func(preview string) string {
 		t.Helper()
-		line, _, _ := strings.Cut(preview, "\n")
-		require.True(t, strings.HasPrefix(line, "; Review token: "))
-		return strings.TrimPrefix(line, "; Review token: ")
+		_, token, ok := strings.Cut(preview, "\n; Review token: ")
+		require.True(t, ok)
+		token, _, _ = strings.Cut(token, "\n")
+		require.Regexp(t, "^[0-9a-f]{32}$", token)
+		return token
 	}
 	preview, err := b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
-	require.Contains(t, preview, "Unassigned cost: 70.00")
-	require.Contains(t, preview, "Assessed: 0.71; unassigned: 9.29")
+	require.Contains(t, preview, "Before billing began: $70.00 through 2021-11-30")
+	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.71")
+	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $9.29")
 	require.Contains(t, preview, "billing-count: 1")
 	options.Apply = tokenFrom(preview)
 	options.MarginPercent = "5"
@@ -297,7 +439,8 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	preview, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, preview, "WARNING: expense postings for applied period")
-	require.Contains(t, preview, "Assessed: 0.21; unassigned: 2.79")
+	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.21")
+	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $2.79")
 	options.Apply = tokenFrom(preview)
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)

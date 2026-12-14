@@ -32,6 +32,11 @@ is no startup import/export cycle or copy-back step. The former
 `cmd/wat/run.sh` Pond prototype is not shipped in this checkout and is not the
 operational path. Watertown-backed execution remains a separate integration.
 
+In the terminal, the bottom bar shows the main keys for the current screen.
+**F1** shows the full shortcuts and journal path; **Esc** returns to the
+same field or selection without applying anything. Highlighted keys are
+shortcuts, not actions that have already run.
+
 To import statement PDFs from an existing read-only source inbox:
 
 ```sh
@@ -55,7 +60,12 @@ credentials or a statement parser. New PDF extraction uses the configured
 the configured model service. `WAT_STATEMENT_PYTHON` explicitly overrides the
 configured Python executable. For Azure, supply a short-lived `AZURE_AD_TOKEN`
 through the environment using the operator's credential setup; never put tokens
-in workspace files or Git. `--azure-cli` and `--inbox` were wrapper options,
+in workspace files or Git. If Azure returns **401 Unauthorized** while reading
+statement text or check images, Wat retries just that step once with the same
+token. A successful retry continues normally. If both attempts return 401,
+quit Wat and relaunch with a fresh token. If the
+Azure CLI is supplying it and a fresh launch still fails, sign in to the
+tenant that owns the resource before relaunching. `--azure-cli` and `--inbox` were wrapper options,
 not Wat CLI flags.
 
 Keep `wat/wat.yaml`, journals, source documents, and review artifacts out of this
@@ -531,12 +541,12 @@ wildcards are errors.
 
 - `billable_expenses`: only the net postings to these expense accounts enter
   the cost pool when billing is in effect.
-- `review_accounts` (optional): show these expenses (in `--all-expenses` or the close worksheet) or nonbank asset/liability
+- `review_accounts` (optional): show these expenses (in `billing review --all-expenses`) or nonbank asset/liability
   balances, even when zero, without billing them. For example, count the
   insurance **expense** and review the **prepaid asset**, not both as costs.
 - `excluded_accounts` (optional): omit these account rows and do not bill them.
 
-In the comparison or close worksheet, other in-scope activity is labeled **unclassified (not billed)**. The monthly
+In the `billing review --all-expenses` worksheet, other in-scope activity is labeled **unclassified (not billed)**. The monthly
 all-expense total still includes excluded activity; the separate billable
 subtotal does not. A policy doesn't bring 3xx plant or bank accounts into
 scope.
@@ -544,6 +554,97 @@ The old CSV expense totals, V1 billing estimates and bank deposits are **not**
 inputs to these calculations.
 
 For a complete command sequence, see [Post the first irregular bill](#post-the-first-irregular-bill).
+
+#### Ready to bill?
+
+With billing checks configured, **4 — Ready to bill?** in the close preview
+lists **No** and **Needs review** findings first, with passed checks counted
+but hidden. Use **Up/Down** and **Enter** to inspect the selected check's
+local decision and relevant postings. If month-end entries are dated just
+after **Through**, Wat points to their dates. **Esc** returns
+to the list; **V** shows or hides the passed checks.
+Allocations still open on page 1. Posting and exporting an assessment journal
+are blocked unless **every local check** is Yes. No AI approval is required.
+A blocked plain preview
+contains comments only. Checks do not change amounts or previously posted bills.
+
+To inspect an already billed period without attempting another close:
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml billing checks --from 2022-04-01 --through 2022-09-30
+```
+
+In `wat.yaml`, add `billing_check: monthly_expense` to each insurance or
+plant-tax `recognition_rules` entry that needs a monthly expense. Wat looks
+for one positive expense posting per covered calendar month against the
+rule's prepaid asset or accrued liability. It does not count a payable
+clearing as another expense. The operator settings are separate; for example:
+
+```yaml
+billing_checks:
+  regular_from: "2022-04-01"
+  operator:
+    payee: Example Operator
+    expense: Expense:650.200:Operations:Operator
+    payable: Liability:231.001:Payable:Treatment
+    owner_paid: Equity:218.402:Owner:Cash
+    followup_days: 62
+    coverage_condition: Was this month's service recognized once by cutoff?
+    settlement_condition: Was service paid directly or accrued, and do repayments reduce the running operator payable?
+```
+
+`regular_from` anchors six-month closes. Earlier periods use their actual
+dates. For operator service, a payment from a configured bank or the optional
+owner-paid account is valid. A supported accrual still open at cutoff is valid
+too. Wat checks bank-linked entries against the original statement row. Later
+entries within `followup_days` can establish settlement or reveal a duplicate
+expense; they **never** increase the earlier bill's pool.
+
+Only the **operator expense** needs `service-month: YYYY-MM`. Wat does not
+read the month from a memo, check number, or payment date. If there is just
+one operator expense line, a transaction-level tag can supply its month.
+If a check covers two new monthly expenses, split them into two expense
+lines and tag each with its own month.
+
+A single operator bill can include supplies: a $160 tagged service expense
+and a $40 chlorine expense may credit the treatment payable for $200.
+Only the $160 line counts toward operator coverage. The chlorine stays in
+its own expense account and needs no service-month tag.
+
+A **payment that clears the payable needs no month tag**. Wat checks the
+opening payable, the balance at cutoff, and subsequent activity through the
+follow-up date. A debit balance (more cleared than accrued) is flagged; a
+remaining credit balance is an amount still owed. For example, this check
+pays for May service and clears $175 of earlier debt:
+
+```journal
+2022-05-31 Example Operator
+    Bank:131.200:Checking            $-400.00
+    Expense:650.200:Operations:Operator   $225.00  ; service-month: 2022-05
+    Liability:231.001:Payable:Treatment   $175.00
+```
+
+A separately documented extra expense can carry `operator-extra: yes` on
+its posting. It still needs a service month and payment evidence and does
+not substitute for the regular fee.
+
+**A — Optional AI advice** on page 4 and `billing checks --ai` request a
+second opinion. The TUI asks for confirmation. Wat reuses matching advice if
+available; otherwise it sends the operator questions and relevant posting
+facts to the configured statement model
+(use `bash wat/run.sh billing checks ... --ai` for the configured Azure login).
+Wat sends structured posting facts and payable totals, not memo text.
+Wat accepts only verdicts citing the supplied evidence. Advice neither
+clears a failed local check nor blocks a passing one. The response is cached privately under
+`review/billing-checks/` for the same period, model, questions and evidence.
+Normal preview, export and posting never call the model or read that cache.
+
+**D — Draft missing accrual** is available on page 4 for an unambiguous
+missing service month. Enter the supported amount and invoice/reference,
+review the expense debit and payable credit, then explicitly save. This
+records neither a payment nor a bill; Wat rebuilds the preview afterward.
+If a later check already debits expense for that month, review and reclassify
+its counterposting first rather than drafting a duplicate expense.
 
 **Previewing does not advance coverage.** For a hypothetical reconstruction,
 add `--output /private/path/2021-12.journal` to create a new file outside
@@ -583,7 +684,8 @@ within the connection's eligible interval, split the close at that boundary.
 Each nonzero assessment is dated at the cutoff, debits the responsible
 service's `141` receivable and credits the selected revenue account (reversed
 for credits). The journal contains **no** payments, expenses or new accruals;
-costs and liabilities appear only as worksheet comments. A chart-valid
+the cutoff retains its supporting expense evidence. Use `billing review` for
+monthly expenses and nonbank balances. A chart-valid
 revenue account not yet declared is declared in the generated journal.
 
 For comparison with a six-month invoice, use a matching interval or sum
@@ -631,13 +733,14 @@ within this interval, split the billing period rather than backdating anyone.
 close**. Enter `2021-01-15` for **From**, `2022-03-31` for **Through**, `0`
 for **Markup**, then press **F2** to preview. If five connections have
 started billing by March 31 and have responsible service, Wat shows
-**5 billed + 9 unbilled = 14 total**. There is no count or checklist to enter.
+**Billed (5)** and **Unbilled (9)** under **Allocation (14 shares)**. There is no count or checklist to enter.
 
 The preview opens on **1 — Allocations**, showing who shares **only the billable pool**, after markup.
-The summary shows billed shares + unbilled shares = total shares and the
-approximate amount for one share. Each connection shows its billing start
+**Cost to share** shows billable expenses, markup, and total. **Allocation**
+shows how much is billed, how much is left unbilled, and the approximate
+amount per share. Each connection shows its billing start
 and either its assessed amount or why it was skipped.
-The remaining shares have no receivable. **Left unbilled from pool** is distinct
+The remaining shares have no receivable. **Unbilled** is distinct
 from **Outside the bill**.
 
 **2 — Included vs outside** compares net expense postings for the selected
@@ -646,7 +749,9 @@ interval, before markup. The outside column includes nonbillable expenses
 selected costs incurred before `bill_from`. The columns add up to all posted
 expenses; neither assets nor liabilities belong in this comparison.
 
-Use **3** for the full worksheet, warnings and exact proposed journal.
+Use **3 — Journal** for the exact proposed entries and any warnings. The
+monthly worksheet and nonbank balances stay in `wat billing review`;
+they are not repeated above the assessment.
 **Esc** lets you revise the terms. To book the displayed batch, press **p**
 and explicitly choose **Post reviewed charges** (the default is Cancel).
 No review-token copying is needed. A stale snapshot requires a new preview.
@@ -669,16 +774,16 @@ first_bill
 ```
 
 The review should show **no applied cutoff**. Inspect the close preview's
-`Billable cost`, every `C-…` to `S-…` assignment, and `Assessed` and
-`unassigned` totals. In this example the denominator is **14**, with five
+billable expenses and **Billed** and **Unbilled** totals. In this example
+the denominator is **14**, with five
 receivable entries. With zero markup,
 assessed plus unassigned must equal billable cost. Check each debit to the
 service's `141` account and the corresponding revenue credit. No part of the
 nine unbilled shares should appear as account debt. Stop if the preview
 leaves early costs outside the allocation unexpectedly or identifies a move.
 
-**Apply once, after review.** Copy the `Review token:` value from that
-**live close preview**, not from `billing review`, an old export or a test
+**Apply once, after review.** Copy the `Review token:` value just above
+`End billing assessment` in the **live close preview**, not from `billing review`, an old export or a test
 copy. Run the same command with just the token added:
 
 ```sh
@@ -703,13 +808,20 @@ receipts before recording any adjustment to an account's balance.
 
 ### Allocate an existing deposited payment
 
-For a **new statement deposit**, keep the bank payee (for example, `Deposit`)
+For a **new or reopened statement deposit**, keep the bank payee (for example, `Deposit`)
 and press **F6 — Split deposit by payer** anywhere in the transaction form.
-Enter one payment total beside each payer's **name**, leaving everyone else
-blank. Only addresses with a positive receivable on the deposit date are
+If it is already recorded with a single nonbank credit, reopen that same
+row rather than creating another deposit. F6 revises the original entry;
+the balances shown exclude that entry's old credit. **F5** is for spreading
+prepaid expenses over time, not for splitting receipts.
+Type the amount received in the **Amount paid** field under each payer's
+name, leaving everyone else blank. **Left to assign** counts down from the
+bank deposit as you type; it is not the payer's outstanding balance.
+Only addresses with a positive receivable on the deposit date are
 offered, including unpaid balances from a prior occupancy.
 
-Press **F2** to review the suggested equal split by street address. Edit any
+Press **F2** to review the suggested equal split by street address, with
+each address's balance before payment shown for reference. Edit any
 amount, or enter `0` to skip that address. Address amounts must add up to
 their payer's payment; the payer totals must match the deposit. An amount
 above an address's balance requires confirmation before leaving a credit on
@@ -810,15 +922,16 @@ wat service settle S-0001 --as-of 2026-11-17
 ```
 
 This registry save records the covered end date, review date and explanation,
-plus IDs and SHA-256 digests of the normalized, already-saved transactions
-touching the account. Every related transaction must have a unique ID.
+plus the IDs and readable transaction snapshots for the postings touching
+the service (`evidence_version: 2`; the pre-cutover format uses SHA-256
+digests). Every related transaction must have a unique ID.
 Confirmation cannot predate closure or recorded account activity. Zero billing
 also requires explicit review; zero balances alone never prove completeness.
 
 The initial implementation deliberately invalidates confirmation after **any**
 added, removed, or revised related transaction, including payments and refunds.
 Reconfirm after separately saving and reviewing those steps. This conservative
-rule avoids inferring which changes affect final billing. It fingerprints ledger
+rule avoids inferring which changes affect final billing. It compares ledger
 transactions, not the contents of externally referenced source documents.
 Settlement is derived only when service has ended, confirmation is valid as of
 the requested date, and **each** configured receivable/credit/deposit balance is
@@ -1104,6 +1217,7 @@ For the proposed data model for manual, Git-reviewed **nonbank** account
 renames, see [Renaming a ledger account without losing history](account-renaming-design.md).
 It distinguishes editable bookkeeping records from original bank evidence and
 explains which fingerprints in today's books are sensitive to account names.
+For a converted workspace, see [Run Wat on the review copy](account-renaming-design.md#run-wat-on-the-review-copy).
 
 Before importing statements, a bank-account rename must update its declarations,
 postings, and `bank_accounts[].account` setting together. Cached statements are
@@ -1244,10 +1358,11 @@ create a balancing transaction.
 
 **Finish reconciliation** is allowed only when every statement row is recorded
 and the unexplained difference is exactly zero. `wat` recalculates under its
-journal and reconciliation locks, then writes a private
-`reconciliation.json` checkpoint beside the cached PDF. The checkpoint records
-the statement facts, cleared transaction IDs and semantic digests, outstanding
-items, balances, and finish time. The statement then appears as
+journal and reconciliation locks. In a converted workspace it writes
+`reconciliations/<statement-hash>.json`: statement facts, cleared transaction
+IDs and readable postings, outstanding items, balances, and finish time.
+Pre-cutover books store `reconciliation.json` beside the PDF with digests
+instead of posting snapshots. The statement then appears as
 **RECONCILED — read-only**. Its cleared transactions cannot be revised from the
 statement page, journal browser, structured form, or F4 path; the whole
 transaction, including counterpostings, is protected.
@@ -1355,10 +1470,14 @@ PDF extraction uses `bankstatementparser` with the configured model.
 Azure uses a short-lived `AZURE_AD_TOKEN`; Ollama uses its direct local HTTP
 bridge. Text extraction has a 20-minute limit; check-image extraction has a
 separate 12-minute limit. Extraction never posts automatically.
-`wat` asks `bankstatementparser` to parse all embedded text available in the
-complete PDF. The extracted opening balance, transactions, and closing balance
+Wat uses Poppler's `pdftotext -layout` when installed so the model sees
+amounts aligned under the bank's Deposit and Withdrawal headings. Without
+Poppler, it reports that it is using the existing plain-text PDF reader.
+Both paths read the complete PDF. The extracted opening balance, transactions, and closing balance
 must balance-verify. Missing text or a discrepancy is reported as an extraction
-failure.
+failure. Wat saves the verified rows **before** reading check images. If check
+suggestions fail, the bank statement browser can still open those rows for
+manual review without extracting the PDF text again.
 
 When an extracted debit row contains the word `CHECK`, or has the exact
 `NUMBER MM/DD/YYYY $AMOUNT` form with a date and amount matching the row, Wat
@@ -1374,8 +1493,10 @@ no separate action. The validated suggestions are stored separately in
 `check-payees.json`, tied to the statement fingerprint and row numbers, and
 prefill only editable fields. For an exact configured payee, the sidecar may
 also hold a validated memo and balanced split proposed from its
-`transaction_prompts` rule. They do not alter extracted statement rows,
-reconciliation evidence, payee declarations, or journals. An exact QuickBooks
+`transaction_prompts` rule. Wat omits an unusable AI memo and flags its row;
+it keeps the payee and any separately validated split. Suggestions do not
+alter extracted statement rows, reconciliation evidence, payee declarations,
+or journals. An exact QuickBooks
 payee takes precedence and suppresses a split for a different payee; a nonempty
 QuickBooks memo takes precedence, while a matched AI split remains editable.
 The progress screen identifies that page images are being sent to the
