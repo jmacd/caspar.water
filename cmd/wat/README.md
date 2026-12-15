@@ -312,6 +312,28 @@ It includes unpaid charges on closed services. Payments reduce the balance
 when posted to that service's receivable; unapplied credits and deposits do not.
 The default is today. Add `--as-of 2022-03-31` for balances on billing day.
 
+#### Audit one customer
+
+From **Reports → balance-sheet**, press **h** for **Customer history**.
+Type part of the name, select the customer and press **Enter**. The table
+opens on the latest posting. **Enter** shows the original journal entry,
+including the other postings in a shared deposit. **Esc** returns to the
+same row. This view is read-only and intended for internal review.
+
+The command line accepts an exact customer name or an account ID:
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml account history "Example Account"
+go run ./cmd/wat --config wat/wat.yaml account history A-0001 --from 2023-01-01 --as-of 2023-06-30
+```
+
+Like the balance sheet, history includes all posted dates by default. Date
+limits are inclusive. Earlier activity forms the opening balance. Each row
+is one posting to the customer's own accounts, including former services.
+Balances run separately for receivables, unapplied credits and deposits.
+The source file and line identify the original entry, even when its payee
+is simply `Deposit`.
+
 #### Browse current links and balances
 
 From the repository root, open either side of the read-only directory:

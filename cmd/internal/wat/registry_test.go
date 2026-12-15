@@ -585,6 +585,66 @@ account Asset:141.000:Accounts:S-00010
 	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }
 
+func TestCustomerHistoryFollowsOwnedPostingsAcrossMoves(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	require.NoError(t, d.CloseService("S-0001", "2021-01-31"))
+	next, err := d.AddAccount("Next occupant", []string{"House"})
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{Account: next, Connection: "C-0001", ServiceFrom: "2021-02-01"})
+	require.NoError(t, err)
+	second, err := d.AddConnection("Shop", []string{"Second Street"}, "", "")
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{
+		Account: "A-0001", Connection: second, ServiceFrom: "2021-01-01",
+		ReceivableAccount: "Asset:141.000:Customers:Custom",
+	})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	const journal = `account Asset:141.000:Accounts:S-0001:Fee
+2021-02-02 Deposit | Shared payment
+    Bank:131.200:Checking  $50
+    Asset:141.000:Accounts:S-0001  $-10
+    Asset:141.000:Accounts:S-0002  $-35
+    Liability:233.000:Accounts:S-0001  $-5
+
+2021-01-30 Journal | Prior fee
+    Asset:141.000:Accounts:S-0001:Fee  $20
+    Income:460.100:Service  $-20
+
+2021-02-01 Journal | Shop charge
+    Asset:141.000:Customers:Custom  $15
+    Income:460.100:Service  $-15
+
+2021-02-03 Example Account | Not a customer posting
+    Bank:131.200:Checking  $5
+    Equity:218.000:Owner  $-5
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	h, err := b.customerHistory("Example Account", "2021-02-01", "2021-02-02")
+	require.NoError(t, err)
+	require.Equal(t, int64(2000), h.opening["receivable"])
+	require.Len(t, h.rows, 3)
+	require.Equal(t, "Shop", h.rows[0].connection)
+	require.Equal(t, int64(3500), h.rows[0].balance)
+	require.Equal(t, "S-0001", h.rows[1].service, "payment still belongs to the old service")
+	require.Equal(t, int64(-1000), h.rows[1].change)
+	require.Equal(t, int64(2500), h.rows[1].balance)
+	require.Equal(t, map[string]int64{"receivable": 2500, "credit": 0, "deposit": -500}, h.closing)
+	report, err := b.CustomerHistory("A-0001", "", "")
+	require.NoError(t, err)
+	require.Contains(t, report, "books/manual.journal:2")
+	require.Contains(t, report, "Prior fee")
+	require.NotContains(t, report, "Not a customer posting")
+	require.NotContains(t, report, "S-0002")
+	h, err = b.customerHistory(next, "", "2021-02-01")
+	require.NoError(t, err)
+	require.Empty(t, h.rows)
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+}
+
 func TestRegistryDirectoryAsOfMove(t *testing.T) {
 	b := accountFixture(t)
 	draft, err := b.NewRegistryDraft()

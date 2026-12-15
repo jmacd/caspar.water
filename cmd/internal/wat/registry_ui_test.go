@@ -146,6 +146,44 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
 }
 
+func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	_, err = d.AddAccount("Another customer", []string{"Another street"})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-01-15", "Example Account", "Service charge", []Posting{
+		{serviceAR, "50.00"}, {serviceIncome, "-50.00"},
+	})
+	id := saveAccountEntry(t, b, "2021-02-01", "Deposit", "Payment", []Posting{
+		{serviceBank, "20.00"}, {serviceAR, "-20.00"},
+	})
+	original := read(t, b.Config.ManualJournal)
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.report("balance-sheet") })
+	require.Contains(t, frame.text, "h Customer history")
+	require.Contains(t, key(tcell.KeyRune, 'h').text, "Another customer")
+	for _, ch := range "xAm" {
+		frame = key(tcell.KeyRune, ch)
+	}
+	require.NotContains(t, frame.text, "Another customer")
+	require.Contains(t, frame.text, "Example Account")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Service charge")
+	require.Contains(t, frame.text, "-$20.00")
+	require.Contains(t, frame.text, "$30.00")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "books/manual.journal:")
+	require.Contains(t, frame.text, "id: "+id)
+	require.Contains(t, frame.text, serviceBank)
+	require.Contains(t, frame.text, serviceAR)
+	key(tcell.KeyEscape, 0)
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "balance-sheet")
+	require.Equal(t, original, read(t, b.Config.ManualJournal))
+}
+
 func TestBrowseRegistryFollowsLinksBothWays(t *testing.T) {
 	b := accountFixture(t)
 	d, err := b.registryDirectory("2021-01-01")

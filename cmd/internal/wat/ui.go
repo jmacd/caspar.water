@@ -178,6 +178,9 @@ func (ui *terminal) reports() {
 		name := name
 		list.AddItem(name, "", 0, func() { ui.report(name) })
 	}
+	if ui.books.registry != nil {
+		list.AddItem("Customer history", "", 'h', func() { ui.chooseCustomerHistory(ui.reports) })
+	}
 	list.AddItem("Back", "", 'q', ui.menu)
 	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape {
@@ -198,14 +201,24 @@ func (ui *terminal) report(name string) {
 	view := tview.NewTextView().SetDynamicColors(false).SetWrap(false).SetText(text)
 	view.SetBorder(true).SetTitle(" " + name + " ")
 	view.SetDoneFunc(func(_ tcell.Key) { ui.menu() })
+	history := name == "balance-sheet" && ui.books.registry != nil
+	controls := "Arrows/PgUp/PgDn Scroll | Esc Back | q Back"
+	if history {
+		controls = "h Customer history | " + controls
+	}
+	show := func() { ui.screen(name, view, controls) }
 	view.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if history && (event.Rune() == 'h' || event.Rune() == 'H') {
+			ui.chooseCustomerHistory(show)
+			return nil
+		}
 		if event.Rune() == 'q' {
 			ui.menu()
 			return nil
 		}
 		return event
 	})
-	ui.screen(name, view, "Arrows/PgUp/PgDn Scroll | Esc Back | q Back")
+	show()
 }
 
 func (ui *terminal) entry() {
