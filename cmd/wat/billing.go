@@ -89,7 +89,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	f.StringVarP(&opt.Output, "output", "o", "", "new .journal outside the workspace (default: preview on stdout)")
 	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the manual journal)")
 	var kd wat.BillingDates
-	var ai bool
+	var ai, details bool
 	checks := &cobra.Command{Use: "checks [YYYY-MM]", Short: "Inspect readiness for any period, including an already posted bill", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -97,14 +97,21 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
 			defer cancel()
-			text, err := getBooks().BillingReadiness(ctx, kd, ai)
+			var text string
+			var err error
+			if details || ai {
+				text, err = getBooks().BillingReadiness(ctx, kd, ai)
+			} else {
+				text, err = getBooks().BillingCheckSummary(ctx, kd)
+			}
 			if err != nil {
 				return err
 			}
 			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
 			return err
 		}}
-	checks.Flags().BoolVar(&ai, "ai", false, "request optional operator advice (reuse matching saved advice); never changes whether the bill may post")
+	checks.Flags().BoolVar(&details, "details", false, "show every check and the full operator evidence")
+	checks.Flags().BoolVar(&ai, "ai", false, "include optional operator advice in the detailed report; never changes whether the bill may post")
 	for cmd, dates := range map[*cobra.Command]*wat.BillingDates{review: &rd, closeMonth: &cd, checks: &kd} {
 		cmd.Flags().StringVar(&dates.From, "from", "", "first included day; defaults to the day after the last applied cutoff")
 		cmd.Flags().StringVar(&dates.Through, "through", "", "last included day, YYYY-MM-DD")

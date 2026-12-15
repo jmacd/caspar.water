@@ -584,6 +584,13 @@ To inspect an already billed period without attempting another close:
 go run ./cmd/wat --config wat/wat.yaml billing checks --from 2022-04-01 --through 2022-09-30
 ```
 
+`billing checks` groups months without a tagged charge separately from
+operator postings that need a `service-month` tag. The table shows the
+operator portion alongside the whole bank payment and points to the start
+of the journal entry. Confirm the service month from the invoice, not the
+payment date. Use `--details` for every check and supporting posting.
+`--ai` also shows the detailed report.
+
 In `wat.yaml`, add `billing_check: monthly_expense` to each insurance or
 plant-tax `recognition_rules` entry that needs a monthly expense. Wat looks
 for one positive expense posting per covered calendar month against the
