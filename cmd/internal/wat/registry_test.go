@@ -531,6 +531,60 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
 	require.Equal(t, journal, read(t, cfg.ManualJournal))
 }
 
+func TestBalanceSheetLabelsServiceBalancesAfterMove(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	require.NoError(t, d.CloseService("S-0001", "2021-01-31"))
+	next, err := d.AddAccount("Next occupant", []string{"House"})
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{
+		Account: next, Connection: "C-0001", ServiceFrom: "2021-02-01",
+		ReceivableAccount: "Asset:141.000:Customers:Custom",
+	})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	const journal = `account Asset:141.000:Accounts:S-0001:Fee
+account Asset:141.000:Accounts:S-00010
+2021-01-15 Journal | Customer balances
+    Asset:141.000:Accounts:S-0001  $30
+    Asset:141.000:Accounts:S-0001:Fee  $2
+    Asset:141.000:Accounts:S-00010  $1
+    Liability:233.000:Accounts:S-0001  $-5
+    Liability:241.000:Accounts:S-0001  $-3
+    Income:460.100:Service  $-25
+
+2021-02-02 Journal | New occupant credit
+    Bank:131.200:Checking  $7
+    Asset:141.000:Customers:Custom  $-7
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	raw, err := b.run(b.Config.Journal, "balancesheetequity", "--strict")
+	require.NoError(t, err)
+	report, err := b.Report("balance-sheet")
+	require.NoError(t, err)
+	labels := map[string]string{
+		"Asset:141.000:Accounts:S-0001":     "Example Account (House)",
+		"Asset:141.000:Accounts:S-0001:Fee": "Example Account (House)",
+		"Liability:233.000:Accounts:S-0001": "Example Account (House)",
+		"Liability:241.000:Accounts:S-0001": "Example Account (House)",
+		"Asset:141.000:Customers:Custom":    "Next occupant (House)",
+	}
+	lines := strings.Split(raw, "\n")
+	for i, line := range lines {
+		field, _, _ := strings.Cut(line, "||")
+		path := strings.TrimSpace(field)
+		if label, ok := labels[path]; ok {
+			lines[i] += "  " + label
+			delete(labels, path)
+		}
+	}
+	require.Empty(t, labels)
+	require.Equal(t, strings.Join(lines, "\n"), report, "unowned accounts, balances, and totals stay intact")
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+}
+
 func TestRegistryDirectoryAsOfMove(t *testing.T) {
 	b := accountFixture(t)
 	draft, err := b.NewRegistryDraft()

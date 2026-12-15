@@ -10,6 +10,34 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Annotate only the account rows. Leave hledger's amounts, signs and totals intact.
+func (r *AccountRegistry) labelBalanceSheet(report string) (string, error) {
+	lines := strings.Split(report, "\n")
+	for i, line := range lines {
+		field, _, ok := strings.Cut(line, "||")
+		if !ok {
+			continue
+		}
+		path := strings.TrimSpace(field)
+		for _, service := range r.Services {
+			if !service.owns(path) {
+				continue
+			}
+			account, err := r.Account(service.Account)
+			if err != nil {
+				return "", err
+			}
+			connection, err := r.Connection(service.Connection)
+			if err != nil {
+				return "", err
+			}
+			lines[i] += "  " + account.Payee + " (" + connection.Name + ")"
+			break
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
 func (b *Books) AccountReport(kind, selector, from, asOf string) (string, error) {
 	if _, err := time.Parse("2006-01-02", asOf); err != nil || asOf == "9999-12-31" {
 		return "", fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")

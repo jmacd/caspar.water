@@ -1723,6 +1723,11 @@ Reports cover all dates currently in the books. The balance sheet uses hledger's
 `balancesheetequity`, showing assets, liabilities, and equity. Its Net line
 reflects unclosed income/expense balances; displaying the report does not post a
 closing entry to equity.
+With the account registry enabled, **Reports → balance-sheet** and `wat report
+balance-sheet` show the customer name and connection beside each service
+receivable, credit, and deposit balance. Balances on closed services stay
+with the original customer. The ledger account paths and amounts are unchanged.
+
 The journals remain usable directly:
 
 ```sh
