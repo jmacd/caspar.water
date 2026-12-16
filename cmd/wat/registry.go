@@ -28,7 +28,7 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 	})
 	var historyFrom, historyAsOf string
 	history := &cobra.Command{
-		Use: "history NAME-OR-ID", Short: "Audit one customer's postings across all services by exact name or account ID",
+		Use: "history NAME-OR-ID", Short: "Audit one customer's postings by full or partial name, or account ID",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text, err := getBooks().CustomerHistory(args[0], historyFrom, historyAsOf)

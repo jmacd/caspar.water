@@ -325,10 +325,12 @@ opens on the latest posting. **Enter** shows the original journal entry,
 including the other postings in a shared deposit. **Esc** returns to the
 same row. This view is read-only and intended for internal review.
 
-The command line accepts an exact customer name or an account ID:
+`account history` accepts a full name, a unique part of a name, or an account
+ID. It ignores case and extra spaces. A full name wins over partial matches.
+If several customers match, Wat lists their names and IDs instead of guessing.
 
 ```sh
-go run ./cmd/wat --config wat/wat.yaml account history "Example Account"
+go run ./cmd/wat --config wat/wat.yaml account history "Community Center"
 go run ./cmd/wat --config wat/wat.yaml account history A-0001 --from 2023-01-01 --as-of 2023-06-30
 ```
 

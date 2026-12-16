@@ -22,6 +22,41 @@ type customerHistory struct {
 	files            map[string]fileState
 }
 
+// Partial names are for read-only history, not for choosing an account to modify.
+func (r AccountRegistry) historyAccount(selector string) (Account, error) {
+	query := payeeKey(selector)
+	if query == "" {
+		return Account{}, fmt.Errorf("enter part of a customer name or an account ID")
+	}
+	if id := strings.ToUpper(query); registrySelectorID.MatchString(id) {
+		return r.Account(id)
+	}
+	var exact, partial []Account
+	for _, a := range r.Accounts {
+		name := payeeKey(a.Payee)
+		if name == query {
+			exact = append(exact, a)
+		} else if strings.Contains(name, query) {
+			partial = append(partial, a)
+		}
+	}
+	matches := partial
+	if len(exact) > 0 {
+		matches = exact
+	}
+	switch len(matches) {
+	case 0:
+		return Account{}, fmt.Errorf("no customer matches %q; try a shorter name or run 'wat account browse --plain'", selector)
+	case 1:
+		return matches[0], nil
+	}
+	var choices strings.Builder
+	for _, a := range matches {
+		fmt.Fprintf(&choices, "\n  %s (%s)", a.Payee, a.ID)
+	}
+	return Account{}, fmt.Errorf("%q matches several customers; use a more specific name or one of these IDs:%s", selector, choices.String())
+}
+
 func (b *Books) customerHistory(selector, from, asOf string) (*customerHistory, error) {
 	if asOf != "" && !validServiceDate(asOf) {
 		return nil, fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")
@@ -33,7 +68,7 @@ func (b *Books) customerHistory(selector, from, asOf string) (*customerHistory, 
 	if err != nil {
 		return nil, err
 	}
-	account, err := registry.Account(selector)
+	account, err := registry.historyAccount(selector)
 	if err != nil {
 		return nil, err
 	}

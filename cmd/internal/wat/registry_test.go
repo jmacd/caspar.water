@@ -585,6 +585,34 @@ account Asset:141.000:Accounts:S-00010
 	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }
 
+func TestCustomerHistoryNameLookup(t *testing.T) {
+	r := AccountRegistry{Accounts: []Account{
+		{ID: "A-0001", Payee: "North Community Center"},
+		{ID: "A-0002", Payee: "North Community Center Annex"},
+		{ID: "A-0003", Payee: "C-0001"},
+	}}
+	for query, id := range map[string]string{
+		"north COMMUNITY center": "A-0001",
+		"  center  ANNEX ":       "A-0002",
+		"A-0002":                 "A-0002",
+	} {
+		a, err := r.historyAccount(query)
+		require.NoError(t, err)
+		require.Equal(t, id, a.ID)
+	}
+	_, err := r.historyAccount("Community Center")
+	require.ErrorContains(t, err, "North Community Center (A-0001)")
+	require.ErrorContains(t, err, "North Community Center Annex (A-0002)")
+	_, err = r.historyAccount("South")
+	require.ErrorContains(t, err, "try a shorter name")
+	_, err = r.historyAccount("   ")
+	require.Error(t, err)
+	_, err = r.historyAccount("C-0001")
+	require.Error(t, err, "a connection ID cannot select a customer")
+	_, err = r.Account("Center Annex")
+	require.Error(t, err, "ordinary registry selectors must remain exact")
+}
+
 func TestCustomerHistoryFollowsOwnedPostingsAcrossMoves(t *testing.T) {
 	b := accountFixture(t)
 	d, err := b.NewRegistryDraft()
