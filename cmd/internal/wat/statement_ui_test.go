@@ -489,10 +489,10 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 		},
 		{
 			name: "abstention", content: `{"suggestions":[{"row":3,"account":"","example":0,"explanation":"Vendor is ambiguous."},{"row":4,"account":"","example":0,"explanation":"Vendor is ambiguous."}]}`,
-			wantText: "no confident account match",
+			wantText: "Choose account",
 		},
 		{name: "failure", fail: true, wantText: "AI account suggestions failed"},
-		{name: "conflicting history", conflict: true, content: knownVendor, wantText: "Choose an account"},
+		{name: "multiple accounts", conflict: true, content: knownVendor, wantText: "Choose account"},
 		{name: "cancel", cancel: true, wantText: "Bank statement review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -615,16 +615,14 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				waitFor(test.wantText)
 			}
 			if test.conflict {
-				require.Contains(t, current, "Row 3 | 2021-05-05 | -20.00 USD")
-				require.Contains(t, current, "2021-04-05  PG&E | Electricity")
-				require.Contains(t, current, "Expense:615.000:Utility")
-				require.Contains(t, current, "2021-04-25  PG&E")
-				require.Contains(t, current, "Equity:218.000:Owner")
-				require.Contains(t, current, "Enter Review row 3")
-				require.NoFileExists(t, filepath.Join(books.Config.root, filepath.Dir(statement.Source), statementAccountSuggestionsFile))
-			} else {
-				app.QueueUpdate(func() { ui.app.GetFocus().(*tview.Table).Select(3, 0) })
+				require.Contains(t, current, "Bank statement review")
+				reopened, err := books.cachedStatement(statement.Hash)
+				require.NoError(t, err)
+				require.True(t, reopened.accountSuggestionsLoaded)
+				require.Empty(t, reopened.accountSuggestions[2].Account)
+				require.Zero(t, reopened.accountSuggestions[2].Example)
 			}
+			app.QueueUpdate(func() { ui.app.GetFocus().(*tview.Table).Select(3, 0) })
 			app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 			editor := waitFor("Statement row 3/4")
 			require.NotContains(t, editor, "AI suggestion:")
@@ -635,9 +633,18 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				waitFor("PGANDE is PG&E")
 				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 				waitFor("Statement row 3/4")
-			} else if test.name == "abstention" {
-				require.Contains(t, editor, "No history match. Choose an account.")
+			} else if test.name == "abstention" || test.conflict {
+				require.NotContains(t, editor, "Account prefilled from history.")
 				require.NotContains(t, editor, "Vendor is ambiguous")
+				require.NotContains(t, editor, "Past payments")
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyF1, 0, tcell.ModNone))
+				if test.conflict {
+					waitFor("Past payments to this payee used different accounts.")
+				} else {
+					waitFor("Vendor is ambiguous")
+				}
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+				waitFor("Statement row 3/4")
 			}
 			var focused *tview.InputField
 			var account string

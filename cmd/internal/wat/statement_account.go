@@ -49,24 +49,6 @@ type statementAccountExample struct {
 	ID          int      `json:"id"`
 	Description string   `json:"description"`
 	Accounts    []string `json:"accounts"`
-	date        string   // Local diagnostic only; not included in the model request or cache.
-}
-
-type statementAccountConflict struct {
-	row          int
-	cited, other statementAccountExample
-}
-
-func (c *statementAccountConflict) Error() string {
-	entry := func(e statementAccountExample) string {
-		label := strings.TrimSpace(e.date + "  " + e.Description)
-		if len(e.Accounts) > 1 {
-			label += " (split)"
-		}
-		return label + "\n    " + strings.Join(e.Accounts, "\n    ")
-	}
-	return "The same payee was posted to different accounts.\n\nSuggested from:\n" + entry(c.cited) +
-		"\n\nAlso in the journal:\n" + entry(c.other)
 }
 
 type statementAccountInput struct {
@@ -109,16 +91,16 @@ func (s statementAccountSuggestion) rowHint() string {
 		return ""
 	}
 	if s.Account == "" {
-		return "no confident account match"
+		return "Choose account"
 	}
 	return s.Account
 }
 
 func (s statementAccountSuggestion) hint() string {
-	if label := s.rowHint(); label != "" {
-		return "AI suggestion: " + label + " | " + s.Explanation
+	if s.Account == "" {
+		return s.Explanation
 	}
-	return ""
+	return "AI suggestion: " + s.Account + " | " + s.Explanation
 }
 
 func (b *Books) statementAccountAIConfigured() bool {
@@ -267,7 +249,7 @@ func statementAccountExamples(
 		}
 		seen[key] = true
 		examples = append(examples, statementAccountExample{
-			ID: len(examples) + 1, Description: tx.Description, Accounts: counterparts, date: tx.Date,
+			ID: len(examples) + 1, Description: tx.Description, Accounts: counterparts,
 		})
 	}
 	return examples, nil
@@ -421,7 +403,7 @@ func loadStatementAccountSuggestions(statement *Statement, dir string) error {
 		(len(statementCheckPayeeCandidates(statement)) != 0 && !statement.checkPayeesLoaded) {
 		return nil
 	}
-	if err := validateStatementAccountSuggestions(statementAccountResponse{Suggestions: cache.Suggestions}, cache.Inputs); err != nil {
+	if err := reviewStatementAccountSuggestions(cache.Suggestions, cache.Inputs); err != nil {
 		return err
 	}
 	applyStatementAccountSuggestions(statement, cache.Suggestions)
@@ -438,11 +420,14 @@ func decodeStatementAccountSuggestions(content string, inputs []statementAccount
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return response, fmt.Errorf("AI account suggestions must contain exactly one JSON object")
 	}
-	return response, validateStatementAccountSuggestions(response, inputs)
+	err := reviewStatementAccountSuggestions(response.Suggestions, inputs)
+	return response, err
 }
 
-func validateStatementAccountSuggestions(response statementAccountResponse, inputs []statementAccountInput) error {
-	if response.Suggestions == nil || len(response.Suggestions) != len(inputs) {
+// Validate the batch and turn ambiguous matches into per-row abstentions before
+// either caching a new response or using a saved one.
+func reviewStatementAccountSuggestions(suggestions []statementAccountRowSuggestion, inputs []statementAccountInput) error {
+	if suggestions == nil || len(suggestions) != len(inputs) {
 		return fmt.Errorf("AI account suggestions must cover every requested row exactly once")
 	}
 	expected := make(map[int]statementAccountInput, len(inputs))
@@ -452,12 +437,13 @@ func validateStatementAccountSuggestions(response statementAccountResponse, inpu
 		}
 		expected[input.Row.Row] = input
 	}
-	for _, suggestion := range response.Suggestions {
+	for i := range suggestions {
+		suggestion := &suggestions[i]
 		input, ok := expected[suggestion.Row]
 		if !ok {
 			return fmt.Errorf("AI account suggestions contain an unexpected or duplicate row")
 		}
-		if err := validateStatementAccountSuggestion(suggestion.statementAccountSuggestion, input); err != nil {
+		if err := suggestion.reviewEvidence(input); err != nil {
 			row := input.Row
 			label := input.Payee
 			if label == "" {
@@ -470,7 +456,7 @@ func validateStatementAccountSuggestions(response statementAccountResponse, inpu
 	return nil
 }
 
-func validateStatementAccountSuggestion(suggestion statementAccountSuggestion, input statementAccountInput) error {
+func (suggestion *statementAccountSuggestion) reviewEvidence(input statementAccountInput) error {
 	if suggestion.Explanation == "" || strings.TrimSpace(suggestion.Explanation) != suggestion.Explanation ||
 		!singleLine(suggestion.Explanation) || len(suggestion.Explanation) > 500 {
 		return fmt.Errorf("AI account suggestion requires a short single-line explanation")
@@ -498,7 +484,8 @@ func validateStatementAccountSuggestion(suggestion statementAccountSuggestion, i
 				otherPayee, _, _ := strings.Cut(other.Description, "|")
 				if descriptionKey(otherPayee) == descriptionKey(payee) &&
 					!slices.Contains(other.Accounts, suggestion.Account) {
-					return &statementAccountConflict{row: input.Row.Row, cited: example, other: other}
+					*suggestion = statementAccountSuggestion{Explanation: "Past payments to this payee used different accounts."}
+					return nil
 				}
 			}
 			return nil

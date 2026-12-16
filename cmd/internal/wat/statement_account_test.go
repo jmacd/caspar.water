@@ -183,7 +183,7 @@ func TestStatementAccountAIAbstentionAndFailures(t *testing.T) {
 				require.NoError(t, err)
 				suggestion := statement.accountSuggestions[2]
 				require.Empty(t, suggestion.Account)
-				require.Contains(t, suggestion.hint(), "no confident account match")
+				require.Equal(t, "Choose account", suggestion.rowHint())
 				require.Contains(t, suggestion.hint(), "Vendor is ambiguous")
 			}
 			_, entry, err := books.StatementDraft(statement, 2)
@@ -231,21 +231,41 @@ func TestStatementAccountSuggestionRequiresGroundedUnambiguousOutput(t *testing.
 	require.ErrorContains(t, err, "supporting single-account", "a split cannot itself justify assigning the full payment")
 
 	input.Examples = append(input.Examples, statementAccountExample{
-		ID: 4, Description: "PG&E | Different allocation", Accounts: []string{"Equity:218.000:Owner", "Expense:615.001:Delivery"}, date: "2021-04-12",
+		ID: 4, Description: "PG&E | Different allocation", Accounts: []string{"Equity:218.000:Owner", "Expense:615.001:Delivery"},
 	})
-	_, err = decodeStatementAccountSuggestions(valid, []statementAccountInput{input})
-	var conflict *statementAccountConflict
-	require.ErrorAs(t, err, &conflict)
-	require.Equal(t, 3, conflict.row)
-	require.ErrorContains(t, err, "Row 3 | 2021-05-05 | -20.00 USD | PGANDE/WEB ONLINE 20.00")
-	require.ErrorContains(t, err, "Suggested from:\nPG&E | Electricity\n    Expense:615.000:Utility")
-	require.ErrorContains(t, err, "2021-04-12  PG&E | Different allocation (split)\n    Equity:218.000:Owner\n    Expense:615.001:Delivery")
-	input.Examples = input.Examples[:2]
+	result, err := decodeStatementAccountSuggestions(valid, []statementAccountInput{input})
+	require.NoError(t, err)
+	require.Empty(t, result.Suggestions[0].Account)
+	require.Zero(t, result.Suggestions[0].Example)
 	second := input
 	second.Row.Row = 4
 	repeated := strings.TrimSuffix(valid, "]}") + `,{"row":3,"account":"","example":0,"explanation":"Unknown."}]}`
 	_, err = decodeStatementAccountSuggestions(repeated, []statementAccountInput{input, second})
 	require.ErrorContains(t, err, "unexpected or duplicate row")
+}
+
+func TestMixedPayeeHistoryLeavesOnlyThatRowUnassigned(t *testing.T) {
+	books, statement := statementAccountFixture(t)
+	saveBankEntry(t, books, "2021-04-25", "PG&E", "19.00")
+	saveBankEntry(t, books, "2021-04-26", "Electric company", "25.00")
+	statement.Rows[3].Description = "Electric company web payment"
+	inputs, err := books.statementAccountInputs(statement)
+	require.NoError(t, err)
+	require.Len(t, inputs, 2)
+	const content = `{"suggestions":[
+		{"row":3,"account":"Expense:615.000:Utility","example":1,"explanation":"First job."},
+		{"row":4,"account":"Equity:218.000:Owner","example":3,"explanation":"Known payee."}]}`
+	response, err := decodeStatementAccountSuggestions(content, inputs)
+	require.NoError(t, err)
+	applyStatementAccountSuggestions(statement, response.Suggestions)
+	_, ambiguous, err := books.StatementDraft(statement, 2)
+	require.NoError(t, err)
+	require.Empty(t, ambiguous.Postings[1].Account)
+	_, clear, err := books.StatementDraft(statement, 3)
+	require.NoError(t, err)
+	require.Equal(t, "Equity:218.000:Owner", clear.Postings[1].Account)
+	_, err = decodeStatementAccountSuggestions(strings.Replace(content, `"example":3`, `"example":99`, 1), inputs)
+	require.ErrorContains(t, err, "supporting single-account", "a manual choice must not short-circuit validation of later rows")
 }
 
 func TestStatementAccountAISkipsRequestsWithoutExamples(t *testing.T) {
@@ -375,9 +395,10 @@ func TestStatementAccountLearningRejectsCheckReferences(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inputs, 2, "a check with an identified payee can still receive a suggestion")
 	require.Equal(t, "PG&E", inputs[0].Payee)
-	require.NoError(t, validateStatementAccountSuggestion(statementAccountSuggestion{
+	suggestion := statementAccountSuggestion{
 		Account: "Expense:615.000:Utility", Example: 1, Explanation: "Identified PG&E payee.",
-	}, inputs[0]))
+	}
+	require.NoError(t, suggestion.reviewEvidence(inputs[0]))
 }
 
 func TestStatementPayeeRuleAbstentionDoesNotFallBackToAccountHistory(t *testing.T) {
@@ -424,11 +445,11 @@ func TestStatementAccountValidationRejectsNumericVendorEvidence(t *testing.T) {
 	suggestion := statementAccountSuggestion{
 		Account: "Expense:615.000:Utility", Example: 1, Explanation: "Sequential check numbers.",
 	}
-	require.ErrorContains(t, validateStatementAccountSuggestion(suggestion, input), "not a check number")
+	require.ErrorContains(t, suggestion.reviewEvidence(input), "not a check number")
 	input.Payee = "PG&E"
-	require.ErrorContains(t, validateStatementAccountSuggestion(suggestion, input), "check number as vendor evidence")
+	require.ErrorContains(t, suggestion.reviewEvidence(input), "check number as vendor evidence")
 	suggestion = statementAccountSuggestion{Explanation: "Check number alone does not identify a vendor."}
-	require.NoError(t, validateStatementAccountSuggestion(suggestion, input))
+	require.NoError(t, suggestion.reviewEvidence(input))
 }
 
 func TestStatementRefreshRetriesCheckPayeesBeforeAccounts(t *testing.T) {

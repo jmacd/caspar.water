@@ -260,9 +260,11 @@ a check image can still support a suggestion. Older account-suggestion caches
 are regenerated when the statement opens under this rule.
 
 An AI account suggestion must cite a single-account journal example and use an
-exact configured account. Ambiguous or split-account history should produce no
-default. The entry form labels the suggestion and its explanation; all fields
-remain editable, and only Save records an entry. Model failures are displayed
+exact configured account. If another payment to that payee used different
+accounts and omitted the proposed one, Wat shows **Choose account** for that
+row and keeps the other valid suggestions. A split that includes the proposed
+account does not contradict the single-account example. **F1** in the editor
+shows the explanation. Only Save records an entry. Model failures are displayed
 explicitly and allow manual entry. Esc cancels an in-progress request and opens
 the statement for manual review.
 

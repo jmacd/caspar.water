@@ -133,13 +133,9 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 	if st := draft.statement; st != nil {
 		if st.accountNotice != "" {
 			grid.AddItem(tview.NewTextView().SetTextColor(tuiHighlight).SetText(st.accountNotice), 3, 0, false)
-		} else if st.accountSuggestion.Explanation != "" {
-			text := "Account prefilled from history."
-			if st.accountSuggestion.Account == "" {
-				text = "No history match. Choose an account."
-			}
+		} else if st.accountSuggestion.Account != "" {
 			grid.AddItem(tview.NewTextView().SetWrap(false).
-				SetTextStyle(tcell.StyleDefault.Foreground(tuiText).Bold(true)).SetText(text), 1, 0, false)
+				SetTextStyle(tcell.StyleDefault.Foreground(tuiText).Bold(true)).SetText("Account prefilled from history."), 1, 0, false)
 		}
 	}
 	grid.AddItem(inputs, 0, 1, true).
