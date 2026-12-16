@@ -538,6 +538,11 @@ func (p *billingClosePlan) assessmentJournal(entries string) string {
 				findings++
 				if findings <= limit {
 					out.WriteString(comment(strings.TrimSpace(c.Month+" "+c.Condition) + ": " + c.finding()))
+					if c.needsMonthTag {
+						f := r.Facts[c.Refs[0]-1]
+						out.WriteString(comment("  " + f.location()))
+						out.WriteString(comment("  Expected one service-month: YYYY-MM on " + f.Account))
+					}
 				}
 			}
 			if findings > limit {

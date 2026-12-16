@@ -137,7 +137,8 @@ func (r *billingReadiness) checkDetail(c readinessCheck) string {
 	})
 	for _, ref := range refs {
 		f := r.Facts[ref-1]
-		fmt.Fprintf(&out, "\nO%d  %s  %s  %s\n", ref, f.Date, f.Account, closeUSD(f.cents))
+		fmt.Fprintf(&out, "\nO%d  %s  %s  %s  %s\n", ref, f.Date, f.Account, f.expenseAmount(), f.payee)
+		fmt.Fprintf(&out, "    %s\n", f.location())
 		if f.Month != "" {
 			fmt.Fprintf(&out, "    Service month: %s\n", f.Month)
 		}

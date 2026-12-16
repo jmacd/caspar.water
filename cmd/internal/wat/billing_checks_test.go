@@ -378,6 +378,33 @@ func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testin
 	require.NotContains(t, report, "AI")
 }
 
+func TestBillingPreviewLocatesUntaggedFollowupExpense(t *testing.T) {
+	b := checkOperatorFixture(t)
+	const journal = `2021-03-31 Electric company
+    Expense:615.000:Utility  $160  ; service-month: 2021-03
+    Bank:131.200:Checking  $-160
+
+2021-04-20 Electric company
+    Bank:131.200:Checking  $-400
+    Expense:615.000:Utility  $200  ; service-month: 2021-04
+    Expense:615.000:Utility  $200
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	p, err := b.previewBillingClose(BillingDates{Month: "2021-03"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	require.False(t, p.readiness.ready())
+	require.Equal(t, int64(16000), p.cost, "follow-up evidence stays outside the bill")
+	const finding = "2021-04-20  $200.00  After cutoff (not in bill)  Electric company"
+	const source = "books/manual.journal:5  |  posting 3"
+	require.Contains(t, p.journal, "; Operator service month: "+finding)
+	require.Contains(t, p.journal, ";   Entry starts at "+source)
+	require.Contains(t, p.journal, ";   Expected one service-month: YYYY-MM on Expense:615.000:Utility")
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.closePeriodPreview(p, ui.menu, ui.menu) })
+	require.Contains(t, key(tcell.KeyRune, '4').text, finding)
+	require.Contains(t, key(tcell.KeyEnter, 0).text, source)
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+}
+
 func TestBillingChecksPageBlocksPost(t *testing.T) {
 	b := checkOperatorFixture(t)
 	p, err := b.previewBillingClose(BillingDates{Month: "2021-03"}, BillingOptions{MarginPercent: "0"})
