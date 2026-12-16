@@ -426,6 +426,22 @@ in **Accounts / services → connection → Edit connection**, or with
 `wat connection edit C-0001 --billing-start 2022-03-15`. Registry edits do
 not change charges already posted.
 
+To change the number of shares after notice, stop Wat and add `billing_shares`
+to the **existing connection** in `registry.yaml`, alongside `billing_start`:
+
+```yaml
+    billing_shares:
+      "2023-03-31": 2
+```
+
+Each key is the first inclusive **Through** date for that total number of
+shares, not an increment. The example gives one share through the September
+2022 close and two for the March 2023 close and later bills. To return to one
+share, add a later date with value `1`. Use whole numbers from 1 to 14 and
+dates on or after `billing_start`. This does not create a second service:
+both shares go into one assessment. Check the **Shares** column in the
+allocation preview before posting.
+
 Classes belong to the physical connection, not its current occupant. They
 choose the revenue credit only. The debit and subsequent receipt allocation
 still use the responsible service's `141` receivable. Two normal connections
@@ -714,10 +730,10 @@ The markup is **on cost**: $100.00 of billable expense at `5` makes a $105.00
 pool. The markup is rounded once per billing interval to the nearest cent (ties away
 from zero), then split into **14 equal shares**. Each connection whose
 `billing_start` is on or before the inclusive cutoff and that has responsible
-service gets one full share, even when billing started partway through the
-period. The remaining shares stay unbilled as a group; cents are distributed
+service gets the share count in effect at the cutoff (default one), even when
+billing started partway through the period. The remaining shares stay unbilled as a group; cents are distributed
 by largest remainder, ties by connection ID. Negative net expenses produce
-credits by the same rule. More than 14 eligible connections is an error; zero
+credits by the same rule. More than 14 billed shares is an error; zero
 eligible connections leaves the entire pool unbilled and produces a warning.
 There are no per-close weights, recipient selections or divisor overrides.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,

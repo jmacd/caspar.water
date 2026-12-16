@@ -171,6 +171,7 @@ services:
 		{"account used as connection", strings.Replace(valid, "connection: C-0001", "connection: A-0001", 1), "unknown account or connection"},
 		{"bad date", strings.Replace(valid, "2021-01-01", "2021-02-30", 1), "valid YYYY-MM-DD"},
 		{"invalid billing start", strings.Replace(valid, "name: House", "name: House\n    billing_start: 2021-02-29", 1), "C-0001: billing_start"},
+		{"shares without enrollment", strings.Replace(valid, "name: House", "name: House\n    billing_shares: {\"2023-03-31\": 2}", 1), "billing_shares requires a billing_start"},
 		{"reverse dates", strings.Replace(valid, "2021-06-30", "2020-06-30", 1), "on or after"},
 		{"unknown account", strings.Replace(valid, "account: A-0001", "account: A-9999", 1), "unknown account"},
 		{"wrong role", strings.Replace(valid, "Asset:141.000", "Liability:233.000", 1), "incompatible CPUC"},
@@ -184,6 +185,14 @@ services:
 			_, err := decodeRegistry([]byte(tc.text), chart)
 			require.ErrorContains(t, err, tc.message)
 		})
+	}
+	for _, invalid := range []string{
+		`"2023-02-29": 2`, `"2020-12-31": 2`, `"2023-03-31": 0`, `"2023-03-31": 15`,
+		`"2023-03-31": 1.5`, `"2023-03-31": 2, "2023-03-31": 3`,
+	} {
+		data := strings.Replace(valid, "name: House", "name: House\n    billing_start: \"2021-01-01\"\n    billing_shares: {"+invalid+"}", 1)
+		_, err := decodeRegistry([]byte(data), chart)
+		require.Error(t, err, invalid)
 	}
 	registry, err := decodeRegistry([]byte(valid), chart)
 	require.NoError(t, err)

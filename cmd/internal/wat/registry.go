@@ -28,11 +28,22 @@ type Account struct {
 }
 
 type Connection struct {
-	ID             string          `yaml:"id"`
-	Name           string          `yaml:"name"`
-	ServiceAddress RegistryAddress `yaml:"service_address"`
-	BillingClass   string          `yaml:"billing_class,omitempty"`
-	BillingStart   string          `yaml:"billing_start,omitempty"`
+	ID             string                `yaml:"id"`
+	Name           string                `yaml:"name"`
+	ServiceAddress RegistryAddress       `yaml:"service_address"`
+	BillingClass   string                `yaml:"billing_class,omitempty"`
+	BillingStart   string                `yaml:"billing_start,omitempty"`
+	BillingShares  map[string]ShareCount `yaml:"billing_shares,omitempty"`
+}
+
+type ShareCount int64
+
+func (n *ShareCount) UnmarshalYAML(node *yaml.Node) error {
+	// yaml.v3 otherwise truncates fractional numbers when decoding an integer.
+	if node.ShortTag() != "!!int" {
+		return fmt.Errorf("billing_shares: expected a whole number of shares, got %q", node.Value)
+	}
+	return node.Decode((*int64)(n))
 }
 
 type Service struct {
@@ -236,6 +247,17 @@ func (r AccountRegistry) validate(chart accountChart) error {
 		}
 		if connection.BillingStart != "" && !validServiceDate(connection.BillingStart) {
 			return fmt.Errorf("%s: billing_start must be a valid YYYY-MM-DD date before 9999-12-31", connection.ID)
+		}
+		for _, date := range slices.Sorted(maps.Keys(connection.BillingShares)) {
+			if connection.BillingStart == "" {
+				return fmt.Errorf("%s: billing_shares requires a billing_start", connection.ID)
+			}
+			if !validServiceDate(date) || date < connection.BillingStart {
+				return fmt.Errorf("%s: billing_shares date %q must be YYYY-MM-DD on or after billing_start", connection.ID, date)
+			}
+			if n := connection.BillingShares[date]; n < 1 || n > billingShareCount {
+				return fmt.Errorf("%s: billing_shares on %s must be between 1 and %d", connection.ID, date, billingShareCount)
+			}
 		}
 		if r.BillingClasses != nil || connection.BillingClass != "" {
 			if _, ok := r.BillingClasses[connection.BillingClass]; !ok {
