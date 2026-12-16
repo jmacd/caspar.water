@@ -246,6 +246,60 @@ func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
 	require.NoError(t, books.Check())
 }
 
+func TestStatementAccountPickerHidesReceivablesOnlyOnWithdrawals(t *testing.T) {
+	const ar = "Asset:141.000:Customers:Legacy"
+	const child = ar + ":Fee"
+	other := []string{"Asset:141.000:Customers:LegacyOther", "Asset:174.001:Prepaid:Insurance",
+		"Expense:615.000:Utility", "Liability:231.001:Payable", "Equity:218.000:Owner"}
+	books := &Books{registry: &AccountRegistry{Services: []Service{{ReceivableAccount: ar}}}}
+	for _, tc := range []struct {
+		name     string
+		cents    int64
+		revision bool
+	}{
+		{"withdrawal", -100, false},
+		{"saved withdrawal", -100, true},
+		{"deposit", 100, false},
+		{"manual", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := &Draft{books: books, accounts: append([]string{ar, child}, other...),
+				accountSearch: map[string]string{ar: "Example Customer"}}
+			if tc.cents != 0 {
+				draft.statement = &statementDraft{statement: &Statement{Rows: []StatementRow{{Cents: tc.cents}}}}
+			}
+			if tc.revision {
+				draft.revision = &entryRevision{}
+			}
+			entry := Entry{Postings: []Posting{{Account: serviceBank, Amount: formatCents(tc.cents)}, {Amount: formatCents(-tc.cents)}}}
+			_, key := registryTestTerminal(t, books, func(ui *terminal) {
+				ui.entryForm(draft, entry, ui.menu, 7)
+			})
+			for _, query := range []string{"Example", "141", ""} {
+				key(tcell.KeyCtrlU, 0)
+				var frame terminalFrame
+				if query == "" {
+					frame = key(tcell.KeyEnter, 0)
+					for _, name := range other {
+						require.Contains(t, frame.text, name)
+					}
+				} else {
+					for _, r := range query {
+						frame = key(tcell.KeyRune, r)
+					}
+				}
+				if tc.cents < 0 {
+					require.NotContains(t, frame.text, ar+" ")
+					require.NotContains(t, frame.text, child)
+				} else {
+					require.Contains(t, frame.text, ar+" ")
+				}
+			}
+			require.Contains(t, draft.accounts, ar, "the picker must not change the chart used for validation")
+		})
+	}
+}
+
 func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 	books := accountFixture(t)
 	id := saveAccountEntry(t, books, "2021-04-01", "Deposit", "Payment", []Posting{

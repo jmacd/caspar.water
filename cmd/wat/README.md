@@ -1671,12 +1671,17 @@ search the local account and its formal CPUC designation, ignoring case.
 
 Use **Ctrl-N/Ctrl-P** to cycle suggestions and **Enter** to accept the highlighted
 suggestion. On an account field with no filtered suggestions—including an
-existing full account in the revision form—Enter opens the complete declared
+existing full account in the revision form—Enter opens the available
 account list without clearing the current value. Up/Down moves within that
 explicit chooser and Enter accepts; Tab leaves the field. On other fields,
 Enter without suggestions advances. You can also type complete values directly.
 New posting accounts start blank rather than silently selecting the first chart
 account.
+
+For **statement withdrawals**, account search and the Enter list omit customer
+receivables and their subaccounts. Deposits and manual journal entries still
+offer them. This is a display filter, not a posting restriction: **F3** still
+lets you select a specific service account for a refund or correction.
 
 Transactions accept any number of posting rows with account and amount columns,
 each with a declared account and a signed USD amount:
