@@ -515,7 +515,7 @@ archived-file ingestion. It exits non-zero on any mismatch.
 
 ```bash
 cd terraform/station/watershop
-terraform apply                    # staging only (default)
+terraform apply                    # staging and selfmon by default
 terraform apply -var deploy_production=true   # + production
 terraform apply -var git_ref=my-branch        # Caspar staging with custom branch
 terraform apply -var noyo_git_ref=my-branch   # Noyo staging with custom branch
@@ -525,9 +525,22 @@ Terraform pushes `config/` and env files to the machine.
 For each selected instance: `pond init` (no-op if exists) + `pond apply -f /config/<type>.yaml`.
 Site content is pulled from git at runtime by `run.sh` — no file push needed.
 
-`deploy_production` defaults to `false`; routine applies do not stop, configure,
-or restart production instances. Set it to `true` explicitly only for an
-intentional production deployment.
+To preview a staging deployment without selfmon or pond resets:
+
+```bash
+terraform plan -var deploy_staging=true -var deploy_production=false \
+  -var deploy_selfmon=false -var 'reset_instances=[]'
+```
+
+Use the same flags for an approved apply. A replacement of `null_resource.watershop`
+reruns the provisioners; it does not replace the host. Review shared scripts
+and units separately: their changes are not individual resources in the plan.
+
+`deploy_production=false` skips production pond configuration and timer activation.
+Every apply still uploads all of `config/`, reinstalls the shared `pond@.service`,
+and reloads the user systemd manager. The next production run uses those scripts
+and that unit, including its `ExecStopPost` recorder. Enabling the production
+monitor timers and `pond-prod-status.timer` requires a production deployment.
 
 When production is selected, `activate_production_timers` defaults to `true`,
 so the apply restores all `-prod` timers after configuration convergence. Set
