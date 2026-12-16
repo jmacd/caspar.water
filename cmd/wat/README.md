@@ -32,6 +32,9 @@ is no startup import/export cycle or copy-back step. The former
 `cmd/wat/run.sh` Pond prototype is not shipped in this checkout and is not the
 operational path. Watertown-backed execution remains a separate integration.
 
+Wat opens with a 1.5-second animation of a faucet filling a glass. Press
+any key to skip to the main menu. Direct commands skip the animation.
+
 In the terminal, the bottom bar shows the main keys for the current screen.
 **F1** shows the full shortcuts and journal path; **Esc** returns to the
 same field or selection without applying anything. Highlighted keys are

@@ -115,7 +115,8 @@ func runTerminal(books *Books, statement *Statement, queue *statementQueue) erro
 	ui := &terminal{app: tview.NewApplication(), books: books, statement: statement, queue: queue}
 	ui.captureGlobalInput()
 	if statement == nil {
-		ui.menu()
+		stopSplash := ui.splash()
+		defer stopSplash()
 	} else {
 		ui.prepareStatementAccounts(statement, ui.statementList)
 	}
