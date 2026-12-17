@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,6 +82,7 @@ type readinessCheck struct {
 	Operator                              bool  `json:"-"`
 	headline, aiStatus, citations         string
 	regularCharges                        int
+	needsMonthTag                         bool
 }
 type operatorFact struct {
 	Ref                                int
@@ -93,7 +95,35 @@ type operatorFact struct {
 	cents                              int64
 	touchesPayable                     bool
 	postings                           []string
+	entry, payee, bankCredit           string
+	posting                            int
 }
+
+func (f operatorFact) location() string {
+	source := fmt.Sprintf("Transaction %d", f.Transaction)
+	if f.entry != "" {
+		source = "Entry starts at " + f.entry
+	}
+	if f.posting != 0 {
+		source += fmt.Sprintf("  |  posting %d", f.posting)
+	}
+	return source
+}
+
+func (f operatorFact) timing(cutoff string) string {
+	if f.Date > cutoff {
+		return "After cutoff"
+	}
+	return "By cutoff"
+}
+
+func (f operatorFact) expenseAmount() string {
+	if f.Amount == "" {
+		return "-"
+	}
+	return closeUSD(f.cents)
+}
+
 type operatorBalance struct {
 	Opening, AtCutoff, FollowupThrough, AtFollowup string
 }
@@ -133,6 +163,66 @@ func (r *billingReadiness) ready() bool {
 	}
 	return len(r.Checks) > 0
 }
+
+// Group related findings without changing the detailed evidence bound to the review token.
+func (r *billingReadiness) summary() string {
+	var out strings.Builder
+	var covered, gaps, findings []string
+	var untagged []operatorFact
+	passed := 0
+	for _, c := range r.Checks {
+		coverage := strings.HasSuffix(c.Key, "/coverage")
+		switch {
+		case c.Status == checkYes:
+			passed++
+			if coverage {
+				covered = append(covered, c.Month)
+			}
+		case c.needsMonthTag:
+			untagged = append(untagged, r.Facts[c.Refs[0]-1])
+		case coverage && c.regularCharges == 0 && len(c.Refs) == 0:
+			gaps = append(gaps, c.Month)
+		default:
+			findings = append(findings, fmt.Sprintf("%s | %s: %s", c.Status, strings.TrimSpace(c.Month+" "+c.Condition), c.Detail))
+		}
+	}
+	status := "BLOCKED"
+	if r.ready() {
+		status = "READY"
+	}
+	fmt.Fprintf(&out, "%s  |  %s through %s  |  %d/%d checks passed\n", status, r.span.first, r.span.last, passed, len(r.Checks))
+	if hint := r.cutoffHint(); hint != "" {
+		fmt.Fprintln(&out, hint)
+	}
+	if len(gaps) > 0 || (len(untagged) > 0 && len(covered) > 0) {
+		out.WriteString("\nOperator service by cutoff\n")
+		if len(covered) > 0 {
+			fmt.Fprintf(&out, "  Covered:           %s\n", strings.Join(covered, ", "))
+		}
+		if len(gaps) > 0 {
+			fmt.Fprintf(&out, "  No tagged charge:  %s\n", strings.Join(gaps, ", "))
+		}
+	}
+	if len(untagged) > 0 {
+		fmt.Fprintf(&out, "\nMissing or invalid service month on %s\n", untagged[0].Account)
+		fmt.Fprintf(&out, "  %-10s  %10s  %11s  %-12s  %s\n", "Posted", "Operator", "Bank total", "Timing", "Entry starts at")
+		for _, f := range untagged {
+			fmt.Fprintf(&out, "  %-10s  %10s  %11s  %-12s  %s\n", f.Date, f.expenseAmount(), f.bankCredit, f.timing(r.span.last), f.entry)
+		}
+		out.WriteString("\nVerify each invoice, then set service-month: YYYY-MM on the operator expense.\n")
+		if untagged[len(untagged)-1].Date > r.span.last {
+			out.WriteString("Tags cannot bring a later expense into this bill.\n")
+		}
+	}
+	if len(findings) > 0 {
+		fmt.Fprintln(&out, "\n"+strings.Join(findings, "\n"))
+	}
+	if !r.ready() {
+		out.WriteString("\nUse --details for all checks and postings.\n")
+	}
+	return out.String()
+}
+
 func (r *billingReadiness) String() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Ready to bill? %s through %s\n", r.span.first, r.span.last)
@@ -216,9 +306,9 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 		if tx.Date < s.first || tx.Date > last {
 			// billingTotals uses effective posting dates. Don't let a dated
 			// operator posting enter this pool without appearing in the checks.
-			for _, p := range tx.Postings {
+			for i, p := range tx.Postings {
 				if (p.Account == o.Expense || p.Account == o.Payable) && p.Date != nil && *p.Date >= s.first && *p.Date <= last {
-					facts = append(facts, operatorFact{Transaction: ti + 1, Date: *p.Date, Account: p.Account, Flow: "invalid", Problem: "operator posting has an effective date inside this period but a transaction date outside it"})
+					facts = append(facts, operatorFact{Transaction: ti + 1, posting: i + 1, Date: *p.Date, Account: p.Account, Flow: "invalid", Problem: "operator posting has an effective date inside this period but a transaction date outside it"})
 				}
 			}
 			continue
@@ -234,6 +324,7 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 		}
 		net := make([]int64, len(tx.Postings))
 		bankCredits, ownerCredits, payableCredits, otherCredits, components := 0, 0, 0, 0, 0
+		var bankCredit string
 		var expenseDebits, payableCredit int64
 		var nonExpenseDebit string
 		accountPostings, expenseCount := 0, 0
@@ -283,6 +374,7 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 				default:
 					if _, ok := b.Config.bankAccount(p.Account); ok {
 						bankCredits++
+						bankCredit = closeUSD(-n)
 					} else {
 						otherCredits++
 					}
@@ -349,6 +441,11 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 		}
 		appendFact := func(f operatorFact) {
 			f.Transaction = ti + 1
+			if bankCredits == 1 {
+				f.bankCredit = bankCredit
+			} else {
+				f.bankCredit = "-"
+			}
 			f.postings = postingLines
 			f.touchesPayable = touchesPayable
 			f.Funding = strings.Join(credits, ", ")
@@ -364,7 +461,7 @@ func (b *Books) operatorFacts(txs []journalTransaction, s billingSpan, o Operato
 			if p.Account == o.Payable && net[i] < 0 && components > 0 {
 				continue
 			} // described by the expense/accrual
-			f := operatorFact{Date: tx.Date, Description: strings.Join(strings.Fields(memo+" "+p.Comment), " "), Account: p.Account, Amount: formatCents(net[i]), cents: net[i], Problem: problem}
+			f := operatorFact{Date: tx.Date, posting: i + 1, Description: strings.Join(strings.Fields(memo+" "+p.Comment), " "), Account: p.Account, Amount: formatCents(net[i]), cents: net[i], Problem: problem}
 			if p.Account == o.Expense {
 				f.Month = expenseServiceMonth(p.Tags, tx.Tags, expenseCount)
 				for _, tag := range p.Tags {
@@ -557,7 +654,16 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 	}
 	slices.SortStableFunc(facts, func(a, b operatorFact) int { return strings.Compare(a.Date, b.Date) })
 	for i := range facts {
-		facts[i].Ref = i + 1
+		f := &facts[i]
+		f.Ref = i + 1
+		tx := txs[f.Transaction-1]
+		f.payee, _, _ = strings.Cut(tx.Description, " | ")
+		if path := b.transactionFile(tx); path != "" {
+			if rel, err := filepath.Rel(b.Config.root, path); err == nil && filepath.IsLocal(rel) {
+				path = rel
+			}
+			f.entry = fmt.Sprintf("%s:%d", filepath.ToSlash(path), tx.Source[0].Line)
+		}
 	}
 	r.Facts = facts
 	bal, problem, err := operatorPayable(txs, o.Payable, s, r.followup)
@@ -594,8 +700,13 @@ func (b *Books) localReadiness(s billingSpan, txs []journalTransaction) (*billin
 		}
 		if f.Month == "" {
 			unknown = true
-			r.Checks = append(r.Checks, readinessCheck{Condition: "Operator service month", Status: checkReview,
-				Detail: "Expected one explicit service-month: YYYY-MM on the operator expense", Refs: []int{f.Ref}})
+			timing := f.timing(s.last)
+			if f.Date > s.last {
+				timing += " (not in bill)"
+			}
+			r.Checks = append(r.Checks, readinessCheck{Condition: "Operator service month", Status: checkReview, needsMonthTag: true,
+				headline: fmt.Sprintf("%s  %s  %s  %s", f.Date, f.expenseAmount(), timing, f.payee),
+				Detail:   "Expected one explicit service-month: YYYY-MM on the operator expense", Refs: []int{f.Ref}})
 		} else if !coveredMonth && f.Date <= s.last {
 			r.Checks = append(r.Checks, readinessCheck{Month: f.Month, Condition: "Operator service month", Status: checkReview,
 				Detail: "Expense for service outside this cycle posted inside the bill", Refs: []int{f.Ref}})
@@ -659,6 +770,14 @@ func (b *Books) billingReadinessForDates(ctx context.Context, d BillingDates, ai
 		return nil, fmt.Errorf("no billing checks configured")
 	}
 	return b.reviewReadiness(ctx, s, txs, ai)
+}
+
+func (b *Books) BillingCheckSummary(ctx context.Context, d BillingDates) (string, error) {
+	r, err := b.billingReadinessForDates(ctx, d, false)
+	if err != nil {
+		return "", err
+	}
+	return r.summary(), nil
 }
 
 func (b *Books) BillingReadiness(ctx context.Context, d BillingDates, ai bool) (string, error) {

@@ -225,9 +225,20 @@ func compareCloseExpenses(full, early, eligible map[string]billingRollforward, s
 	return c, nil
 }
 
+// An eligible connection gets one share until its first dated change.
+func (c Connection) sharesAt(cutoff string) int64 {
+	units := int64(1)
+	latest := ""
+	for date, count := range c.BillingShares {
+		if date <= cutoff && date > latest {
+			latest, units = date, int64(count)
+		}
+	}
+	return units
+}
+
 func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, error) {
 	var result []billShare
-	var billed int64
 	for _, c := range registry.Connections {
 		share := billShare{key: c.ID, name: c.Name, class: c.BillingClass, start: c.BillingStart}
 		switch {
@@ -236,7 +247,7 @@ func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, 
 		case c.BillingStart > period.last:
 			share.skip = "Starts after cutoff"
 		default:
-			// The first share is not prorated. Check responsibility only from
+			// Shares are not prorated. Check responsibility only from
 			// enrollment onward; an earlier occupant does not owe this charge.
 			first := max(period.first, c.BillingStart)
 			for _, s := range registry.Services {
@@ -251,8 +262,7 @@ func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, 
 					return nil, fmt.Errorf("%s changes service within this interval; split at the move (try --through %s), rather than billing the wrong occupant", c.ID, date)
 				}
 				share.service = s
-				share.units = 1
-				billed++
+				share.units = c.sharesAt(period.last)
 				break // validated registry service periods do not overlap
 			}
 			if share.service.ID == "" {
@@ -261,8 +271,9 @@ func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, 
 		}
 		result = append(result, share)
 	}
+	billed := billedShareCount(result)
 	if billed > billingShareCount {
-		return nil, fmt.Errorf("%d eligible connections exceed the fixed %d billing shares at %s; check the connection billing start dates and services", billed, billingShareCount, period.last)
+		return nil, fmt.Errorf("%d billed shares exceed the fixed %d at %s; check billing_shares, billing start dates and services", billed, billingShareCount, period.last)
 	}
 	if billed < billingShareCount {
 		result = append(result, billShare{key: "unbilled", units: billingShareCount - billed})
@@ -317,11 +328,11 @@ func distributeBilling(total int64, shares []billShare) {
 	}
 }
 
-func (p *billingClosePlan) billedShares() int {
-	var n int
-	for _, s := range p.shares {
+func billedShareCount(shares []billShare) int64 {
+	var n int64
+	for _, s := range shares {
 		if s.service.ID != "" {
-			n++
+			n += s.units
 		}
 	}
 	return n
@@ -426,7 +437,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	}
 	distributeBilling(total, shares)
 	plan.shares = shares
-	if plan.billedShares() == 0 {
+	if billedShareCount(shares) == 0 {
 		plan.warnings += "; WARNING: No eligible connections. Check billing start dates and services before recording this cutoff.\n"
 	}
 	accounts, err := b.Accounts()
@@ -461,6 +472,9 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		entry := Entry{Date: m.last, Payee: account.Payee, Description: "Water service assessment " + m.key() + " " + s.ID,
 			comments: []string{"billing-period: " + coverageKey, "service-through: " + m.last},
 			Postings: []Posting{{s.ReceivableAccount, formatCents(share.cents)}, {income, formatCents(-share.cents)}}}
+		if share.units > 1 {
+			entry.Description += fmt.Sprintf(" (%d shares)", share.units)
+		}
 		text, err := entry.render(accounts, "billing-"+coverageKey+"-"+s.ID)
 		if err != nil {
 			return "", err
@@ -484,7 +498,7 @@ func (p *billingClosePlan) assessmentSummary() string {
 	if len(p.shares) == 0 {
 		return fmt.Sprintf("Before billing began. No charges allocated.\nSelected expenses left unbilled: %s", closeUSD(p.earlyCost))
 	}
-	n := p.billedShares()
+	n := billedShareCount(p.shares)
 	row := func(label string, amount int64, allocation string, value int64) string {
 		return fmt.Sprintf("  %-17s %12s      %-18s %12s", label, closeUSD(amount), allocation, closeUSD(value))
 	}
@@ -524,6 +538,11 @@ func (p *billingClosePlan) assessmentJournal(entries string) string {
 				findings++
 				if findings <= limit {
 					out.WriteString(comment(strings.TrimSpace(c.Month+" "+c.Condition) + ": " + c.finding()))
+					if c.needsMonthTag {
+						f := r.Facts[c.Refs[0]-1]
+						out.WriteString(comment("  " + f.location()))
+						out.WriteString(comment("  Expected one service-month: YYYY-MM on " + f.Account))
+					}
 				}
 			}
 			if findings > limit {

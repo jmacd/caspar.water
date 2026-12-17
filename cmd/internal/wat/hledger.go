@@ -361,12 +361,20 @@ func (b *Books) Report(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown report %q", name)
 	}
+	labelCustomers := name == "balance-sheet" && b.registry != nil
+	if labelCustomers {
+		// Keep full account paths and a stable ASCII column separator.
+		args = append(args, "--flat", "--pretty=no")
+	}
 	text, err := b.run(b.Config.Journal, append(args, "--strict")...)
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(text) == "" {
 		return "No transactions.\n", nil
+	}
+	if labelCustomers {
+		return b.registry.labelBalanceSheet(text)
 	}
 	return text, nil
 }

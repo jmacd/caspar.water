@@ -110,6 +110,8 @@ func TestBillingChecksExplainMonthEndOutsideCutoff(t *testing.T) {
 	require.Contains(t, report, "$209.18 on 2022-03-31")
 	require.Contains(t, report, "Tagged for 2022-03 but outside cutoff")
 	require.Contains(t, report, "$200.00 expense posted after cutoff")
+	require.Contains(t, r.summary(), "Tagged for 2022-03 but outside cutoff")
+	require.NotContains(t, r.summary(), "No tagged charge")
 	w, err := billingTotals(short, txs)
 	require.NoError(t, err)
 	require.Empty(t, w.expenseRows, "the diagnostic does not extend the bill")
@@ -118,9 +120,45 @@ func TestBillingChecksExplainMonthEndOutsideCutoff(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, r.ready(), r.String())
 	require.Empty(t, r.cutoffHint())
+	require.Contains(t, r.summary(), "READY  |  2022-03-01 through 2022-03-31  |  4/4 checks passed")
 	r, err = b.localReadiness(billingSpan{"2022-02-01", "2022-02-25"}, nil)
 	require.NoError(t, err)
 	require.Empty(t, r.cutoffHint(), "do not suggest another date without actual evidence")
+}
+
+func TestBillingCheckSummarySeparatesUntaggedExpensesFromCoverageGaps(t *testing.T) {
+	b := checkOperatorFixture(t)
+	const journal = `2023-01-31 Electric company
+    Expense:615.000:Utility  $160  ; service-month: 2023-01
+    Bank:131.200:Checking  $-160
+
+2023-03-30 Electric company | February service
+    Expense:615.000:Utility  $200
+    Equity:218.000:Owner  $75
+    Bank:131.200:Checking  $-275
+
+2023-04-20 Electric company
+    Expense:615.000:Utility  $200
+    Bank:131.200:Checking  $-200
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	d := BillingDates{From: "2023-01-01", Through: "2023-03-31"}
+	report, err := b.BillingCheckSummary(context.Background(), d)
+	require.NoError(t, err)
+	plain := strings.Join(strings.Fields(report), " ")
+	require.Contains(t, plain, "BLOCKED")
+	require.Contains(t, plain, "Covered: 2023-01")
+	require.Contains(t, plain, "No tagged charge: 2023-02, 2023-03", "a memo is not a month tag")
+	require.Contains(t, plain, "2023-03-30 $200.00 $275.00 By cutoff books/manual.journal:5")
+	require.Contains(t, plain, "2023-04-20 $200.00 $200.00 After cutoff books/manual.journal:10")
+	require.Contains(t, report, "service-month: YYYY-MM")
+	require.NotContains(t, report, "February service")
+	require.NotContains(t, report, "Yes |")
+	details, err := b.BillingReadiness(context.Background(), d, false)
+	require.NoError(t, err)
+	require.Contains(t, details, "February service")
+	require.Contains(t, details, "Yes | 2023-01 | Operator coverage")
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }
 
 func TestBillingOperatorMixedChecks(t *testing.T) {
@@ -338,6 +376,33 @@ func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testin
 	require.NoError(t, err)
 	require.Contains(t, report, "$18.01")
 	require.NotContains(t, report, "AI")
+}
+
+func TestBillingPreviewLocatesUntaggedFollowupExpense(t *testing.T) {
+	b := checkOperatorFixture(t)
+	const journal = `2021-03-31 Electric company
+    Expense:615.000:Utility  $160  ; service-month: 2021-03
+    Bank:131.200:Checking  $-160
+
+2021-04-20 Electric company
+    Bank:131.200:Checking  $-400
+    Expense:615.000:Utility  $200  ; service-month: 2021-04
+    Expense:615.000:Utility  $200
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	p, err := b.previewBillingClose(BillingDates{Month: "2021-03"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	require.False(t, p.readiness.ready())
+	require.Equal(t, int64(16000), p.cost, "follow-up evidence stays outside the bill")
+	const finding = "2021-04-20  $200.00  After cutoff (not in bill)  Electric company"
+	const source = "books/manual.journal:5  |  posting 3"
+	require.Contains(t, p.journal, "; Operator service month: "+finding)
+	require.Contains(t, p.journal, ";   Entry starts at "+source)
+	require.Contains(t, p.journal, ";   Expected one service-month: YYYY-MM on Expense:615.000:Utility")
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.closePeriodPreview(p, ui.menu, ui.menu) })
+	require.Contains(t, key(tcell.KeyRune, '4').text, finding)
+	require.Contains(t, key(tcell.KeyEnter, 0).text, source)
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }
 
 func TestBillingChecksPageBlocksPost(t *testing.T) {

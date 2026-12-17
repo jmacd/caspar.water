@@ -32,6 +32,9 @@ is no startup import/export cycle or copy-back step. The former
 `cmd/wat/run.sh` Pond prototype is not shipped in this checkout and is not the
 operational path. Watertown-backed execution remains a separate integration.
 
+Wat opens with a 1.5-second animation of a faucet filling a glass. Press
+any key to skip to the main menu. Direct commands skip the animation.
+
 In the terminal, the bottom bar shows the main keys for the current screen.
 **F1** shows the full shortcuts and journal path; **Esc** returns to the
 same field or selection without applying anything. Highlighted keys are
@@ -211,7 +214,7 @@ belongs in the report workflow rather than persistent workspace configuration.
 A statement may cross a calendar-year boundary.
 
 The first time you open a statement, Wat uses the configured statement model to
-suggest accounts for all unmatched rows in one request, before transaction
+suggest accounts for unmatched rows with an identified payer or payee in one request, before transaction
 review begins. The request includes those bank rows, their suggested payees,
 declared payees, configured nonbank accounts, and accepted same-bank,
 same-direction journal description/account examples. This recognizes vendor
@@ -219,11 +222,21 @@ aliases and descriptions that include the payment amount without changing the
 original bank evidence. Listing statements does not make these requests, and
 workspaces without a configured statement model remain manual.
 
+`Deposit` is a valid journal payee, but not a payer identity. Wat does not
+learn an account from that label or use earlier generic deposits as examples.
+Without an independent match, choose the counteraccount yourself; for customer
+payments, open the row and press **F6** to split the deposit by payer.
+
 Validated suggestions and abstentions are saved in the statement's private
 `account-suggestions.json` sidecar, together with the evidence used for inference.
 Reopening the statement reuses this snapshot, and entering or advancing through
 transactions never calls the model. Existing exact-match defaults and check
-image splits take precedence over cached account suggestions.
+image splits take precedence over cached account suggestions. For a check
+whose resolved payee has a `transaction_prompts` rule, Wat skips generic
+account learning entirely. If the rule supplies no allocation and there is
+no exact mapped register account, the row shows **Review allocation**.
+Choose the account or split from the supporting record; a prior expense and
+a later payment against a payable are not interchangeable.
 
 Use **Re-run AI suggestions** (`a`) on an unfinished statement to read its check
 images again, then refresh account suggestions. This retries previously
@@ -247,9 +260,11 @@ a check image can still support a suggestion. Older account-suggestion caches
 are regenerated when the statement opens under this rule.
 
 An AI account suggestion must cite a single-account journal example and use an
-exact configured account. Ambiguous or split-account history should produce no
-default. The entry form labels the suggestion and its explanation; all fields
-remain editable, and only Save records an entry. Model failures are displayed
+exact configured account. If another payment to that payee used different
+accounts and omitted the proposed one, Wat shows **Choose account** for that
+row and keeps the other valid suggestions. A split that includes the proposed
+account does not contradict the single-account example. **F1** in the editor
+shows the explanation. Only Save records an entry. Model failures are displayed
 explicitly and allow manual entry. Esc cancels an in-progress request and opens
 the statement for manual review.
 
@@ -301,6 +316,30 @@ This read-only report prints one amount per account holder and a grand total.
 It includes unpaid charges on closed services. Payments reduce the balance
 when posted to that service's receivable; unapplied credits and deposits do not.
 The default is today. Add `--as-of 2022-03-31` for balances on billing day.
+
+#### Audit one customer
+
+From **Reports → balance-sheet**, press **h** for **Customer history**.
+Type part of the name, select the customer and press **Enter**. The table
+opens on the latest posting. **Enter** shows the original journal entry,
+including the other postings in a shared deposit. **Esc** returns to the
+same row. This view is read-only and intended for internal review.
+
+`account history` accepts a full name, a unique part of a name, or an account
+ID. It ignores case and extra spaces. A full name wins over partial matches.
+If several customers match, Wat lists their names and IDs instead of guessing.
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml account history "Community Center"
+go run ./cmd/wat --config wat/wat.yaml account history A-0001 --from 2023-01-01 --as-of 2023-06-30
+```
+
+Like the balance sheet, history includes all posted dates by default. Date
+limits are inclusive. Earlier activity forms the opening balance. Each row
+is one posting to the customer's own accounts, including former services.
+Balances run separately for receivables, unapplied credits and deposits.
+The source file and line identify the original entry, even when its payee
+is simply `Deposit`.
 
 #### Browse current links and balances
 
@@ -386,6 +425,22 @@ Wat does not infer billing dates from occupancy or payments. Set the date
 in **Accounts / services → connection → Edit connection**, or with
 `wat connection edit C-0001 --billing-start 2022-03-15`. Registry edits do
 not change charges already posted.
+
+To change the number of shares after notice, stop Wat and add `billing_shares`
+to the **existing connection** in `registry.yaml`, alongside `billing_start`:
+
+```yaml
+    billing_shares:
+      "2023-03-31": 2
+```
+
+Each key is the first inclusive **Through** date for that total number of
+shares, not an increment. The example gives one share through the September
+2022 close and two for the March 2023 close and later bills. To return to one
+share, add a later date with value `1`. Use whole numbers from 1 to 14 and
+dates on or after `billing_start`. This does not create a second service:
+both shares go into one assessment. Check the **Shares** column in the
+allocation preview before posting.
 
 Classes belong to the physical connection, not its current occupant. They
 choose the revenue credit only. The debit and subsequent receipt allocation
@@ -574,6 +629,13 @@ To inspect an already billed period without attempting another close:
 go run ./cmd/wat --config wat/wat.yaml billing checks --from 2022-04-01 --through 2022-09-30
 ```
 
+`billing checks` groups months without a tagged charge separately from
+operator postings that need a `service-month` tag. The table shows the
+operator portion alongside the whole bank payment and points to the start
+of the journal entry. Confirm the service month from the invoice, not the
+payment date. Use `--details` for every check and supporting posting.
+`--ai` also shows the detailed report.
+
 In `wat.yaml`, add `billing_check: monthly_expense` to each insurance or
 plant-tax `recognition_rules` entry that needs a monthly expense. Wat looks
 for one positive expense posting per covered calendar month against the
@@ -668,10 +730,10 @@ The markup is **on cost**: $100.00 of billable expense at `5` makes a $105.00
 pool. The markup is rounded once per billing interval to the nearest cent (ties away
 from zero), then split into **14 equal shares**. Each connection whose
 `billing_start` is on or before the inclusive cutoff and that has responsible
-service gets one full share, even when billing started partway through the
-period. The remaining shares stay unbilled as a group; cents are distributed
+service gets the share count in effect at the cutoff (default one), even when
+billing started partway through the period. The remaining shares stay unbilled as a group; cents are distributed
 by largest remainder, ties by connection ID. Negative net expenses produce
-credits by the same rule. More than 14 eligible connections is an error; zero
+credits by the same rule. More than 14 billed shares is an error; zero
 eligible connections leaves the entire pool unbilled and produces a warning.
 There are no per-close weights, recipient selections or divisor overrides.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,
@@ -1326,7 +1388,8 @@ the original PDF before recording.
 
 ## Reconcile and finish a statement
 
-After every row is recorded, choose **Reconcile statement (r)**. The reconciliation
+After every row is recorded, **Enter** still opens the selected transaction for
+review or revision. Press **r** when you want to reconcile. The reconciliation
 uses every posting to the statement's bound bank account through the statement
 closing date, including manual entries and not only transactions imported from
 that PDF. It shows:
@@ -1340,9 +1403,9 @@ that PDF. It shows:
 Reconciliation cannot begin with an unexplained opening balance. For the first
 statement, the book opening must equal the statement opening. For each later
 statement, it must equal the prior finished checkpoint's book closing, while the
-new statement opening must equal the prior statement closing. A mismatch appears
-as **Reconciliation blocked** on the statement page and must be corrected in the
-journal first; it cannot be classified as a current-period outstanding item.
+new statement opening must equal the prior statement closing. Wat reports an
+opening mismatch when you request reconciliation, not when you open the statement.
+Correct it before reconciling; it cannot be classified as a current-period outstanding item.
 
 Unmatched bank entries start as **UNEXPLAINED**. The reconciliation page is
 diagnostic and does not edit or enter transactions. Return to
@@ -1538,8 +1601,11 @@ Spreading never edits the payment or posts another bank movement.
 The required posting accounts and `Journal` payee must be declared. The
 amount is divided in whole cents, with extra cents going to the earliest
 months. F5 previews the automatic accounting method without a method selector.
-Dated entries are green and warnings are bold yellow
-(`NO_COLOR=1` omits this styling). Use PgUp/PgDn to scroll. Changing the
+The preview shows one row per monthly expense. Any payment-day clearing of
+accrued tax appears separately; it is not another expense. **F4** toggles the
+full posting details, including exact account names and the source ID.
+Warnings remain visible in both views (`NO_COLOR=1` omits styling).
+Use PgUp/PgDn to scroll. Changing the
 inputs clears any warning acknowledgment; only **Apply schedule** posts.
 The preview lists the dated debit and credit entries, not a second
 month-by-month asset balance forecast. It warns if the asset would go negative,
@@ -1625,12 +1691,17 @@ search the local account and its formal CPUC designation, ignoring case.
 
 Use **Ctrl-N/Ctrl-P** to cycle suggestions and **Enter** to accept the highlighted
 suggestion. On an account field with no filtered suggestions—including an
-existing full account in the revision form—Enter opens the complete declared
+existing full account in the revision form—Enter opens the available
 account list without clearing the current value. Up/Down moves within that
 explicit chooser and Enter accepts; Tab leaves the field. On other fields,
 Enter without suggestions advances. You can also type complete values directly.
 New posting accounts start blank rather than silently selecting the first chart
 account.
+
+For **statement withdrawals**, account search and the Enter list omit customer
+receivables and their subaccounts. Deposits and manual journal entries still
+offer them. This is a display filter, not a posting restriction: **F3** still
+lets you select a specific service account for a refund or correction.
 
 Transactions accept any number of posting rows with account and amount columns,
 each with a declared account and a signed USD amount:
@@ -1702,6 +1773,11 @@ Reports cover all dates currently in the books. The balance sheet uses hledger's
 `balancesheetequity`, showing assets, liabilities, and equity. Its Net line
 reflects unclosed income/expense balances; displaying the report does not post a
 closing entry to equity.
+With the account registry enabled, **Reports → balance-sheet** and `wat report
+balance-sheet` show the customer name and connection beside each service
+receivable, credit, and deposit balance. Balances on closed services stay
+with the original customer. The ledger account paths and amounts are unchanged.
+
 The journals remain usable directly:
 
 ```sh

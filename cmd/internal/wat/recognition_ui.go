@@ -73,6 +73,21 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 	view.SetBorder(true).SetTitle(" Review recognition schedule ")
 	body := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(form, 6, 0, true).AddItem(view, 0, 1, false)
 	var plan *recognitionPlan
+	var problem string
+	details := false
+	render := func() {
+		message := problem
+		title := " Review recognition schedule "
+		if plan != nil {
+			if details {
+				title, message = " Full posting details ", plan.preview
+			} else {
+				message = plan.scheduleSummary(r)
+			}
+		}
+		view.SetTitle(title)
+		view.SetText(recognitionPreviewText(message, color)).ScrollToBeginning()
+	}
 	ack := tview.NewCheckbox().SetLabel("Reviewed warnings; no duplicate expense")
 	form.AddButton("Back", back).AddButton("Apply schedule", func() {
 		if plan == nil || plan.existing || (plan.warnings && !ack.IsChecked()) {
@@ -91,15 +106,11 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		ack.SetChecked(false)
 		p, err := s.plan(number, coverage.GetText(), "")
 		plan = p
-		var message string
-		switch {
-		case err != nil:
-			message = "Cannot preview: " + err.Error()
-		case p.existing:
+		problem = ""
+		if err != nil {
+			problem = "Cannot preview: " + err.Error()
+		} else if p.existing {
 			form.Clear(true).AddButton("Back", back)
-			message = p.preview
-		default:
-			message = p.preview
 		}
 		needsAck := p != nil && !p.existing && p.warnings
 		index := form.GetFormItemIndex(ack.GetLabel())
@@ -110,12 +121,16 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		}
 		apply.SetDisabled(p == nil || p.existing || needsAck)
 		body.ResizeItem(form, form.GetFormItemCount()+4, 0)
-		view.SetText(recognitionPreviewText(message, color)).ScrollToBeginning()
+		render()
 	}
 	coverage.SetChangedFunc(func(string) { refresh() })
 	refresh()
 	body.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch event.Key() {
+		case tcell.KeyF4:
+			details = !details
+			render()
+			return nil
 		case tcell.KeyEscape:
 			back()
 			return nil
@@ -125,7 +140,40 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		}
 		return event
 	})
-	ui.screen("Spread saved posting", body, "Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.")
+	ui.screen("Spread saved posting", body, "F4 Summary/details | Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.")
+}
+
+func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
+	expense, prepaid := "Insurance", "Prepaid insurance"
+	if r.liability != "" {
+		expense, prepaid = "Plant property tax", "Prepaid tax"
+	}
+	var out strings.Builder
+	if p.existing {
+		out.WriteString("Already recorded; no new entries.\n\n")
+	}
+	fmt.Fprintf(&out, "%s  |  %s from the %s payment\nCoverage: %s to %s (%d months)\n",
+		expense, closeUSD(p.cents), p.source.Date, p.span.first, p.span.last, r.months)
+	if p.warnings {
+		out.WriteString("\n" + p.warningText)
+	}
+	fmt.Fprintf(&out, "\n%-10s  %13s  %s\n", "Month end", "Expense (USD)", "Credit to")
+	for _, line := range p.lines {
+		if line.debit != r.expense {
+			continue
+		}
+		credit := prepaid
+		if line.credit == r.liability {
+			credit = "Taxes payable"
+		}
+		fmt.Fprintf(&out, "%-10s  %13s  %s\n", line.date, formatCents(line.cents), credit)
+	}
+	for _, line := range p.lines {
+		if line.debit == r.liability {
+			fmt.Fprintf(&out, "\nPayable clearing (not an expense)\n%s  %s\nDebit taxes payable; credit prepaid tax.\n", line.date, closeUSD(line.cents))
+		}
+	}
+	return out.String()
 }
 
 // Keep terminal styling out of the plain CLI preview and its review token.
@@ -139,6 +187,8 @@ func recognitionPreviewText(preview string, color bool) string {
 		switch {
 		case strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "Cannot preview:"):
 			lines[i] = "[yellow::b]" + literal + "[-::-]"
+		case strings.HasPrefix(line, "Month end  ") || line == "Payable clearing (not an expense)":
+			lines[i] = "[::b]" + literal + "[-::-]"
 		case len(line) > 10 && strings.HasPrefix(line[10:], "  Dr "):
 			lines[i] = "[lightgreen]" + literal + "[-]"
 		default:

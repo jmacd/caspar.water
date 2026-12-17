@@ -171,6 +171,7 @@ services:
 		{"account used as connection", strings.Replace(valid, "connection: C-0001", "connection: A-0001", 1), "unknown account or connection"},
 		{"bad date", strings.Replace(valid, "2021-01-01", "2021-02-30", 1), "valid YYYY-MM-DD"},
 		{"invalid billing start", strings.Replace(valid, "name: House", "name: House\n    billing_start: 2021-02-29", 1), "C-0001: billing_start"},
+		{"shares without enrollment", strings.Replace(valid, "name: House", "name: House\n    billing_shares: {\"2023-03-31\": 2}", 1), "billing_shares requires a billing_start"},
 		{"reverse dates", strings.Replace(valid, "2021-06-30", "2020-06-30", 1), "on or after"},
 		{"unknown account", strings.Replace(valid, "account: A-0001", "account: A-9999", 1), "unknown account"},
 		{"wrong role", strings.Replace(valid, "Asset:141.000", "Liability:233.000", 1), "incompatible CPUC"},
@@ -184,6 +185,14 @@ services:
 			_, err := decodeRegistry([]byte(tc.text), chart)
 			require.ErrorContains(t, err, tc.message)
 		})
+	}
+	for _, invalid := range []string{
+		`"2023-02-29": 2`, `"2020-12-31": 2`, `"2023-03-31": 0`, `"2023-03-31": 15`,
+		`"2023-03-31": 1.5`, `"2023-03-31": 2, "2023-03-31": 3`,
+	} {
+		data := strings.Replace(valid, "name: House", "name: House\n    billing_start: \"2021-01-01\"\n    billing_shares: {"+invalid+"}", 1)
+		_, err := decodeRegistry([]byte(data), chart)
+		require.Error(t, err, invalid)
 	}
 	registry, err := decodeRegistry([]byte(valid), chart)
 	require.NoError(t, err)
@@ -529,6 +538,148 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2021-02-01", s.first)
 	require.Equal(t, journal, read(t, cfg.ManualJournal))
+}
+
+func TestBalanceSheetLabelsServiceBalancesAfterMove(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	require.NoError(t, d.CloseService("S-0001", "2021-01-31"))
+	next, err := d.AddAccount("Next occupant", []string{"House"})
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{
+		Account: next, Connection: "C-0001", ServiceFrom: "2021-02-01",
+		ReceivableAccount: "Asset:141.000:Customers:Custom",
+	})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	const journal = `account Asset:141.000:Accounts:S-0001:Fee
+account Asset:141.000:Accounts:S-00010
+2021-01-15 Journal | Customer balances
+    Asset:141.000:Accounts:S-0001  $30
+    Asset:141.000:Accounts:S-0001:Fee  $2
+    Asset:141.000:Accounts:S-00010  $1
+    Liability:233.000:Accounts:S-0001  $-5
+    Liability:241.000:Accounts:S-0001  $-3
+    Income:460.100:Service  $-25
+
+2021-02-02 Journal | New occupant credit
+    Bank:131.200:Checking  $7
+    Asset:141.000:Customers:Custom  $-7
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	raw, err := b.run(b.Config.Journal, "balancesheetequity", "--strict")
+	require.NoError(t, err)
+	report, err := b.Report("balance-sheet")
+	require.NoError(t, err)
+	labels := map[string]string{
+		"Asset:141.000:Accounts:S-0001":     "Example Account (House)",
+		"Asset:141.000:Accounts:S-0001:Fee": "Example Account (House)",
+		"Liability:233.000:Accounts:S-0001": "Example Account (House)",
+		"Liability:241.000:Accounts:S-0001": "Example Account (House)",
+		"Asset:141.000:Customers:Custom":    "Next occupant (House)",
+	}
+	lines := strings.Split(raw, "\n")
+	for i, line := range lines {
+		field, _, _ := strings.Cut(line, "||")
+		path := strings.TrimSpace(field)
+		if label, ok := labels[path]; ok {
+			lines[i] += "  " + label
+			delete(labels, path)
+		}
+	}
+	require.Empty(t, labels)
+	require.Equal(t, strings.Join(lines, "\n"), report, "unowned accounts, balances, and totals stay intact")
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+}
+
+func TestCustomerHistoryNameLookup(t *testing.T) {
+	r := AccountRegistry{Accounts: []Account{
+		{ID: "A-0001", Payee: "North Community Center"},
+		{ID: "A-0002", Payee: "North Community Center Annex"},
+		{ID: "A-0003", Payee: "C-0001"},
+	}}
+	for query, id := range map[string]string{
+		"north COMMUNITY center": "A-0001",
+		"  center  ANNEX ":       "A-0002",
+		"A-0002":                 "A-0002",
+	} {
+		a, err := r.historyAccount(query)
+		require.NoError(t, err)
+		require.Equal(t, id, a.ID)
+	}
+	_, err := r.historyAccount("Community Center")
+	require.ErrorContains(t, err, "North Community Center (A-0001)")
+	require.ErrorContains(t, err, "North Community Center Annex (A-0002)")
+	_, err = r.historyAccount("South")
+	require.ErrorContains(t, err, "try a shorter name")
+	_, err = r.historyAccount("   ")
+	require.Error(t, err)
+	_, err = r.historyAccount("C-0001")
+	require.Error(t, err, "a connection ID cannot select a customer")
+	_, err = r.Account("Center Annex")
+	require.Error(t, err, "ordinary registry selectors must remain exact")
+}
+
+func TestCustomerHistoryFollowsOwnedPostingsAcrossMoves(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	require.NoError(t, d.CloseService("S-0001", "2021-01-31"))
+	next, err := d.AddAccount("Next occupant", []string{"House"})
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{Account: next, Connection: "C-0001", ServiceFrom: "2021-02-01"})
+	require.NoError(t, err)
+	second, err := d.AddConnection("Shop", []string{"Second Street"}, "", "")
+	require.NoError(t, err)
+	_, err = d.OpenService(Service{
+		Account: "A-0001", Connection: second, ServiceFrom: "2021-01-01",
+		ReceivableAccount: "Asset:141.000:Customers:Custom",
+	})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	const journal = `account Asset:141.000:Accounts:S-0001:Fee
+2021-02-02 Deposit | Shared payment
+    Bank:131.200:Checking  $50
+    Asset:141.000:Accounts:S-0001  $-10
+    Asset:141.000:Accounts:S-0002  $-35
+    Liability:233.000:Accounts:S-0001  $-5
+
+2021-01-30 Journal | Prior fee
+    Asset:141.000:Accounts:S-0001:Fee  $20
+    Income:460.100:Service  $-20
+
+2021-02-01 Journal | Shop charge
+    Asset:141.000:Customers:Custom  $15
+    Income:460.100:Service  $-15
+
+2021-02-03 Example Account | Not a customer posting
+    Bank:131.200:Checking  $5
+    Equity:218.000:Owner  $-5
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	h, err := b.customerHistory("Example Account", "2021-02-01", "2021-02-02")
+	require.NoError(t, err)
+	require.Equal(t, int64(2000), h.opening["receivable"])
+	require.Len(t, h.rows, 3)
+	require.Equal(t, "Shop", h.rows[0].connection)
+	require.Equal(t, int64(3500), h.rows[0].balance)
+	require.Equal(t, "S-0001", h.rows[1].service, "payment still belongs to the old service")
+	require.Equal(t, int64(-1000), h.rows[1].change)
+	require.Equal(t, int64(2500), h.rows[1].balance)
+	require.Equal(t, map[string]int64{"receivable": 2500, "credit": 0, "deposit": -500}, h.closing)
+	report, err := b.CustomerHistory("A-0001", "", "")
+	require.NoError(t, err)
+	require.Contains(t, report, "books/manual.journal:2")
+	require.Contains(t, report, "Prior fee")
+	require.NotContains(t, report, "Not a customer posting")
+	require.NotContains(t, report, "S-0002")
+	h, err = b.customerHistory(next, "", "2021-02-01")
+	require.NoError(t, err)
+	require.Empty(t, h.rows)
+	require.Equal(t, journal, read(t, b.Config.ManualJournal))
 }
 
 func TestRegistryDirectoryAsOfMove(t *testing.T) {

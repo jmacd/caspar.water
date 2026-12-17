@@ -326,6 +326,41 @@ func TestBillingAllocationEligibilityAndCents(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestBillingDatedConnectionShares(t *testing.T) {
+	var r AccountRegistry
+	for i := 1; i <= 8; i++ {
+		id := fmt.Sprintf("C-%04d", i)
+		r.Connections = append(r.Connections, Connection{ID: id, BillingStart: "2021-10-01"})
+		r.Services = append(r.Services, Service{ID: fmt.Sprintf("S-%04d", i), Connection: id, ServiceFrom: "2021-10-01"})
+	}
+	r.Connections[0].BillingShares = map[string]ShareCount{"2023-03-31": 2, "2024-03-31": 1}
+	for _, tc := range []struct {
+		cutoff string
+		units  int64
+	}{
+		{"2022-03-31", 1}, {"2022-09-30", 1}, {"2023-03-30", 1},
+		{"2023-03-31", 2}, {"2023-09-30", 2}, {"2024-03-31", 1},
+	} {
+		shares, err := billingShares(&r, billingSpan{"2021-10-01", tc.cutoff})
+		require.NoError(t, err)
+		require.Equal(t, tc.units, shares[0].units, tc.cutoff)
+		require.Equal(t, 7+tc.units, billedShareCount(shares), tc.cutoff)
+		require.Equal(t, 7-tc.units, shares[8].units, tc.cutoff)
+	}
+	shares, err := billingShares(&r, billingSpan{"2022-10-01", "2023-03-31"})
+	require.NoError(t, err)
+	for _, sign := range []int64{1, -1} {
+		distributeBilling(sign*412908, shares)
+		require.Equal(t, sign*58987, shares[0].cents)
+		require.Equal(t, sign*147467, shares[8].cents)
+		var assessed int64
+		for _, share := range shares[:8] {
+			assessed += share.cents
+		}
+		require.Equal(t, sign*265441, assessed)
+	}
+}
+
 func TestBillingFixedShareLimit(t *testing.T) {
 	var r AccountRegistry
 	span := billingSpan{"2022-01-01", "2022-03-31"}
@@ -335,7 +370,7 @@ func TestBillingFixedShareLimit(t *testing.T) {
 		r.Services = append(r.Services, Service{ID: fmt.Sprintf("S-%04d", i), Connection: id, ServiceFrom: span.first})
 	}
 	_, err := billingShares(&r, span)
-	require.ErrorContains(t, err, "15 eligible connections exceed the fixed 14")
+	require.ErrorContains(t, err, "15 billed shares exceed the fixed 14")
 	r.Connections = r.Connections[:14]
 	shares, err := billingShares(&r, span)
 	require.NoError(t, err)
@@ -344,6 +379,9 @@ func TestBillingFixedShareLimit(t *testing.T) {
 	for _, s := range shares {
 		require.Equal(t, int64(1000), s.cents)
 	}
+	r.Connections[0].BillingShares = map[string]ShareCount{span.last: 2}
+	_, err = billingShares(&r, span)
+	require.ErrorContains(t, err, "15 billed shares exceed the fixed 14")
 }
 
 func TestBillingPolicyFailsClosed(t *testing.T) {

@@ -31,7 +31,8 @@ func (ui *terminal) bankStatements() {
 	}
 	list := themedList().ShowSecondaryText(false)
 	reconciled := 0
-	for _, statement := range statements {
+	firstUnrecorded := -1
+	for i, statement := range statements {
 		statuses, err := ui.books.StatementStatuses(statement)
 		if err != nil {
 			ui.message(" Cannot review bank statement ", statement.Source+"\n\n"+err.Error(), ui.menu)
@@ -56,6 +57,8 @@ func (ui *terminal) bankStatements() {
 		if checkpoint != nil {
 			reconciled++
 			state = "RECONCILED"
+		} else if firstUnrecorded < 0 && recorded < len(statuses) {
+			firstUnrecorded = i
 		}
 		label := fmt.Sprintf("%-14s  %s  %s", state, period, statementAccountLabel(statement.BankAccount))
 		list.AddItem(tview.Escape(label), "", 0, func() {
@@ -78,6 +81,9 @@ func (ui *terminal) bankStatements() {
 		})
 	}
 	list.AddItem("Back to menu", "", 'q', ui.menu)
+	if firstUnrecorded >= 0 {
+		list.SetCurrentItem(firstUnrecorded)
+	}
 	list.SetBorder(true).SetTitle(fmt.Sprintf(
 		" Bank statements | %d reconciled | %d unfinished | %d ready ",
 		reconciled, len(statements)-reconciled, len(pending),
@@ -312,8 +318,14 @@ func (ui *terminal) statementList() {
 			}
 			notes[r] = status.QuickBooksEvidence
 			switch {
+			case len(status.rulePostings) > 1:
+				account = "(Split)"
+			case len(status.rulePostings) == 1:
+				account = status.rulePostings[0].Account
 			case status.RegisterAccount != "":
 				account = status.RegisterAccount
+			case status.checkRule:
+				account = "Review allocation"
 			case status.Suggestion != "":
 				account = status.Suggestion
 				notes[r] = strings.TrimSpace(notes[r] + "  Account learned from history.")
@@ -338,20 +350,10 @@ func (ui *terminal) statementList() {
 		shortcuts[key] = run
 		controls = append(controls, string(key)+" "+label)
 	}
-	// When a statement is complete, Enter still offers the next step. Keep
-	// that button separate from the bank rows and let Tab return to them.
+	// Only a finished batch statement defaults to advancing to the next one.
 	var next *tview.Button
-	var warning string
 	if checkpoint == nil && recorded == len(statuses) {
-		if _, err := ui.books.Reconciliation(ui.statement); err != nil {
-			warning = "Reconciliation blocked: " + err.Error()
-			next = themedButton("Reconciliation blocked - details").SetSelectedFunc(func() {
-				ui.message(" Cannot begin reconciliation ", err.Error(), ui.statementList)
-			})
-		} else {
-			next = themedButton("Reconcile statement").SetSelectedFunc(ui.reconciliation)
-			addShortcut('r', "Reconcile", ui.reconciliation)
-		}
+		addShortcut('r', "Reconcile", ui.reconciliation)
 	}
 	if ui.queue != nil && checkpoint != nil {
 		label := "Next statement"
@@ -463,9 +465,6 @@ func (ui *terminal) statementList() {
 	body.AddItem(note, 0, 0, false)
 	updateNote := func(row, _ int) {
 		text := notes[row]
-		if warning != "" {
-			text = warning
-		}
 		note.SetText(text).ScrollToBeginning()
 		height := 0
 		if text != "" {

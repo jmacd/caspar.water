@@ -26,6 +26,22 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 			return err
 		},
 	})
+	var historyFrom, historyAsOf string
+	history := &cobra.Command{
+		Use: "history NAME-OR-ID", Short: "Audit one customer's postings by full or partial name, or account ID",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			text, err := getBooks().CustomerHistory(args[0], historyFrom, historyAsOf)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
+			return err
+		},
+	}
+	history.Flags().StringVar(&historyFrom, "from", "", "first included date, YYYY-MM-DD (earlier postings form the opening balance)")
+	history.Flags().StringVar(&historyAsOf, "as-of", "", "last included date, YYYY-MM-DD (default: all posted dates)")
+	account.AddCommand(history)
 	connection := &cobra.Command{
 		Use: "connection", Short: "Manage physical service connections",
 		Args: cobra.NoArgs,
