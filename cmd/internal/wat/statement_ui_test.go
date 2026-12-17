@@ -186,6 +186,34 @@ func TestBankStatementsDoesNotInventMissingPeriod(t *testing.T) {
 	require.NotContains(t, label, "2021-05-05")
 }
 
+func TestBankStatementsFocusesOldestWithUnrecordedRows(t *testing.T) {
+	books, first, _ := statementFixture(t)
+	recordStatement(t, books, first) // Fully recorded, but not reconciled.
+	for _, year := range []string{"2023", "2022"} {
+		pdf := filepath.Join(books.Config.root, year+".pdf")
+		extraction := filepath.Join(books.Config.root, year+".json")
+		require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\n"+year+"\n"), 0600))
+		require.NoError(t, os.WriteFile(extraction, []byte(strings.ReplaceAll(statementJSON, "2021", year)), 0600))
+		statement, err := books.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
+		require.NoError(t, err)
+		if year == "2022" {
+			draft, entry, err := books.StatementDraft(statement, 0)
+			require.NoError(t, err)
+			entry.Postings[1].Account = "Equity:218.000:Owner"
+			_, err = draft.Preview(entry)
+			require.NoError(t, err)
+			_, err = draft.Save()
+			require.NoError(t, err)
+		}
+	}
+	ui := &terminal{app: tview.NewApplication(), books: books}
+	ui.bankStatements()
+	list := ui.app.GetFocus().(*tview.List)
+	label, _ := list.GetItemText(list.GetCurrentItem())
+	require.Contains(t, label, "2022-04-01")
+	require.Contains(t, label, "1/3 RECORDED")
+}
+
 func TestBankStatementsListsExtractedBeforeReadyStatements(t *testing.T) {
 	books, _, _ := statementFixture(t)
 	inbox := t.TempDir()

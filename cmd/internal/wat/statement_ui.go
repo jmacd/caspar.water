@@ -31,7 +31,8 @@ func (ui *terminal) bankStatements() {
 	}
 	list := themedList().ShowSecondaryText(false)
 	reconciled := 0
-	for _, statement := range statements {
+	firstUnrecorded := -1
+	for i, statement := range statements {
 		statuses, err := ui.books.StatementStatuses(statement)
 		if err != nil {
 			ui.message(" Cannot review bank statement ", statement.Source+"\n\n"+err.Error(), ui.menu)
@@ -56,6 +57,8 @@ func (ui *terminal) bankStatements() {
 		if checkpoint != nil {
 			reconciled++
 			state = "RECONCILED"
+		} else if firstUnrecorded < 0 && recorded < len(statuses) {
+			firstUnrecorded = i
 		}
 		label := fmt.Sprintf("%-14s  %s  %s", state, period, statementAccountLabel(statement.BankAccount))
 		list.AddItem(tview.Escape(label), "", 0, func() {
@@ -78,6 +81,9 @@ func (ui *terminal) bankStatements() {
 		})
 	}
 	list.AddItem("Back to menu", "", 'q', ui.menu)
+	if firstUnrecorded >= 0 {
+		list.SetCurrentItem(firstUnrecorded)
+	}
 	list.SetBorder(true).SetTitle(fmt.Sprintf(
 		" Bank statements | %d reconciled | %d unfinished | %d ready ",
 		reconciled, len(statements)-reconciled, len(pending),
