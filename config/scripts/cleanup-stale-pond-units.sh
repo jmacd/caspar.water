@@ -26,11 +26,11 @@ is_kept() {
 
 KEEP=("$@")
 
-systemctl --user list-units --all --no-legend 'pond@*.timer' 'pond-selfmon@*.timer' 'pond-selfmon-update@*.timer' 'pond-monitor@*.timer' 2>/dev/null \
+systemctl --user list-units --all --no-legend 'pond@*.timer' 'pond-selfmon@*.timer' 'pond-selfmon-update@*.timer' 'pond-selfmon-fsck@*.timer' 'pond-monitor@*.timer' 2>/dev/null \
     | awk '{print $1}' \
     | while read -r unit; do
         # Strip prefix and .timer suffix to recover the instance name.
-        name=$(echo "$unit" | sed -E 's/^pond(-selfmon(-update)?|-monitor)?@(.*)\.timer$/\3/')
+        name=$(echo "$unit" | sed -E 's/^pond(-selfmon(-update|-fsck)?|-monitor)?@(.*)\.timer$/\3/')
         if ! is_kept "$name" "${KEEP[@]}"; then
             echo "Disabling stale unit: $unit (name=$name)"
             systemctl --user disable --now "$unit" 2>/dev/null || true
@@ -42,9 +42,11 @@ shopt -s nullglob
 for f in "$HOME/.config/systemd/user"/pond@*.timer \
          "$HOME/.config/systemd/user"/pond-selfmon@*.timer \
          "$HOME/.config/systemd/user"/pond-selfmon-update@*.timer \
+         "$HOME/.config/systemd/user"/pond-selfmon-fsck@*.timer \
          "$HOME/.config/systemd/user"/pond@*.service \
          "$HOME/.config/systemd/user"/pond-selfmon@*.service \
          "$HOME/.config/systemd/user"/pond-selfmon-update@*.service \
+         "$HOME/.config/systemd/user"/pond-selfmon-fsck@*.service \
          "$HOME/.config/systemd/user"/pond-monitor@*.timer \
          "$HOME/.config/systemd/user"/pond-monitor@*.service; do
     base=$(basename "$f")
@@ -53,9 +55,10 @@ for f in "$HOME/.config/systemd/user"/pond@*.timer \
     case "$base" in
         pond@.service|pond-selfmon@.service) continue ;;
         pond-selfmon-update@.service|pond-selfmon-update@.timer) continue ;;
+        pond-selfmon-fsck@.service|pond-selfmon-fsck@.timer) continue ;;
         pond-monitor@.service|pond-monitor@.timer) continue ;;
     esac
-    name=$(echo "$base" | sed -E 's/^pond(-selfmon(-update)?|-monitor)?@(.*)\.(timer|service)$/\3/')
+    name=$(echo "$base" | sed -E 's/^pond(-selfmon(-update|-fsck)?|-monitor)?@(.*)\.(timer|service)$/\3/')
     if ! is_kept "$name" "${KEEP[@]}"; then
         echo "Removing stale unit file: $base (name=$name)"
         rm -f "$f"

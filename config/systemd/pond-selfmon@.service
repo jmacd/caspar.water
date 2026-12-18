@@ -2,6 +2,7 @@
 Description=Watertown self-monitoring %i (native)
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=!%h/watertown/state/%i.fsck-hold
 
 [Service]
 Type=oneshot

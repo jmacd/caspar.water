@@ -10,6 +10,8 @@ import unittest
 
 import yaml
 
+from deployment_fixture import DeploymentFixture
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_POND = ROOT / "watertown/target/debug/pond"
@@ -95,6 +97,65 @@ class SelfmonConfiguration(unittest.TestCase):
         self.assertTrue(expected <= ingested, f"Missing configured ponds: {expected - ingested}")
         self.assertEqual(projected, ingested, "Ingest and projection inventories differ")
         self.assertEqual(joined, ingested, "Ingest and join inventories differ")
+
+
+class SelfmonAudit(DeploymentFixture):
+    scripts = ("run-selfmon-fsck.sh",)
+
+    def setUp(self):
+        super().setUp()
+        self.hold = self.root / "state/selfmon.fsck-hold"
+        self.calls = self.root / "calls"
+        self.executable(self.bin / "systemctl", """#!/bin/bash
+set -eu
+test "$1" = --user
+echo "$2 $3" >> calls
+case "$2 $3" in
+    'show pond-selfmon@selfmon.timer') echo "$PREVIOUS" ;;
+    'show pond-selfmon@selfmon.service')
+        if [ -e drained ]; then echo inactive; else echo activating; fi ;;
+    'stop pond-selfmon@selfmon.timer'|'start pond-selfmon@selfmon.timer') ;;
+    *) exit 20 ;;
+esac
+""")
+        self.executable(self.bin / "sleep", "#!/bin/sh\ntouch drained\n")
+        self.executable(self.script_dir / "pond-native.sh", """#!/bin/bash
+set -eu
+test -d state/selfmon.fsck-hold
+test -e drained
+echo "$*" >> calls
+exit "$AUDIT_EXIT"
+""")
+
+    def audit(self, previous="active", status=0):
+        return self.run_host("run-selfmon-fsck.sh", "selfmon",
+                             PREVIOUS=previous, AUDIT_EXIT=str(status))
+
+    def test_waits_for_tick_then_runs_full_audit_and_resumes(self):
+        result = self.audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.hold.exists())
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            "show pond-selfmon@selfmon.timer", "stop pond-selfmon@selfmon.timer",
+            "show pond-selfmon@selfmon.service", "show pond-selfmon@selfmon.service",
+            "selfmon fsck --verbose", "start pond-selfmon@selfmon.timer",
+        ])
+
+    def test_baseline_does_not_start_stopped_timer(self):
+        result = self.audit(previous="inactive")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("start ", self.calls.read_text())
+        self.assertFalse(self.hold.exists())
+
+    def test_failure_holds_across_next_trigger(self):
+        failed = self.audit(status=9)
+        self.assertEqual(failed.returncode, 9, failed.stderr)
+        self.assertTrue(self.hold.is_dir())
+        before = self.calls.read_text()
+        self.assertNotIn("start ", before)
+        self.assertNotEqual(self.audit().returncode, 0)
+        self.assertEqual(self.calls.read_text(), before + "stop pond-selfmon@selfmon.timer\n")
+        self.assertTrue(self.hold.is_dir())
 
 
 class SelfmonTemplates(unittest.TestCase):

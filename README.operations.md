@@ -548,6 +548,62 @@ it to `false` explicitly only for a controlled production initialization or
 reset, and restore it to `true` after the seed and normal-limit canaries below
 pass.
 
+### Selfmon incremental packs and the daily audit
+
+`selfmon_incremental_packs` defaults to `false`. Publish and install the
+Watertown Debian package supporting `pond maintain --incremental-packs` and
+the extended full `pond fsck` **before** opting in. On a reviewed Watershop
+apply, select Selfmon only (`deploy_selfmon=true`, `deploy_staging=false`,
+`deploy_production=false`, `reset_instances=[]`) and set
+`selfmon_incremental_packs=true`. The shared upload warning above still
+applies. Each opted-in Selfmon deployment requires a successful baseline
+check before starting the timers.
+
+The regular tick keeps its one-minute schedule, threshold of 100, full
+journal count and separate measurement transactions. Maintenance may reuse
+complete 4 MiB file pack objects, checking the crossing leaf and tail. It
+still fully repacks selected tables. An unchanged length is not proof of
+intact historical bytes. A **separate user service** runs full `fsck`
+daily at host midnight, with catch-up after downtime. It stops new ticks,
+waits for the running tick to finish and checks source leaves and retained
+pack objects. The wait, CPU, I/O and exit status belong to the audit unit,
+outside `selfmon_io` and `tick.failures`. Record the gap separately when
+comparing tick counts.
+
+On Watershop, inspect the two timers and the last audit:
+
+```bash
+systemctl --user list-timers --all 'pond-selfmon*@watershop-selfmon.timer'
+systemctl --user show pond-selfmon-fsck@watershop-selfmon.service -p Result -p ExecMainExitTimestamp
+journalctl --user -u pond-selfmon-fsck@watershop-selfmon.service --since '2 days ago'
+```
+
+Success resumes a previously active tick timer. A failed or interrupted
+check leaves `~/watertown/state/watershop-selfmon.fsck-hold` in place.
+The tick, reboot and Selfmon redeploy all respect that hold. Preserve the
+logs and pond, investigate the failure and verify the source data. Never
+reset the pond or remove the hold to bypass a failed check.
+
+After operator review and any repair, stop both timers, confirm the audit
+service is no longer running, and retry with the tick timer still stopped:
+
+```bash
+systemctl --user stop pond-selfmon@watershop-selfmon.timer pond-selfmon-fsck@watershop-selfmon.timer
+```
+
+Once ready to retry:
+
+```bash
+rmdir ~/watertown/state/watershop-selfmon.fsck-hold &&
+  systemctl --user start pond-selfmon-fsck@watershop-selfmon.service
+```
+
+After a successful retry, resume with `systemctl --user enable --now
+pond-selfmon-fsck@watershop-selfmon.timer pond-selfmon@watershop-selfmon.timer`.
+If the baseline failed during an apply, finish the reviewed deploy instead.
+To revert to full packing after a clean audit, redeploy Selfmon with the
+option off.
+
 ### Selfmon I/O diagnostics
 
 The [Watershop selfmon performance plan](docs/selfmon-performance-plan.md)

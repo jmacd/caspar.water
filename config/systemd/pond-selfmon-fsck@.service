@@ -1,0 +1,8 @@
+[Unit]
+Description=Watertown offline integrity check for %i
+
+[Service]
+Type=oneshot
+ExecStart=%h/watertown/config/scripts/run-selfmon-fsck.sh %i
+TimeoutStartSec=6h
+LimitNOFILE=65536

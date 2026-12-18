@@ -12,6 +12,13 @@ SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 BASE_DIR=$(cd "${SCRIPTS}/../.." && pwd)
 ENV_FILE="${BASE_DIR}/env/${INSTANCE}.env"
 
+# Also protect manual runs. Never include a wait for the daily audit in a tick.
+exec 9>"${BASE_DIR}/state/${INSTANCE}.lock"
+if ! flock -n 9 || [ -e "${BASE_DIR}/state/${INSTANCE}.fsck-hold" ]; then
+    echo "ERROR: ${INSTANCE} busy or held for fsck review" >&2
+    exit 1
+fi
+
 if [ ! -f "${ENV_FILE}" ]; then
     echo "ERROR: No env file for instance '${INSTANCE}' at ${ENV_FILE}"
     exit 1
@@ -236,11 +243,14 @@ trap write_tick_status EXIT
 # retention-only pruning: keep the most recent --keep-txns transactions.
 # Pruned history is unrecoverable, which is fine for selfmon.
 #
-# --collapse-versions 100 collapses data:series files with >100 live
-# versions; the threshold self-gates.
+# Retain complete file pack prefixes only with the separate audit enabled.
+PACK_ARGS=()
+if [ "${SELFMON_INCREMENTAL_PACKS:-false}" = true ]; then
+    PACK_ARGS+=(--incremental-packs)
+fi
 RUST_LOG="${RUST_LOG:-info},pond::maintain_phases=debug" \
     step maintain "${PONDBIN}" maintain --compact --collapse-versions 100 \
-    --prune --allow-no-remote --keep-txns 1000
+    "${PACK_ARGS[@]}" --prune --allow-no-remote --keep-txns 1000
 
 # Bootstrap: on first run there is no journal cursor, and journalctl
 # would dump the entire host history at once, blowing the binary's
