@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -117,6 +118,20 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 		cmd.Flags().StringVar(&dates.Through, "through", "", "last included day, YYYY-MM-DD")
 	}
 	mustRequireFlags(closeMonth, "margin-percent")
-	root.AddCommand(review, closeMonth, checks)
+	var accounts []string
+	costs := &cobra.Command{
+		Use: "costs", Short: "Export monthly billable costs for closed periods as JSON, by formal CPUC account",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			report, err := getBooks().BillingCosts(accounts)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+		},
+	}
+	costs.Flags().StringSliceVar(&accounts, "accounts", nil, "allow only these CPUC expense numbers (comma-separated)")
+	mustRequireFlags(costs, "accounts")
+	root.AddCommand(review, closeMonth, checks, costs)
 	return root
 }

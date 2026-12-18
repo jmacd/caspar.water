@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -145,6 +146,59 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(mixed), 0600))
 	_, err = OpenPrepared(cfg)
 	require.ErrorContains(t, err, "expected billing-evidence-version: 2")
+}
+
+func TestBillingCostsOnlyClosedMonthlyAggregates(t *testing.T) {
+	b := accountFixture(t)
+	path := b.Config.configPath
+	cfgText := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "", 1) + `
+billable_expenses: [Expense:615.000:Utility, Expense:615.001:Private]
+billing: {bill_from: "2021-01", revenue_account: Income:460.100:Service}
+`
+	require.NoError(t, os.WriteFile(path, []byte(cfgText), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	const journal = `2021-01-10 Journal | Before coverage
+    Expense:615.000:Utility  $1
+    Equity:218.000:Owner  $-1
+
+2021-01-20 Journal | Confidential invoice
+    Expense:615.000:Utility  $20
+    Expense:615.001:Private  $3.45
+    Equity:218.000:Owner  $-23.45
+
+2021-02-28 Journal | Credit effective in March
+    Expense:615.001:Private  $-2  ; date: 2021-03-01
+    Equity:218.000:Owner  $2
+
+2021-04-01 Journal | Outside the close
+    Expense:615.000:Utility  $100
+    Equity:218.000:Owner  $-100
+`
+	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(journal), 0600))
+	_, err = b.BillingCosts([]string{"615"})
+	require.ErrorContains(t, err, "no closed billing periods")
+	plan, err := b.previewBillingClose(BillingDates{From: "2021-01-15", Through: "2021-03-31"}, BillingOptions{MarginPercent: "5"})
+	require.NoError(t, err)
+	_, err = plan.apply(plan.token)
+	require.NoError(t, err)
+	b, err = OpenPrepared(cfg)
+	require.NoError(t, err)
+	before, err := b.snapshot()
+	require.NoError(t, err)
+	_, err = b.BillingCosts([]string{"640"})
+	require.ErrorContains(t, err, "outside the report allowlist")
+	data, err := b.BillingCosts([]string{"615"})
+	require.NoError(t, err)
+	body, err := json.Marshal(data)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"from":"2021-01-15","through":"2021-03-31",
+		"monthly_cents":{"2021-01":{"615":2345},"2021-02":{"615":0},"2021-03":{"615":-200}}}`, string(body))
+	after, err := b.snapshot()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
