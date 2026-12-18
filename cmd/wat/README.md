@@ -1208,6 +1208,27 @@ before incorporating any transaction. Temporary source row identifiers appear
 only in unresolved review comments, not in balanced candidate entries intended
 for the replacement journal.
 
+## Preview operating costs locally
+
+From the repository root, run `make finance-preview` and open
+`http://127.0.0.1:8810/finances/`. Use `make finance-sample` for a synthetic
+example without access to the books. Override `FINANCE_PORT` or `POND_BIN`
+as needed. The first run builds the local Watertown CLI if absent. Stop with
+Ctrl-C and restart to rebuild. This uses Python 3 and host-mode Sitegen,
+not a persistent pond, Git import, or production deployment.
+
+The read-only `wat billing costs --accounts 408.1,615,640,650.1,650.2,684`
+worksheet uses the **current** `billable_expenses` selection over contiguous
+posted billing periods. It checks the cutoff expense evidence and exports
+only coverage dates and signed monthly cents by formal CPUC account. A new
+formal account requires explicit review in `site/finances/preview.py`.
+Monthly totals can still describe a single expense. This is a local draft,
+not a full `wat check`, release approval, or a copy of historical invoices.
+
+Sitegen reads only generated Markdown, its config and CSS in a temporary
+directory. The loopback server exposes the rendered site to local users;
+do not forward it or run it on a shared host with private data.
+
 ## CPUC chart and local posting accounts
 
 The master chart stores structured CPUC accounts:

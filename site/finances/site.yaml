@@ -1,0 +1,27 @@
+site:
+  title: Caspar Water
+  base_url: /finances/
+strict: true
+static:
+  - pattern: /finance.css
+content:
+  - name: accounts
+    pattern: /accounts/*.md
+routes:
+  - name: costs
+    type: static
+    slug: ""
+    page: /index.md
+    routes:
+      - name: accounts
+        type: content
+        slug: ""
+        content: accounts
+      - name: statement
+        type: static
+        slug: statement
+        page: /statement.md
+      - name: billing
+        type: static
+        slug: billing
+        page: /billing.md
