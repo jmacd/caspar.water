@@ -212,6 +212,31 @@ billing: {bill_from: "2021-01", revenue_account: Income:460.100:Service}
 	require.Equal(t, before, after)
 }
 
+func TestFinanceHandoffRejectsUnapprovedCells(t *testing.T) {
+	const header = "scope,starts,ends,metric,cents\n"
+	const first = "cycle,2023-01-01,2023-06-30,cash,123\n"
+	const second = "cycle,2023-01-01,2023-06-30,equity,-456\n"
+	check := func(data string) ([]byte, error) {
+		return checkedFinanceCSV([]byte(data), map[financeKey]int64{
+			{"cycle", "2023-01-01", "2023-06-30", "cash"}:   123,
+			{"cycle", "2023-01-01", "2023-06-30", "equity"}: -456,
+		})
+	}
+	csv, err := check(header + first + second)
+	require.NoError(t, err)
+	require.Equal(t, header+first+second, string(csv))
+	for _, data := range []string{
+		header + first, header + first + first,
+		header + first + strings.Replace(second, "equity", "customer", 1),
+		header + first + strings.Replace(second, "-456", "-455", 1),
+		header + first + strings.Replace(second, "-456", "-456,memo", 1),
+	} {
+		out, err := check(data)
+		require.Error(t, err)
+		require.Empty(t, out)
+	}
+}
+
 func TestFinancialStatementFlowsAndBalances(t *testing.T) {
 	b, root := fixture(t, "")
 	path := filepath.Join(root, "statement.journal")

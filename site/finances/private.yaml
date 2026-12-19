@@ -1,0 +1,46 @@
+# Only mounted for the private query. No journal is mounted for the site build.
+patterns:
+  postings: 'hledger:///entries/*.journal?marker_tag=billing-close&posting_dates=true'
+  classes: csv:///classes.csv
+  periods: csv:///periods.csv
+query: |
+  WITH ledger AS (
+    SELECT p.date AS day, split_part(p.account, ':', 1) AS category,
+           left(split_part(p.account, ':', 2), 3) AS family, c.metric AS bill,
+           CAST(CAST(p.amount AS DECIMAL(24,2)) * 100 AS BIGINT) AS cents
+    FROM postings p LEFT JOIN classes c ON p.account = c.path
+  ), groups AS (
+    SELECT day, cents,
+      CASE
+        WHEN bill IS NOT NULL THEN bill
+        WHEN category = 'Income' AND family IN ('460','470') THEN 'water_revenue'
+        WHEN category = 'Income' THEN 'other_income'
+        WHEN category = 'Expense' AND family = '403' THEN 'depreciation'
+        WHEN category = 'Expense' AND family = '426' THEN 'non_utility'
+        WHEN category = 'Expense' THEN 'other_expense'
+      END AS flow,
+      CASE
+        WHEN category IN ('Income','Equity','Expense') THEN 'equity'
+        WHEN category = 'Liability' THEN 'liabilities'
+        WHEN family = '101' OR family LIKE '3%' THEN 'plant'
+        WHEN family = '105' THEN 'construction'
+        WHEN family IN ('103','104','114') THEN 'other_plant'
+        WHEN family = '108' THEN 'accumulated_depreciation'
+        WHEN family IN ('131','132') THEN 'cash'
+        WHEN family IN ('141','142','143') THEN 'receivables'
+        ELSE 'other_assets'
+      END AS stock
+    FROM ledger
+  ), entries AS (
+    SELECT day, flow AS metric, false AS cumulative,
+           CASE WHEN flow IN ('water_revenue','other_income') THEN -cents ELSE cents END AS amount
+    FROM groups WHERE flow IS NOT NULL
+    UNION ALL
+    SELECT day, stock, true, CASE WHEN stock IN ('equity','liabilities') THEN -cents ELSE cents END
+    FROM groups
+  )
+  SELECT r.scope, r.starts, r.ends, r.metric, CAST(coalesce(sum(e.amount),0) AS BIGINT) AS cents
+  FROM periods r LEFT JOIN entries e ON e.metric = r.metric AND e.day <= r.ends
+    AND (e.cumulative OR e.day >= r.starts)
+  GROUP BY r.scope, r.starts, r.ends, r.metric
+  ORDER BY r.scope, r.starts, r.metric
