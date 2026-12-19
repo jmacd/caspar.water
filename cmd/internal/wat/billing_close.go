@@ -128,6 +128,18 @@ func (b *Books) billingInputs(d BillingDates, closing bool) (billingSpan, []bill
 	return s, applied, txs, err
 }
 
+func billingPostingCents(postingType string, amounts []ledgerAmount) (int64, error) {
+	if postingType != "RegularPosting" {
+		return 0, fmt.Errorf("billing review requires regular postings")
+	}
+	for _, a := range amounts {
+		if presentJSON(a.Cost) || presentJSON(a.CostBasis) {
+			return 0, fmt.Errorf("commodity costs are not a USD billing basis")
+		}
+	}
+	return usdAmountsCents(amounts)
+}
+
 func billingTotals(s billingSpan, txs []journalTransaction) (*billingWorksheet, error) {
 	m := &billingWorksheet{billingSpan: s, expenses: map[string]billingRollforward{}, months: map[string]*monthlyExpenses{}, balances: map[string]billingRollforward{}}
 	for _, tx := range txs {
@@ -146,15 +158,7 @@ func billingTotals(s billingSpan, txs []journalTransaction) (*billingWorksheet, 
 			if date > m.last || (expense && date < m.first) {
 				continue
 			}
-			if p.Type != "RegularPosting" {
-				return nil, fmt.Errorf("%s %s: billing review requires regular postings", date, p.Account)
-			}
-			for _, a := range p.Amounts {
-				if presentJSON(a.Cost) || presentJSON(a.CostBasis) {
-					return nil, fmt.Errorf("%s %s: commodity costs are not a USD billing basis", date, p.Account)
-				}
-			}
-			n, err := usdAmountsCents(p.Amounts)
+			n, err := billingPostingCents(p.Type, p.Amounts)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s: %w", date, p.Account, err)
 			}

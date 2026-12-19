@@ -8,14 +8,25 @@ import (
 // CostReport is the entire interface between private books and the site.
 // Never export posting paths, descriptions, chart comments or registry labels.
 type CostReport struct {
-	From    string                      `json:"from"`
-	Through string                      `json:"through"`
-	Months  map[string]map[string]int64 `json:"monthly_cents"`
+	From       string                      `json:"from"`
+	Through    string                      `json:"through"`
+	Months     map[string]map[string]int64 `json:"monthly_cents"`
+	Statements []financialStatement        `json:"statements,omitempty"`
 }
 
 // BillingCosts applies today's billable expense selection to closed coverage.
 // This is not a reconstruction of historical rates, markups or receipts.
 func (b *Books) BillingCosts(allowed []string) (*CostReport, error) {
+	return b.billingCosts(allowed, false)
+}
+
+// FinancialReport also includes aggregate P&L and balance sheet data from
+// the same journal snapshot. These amounts are not part of the cost export.
+func (b *Books) FinancialReport(allowed []string) (*CostReport, error) {
+	return b.billingCosts(allowed, true)
+}
+
+func (b *Books) billingCosts(allowed []string, includeStatements bool) (*CostReport, error) {
 	files, err := b.snapshot()
 	if err != nil {
 		return nil, err
@@ -100,6 +111,15 @@ func (b *Books) BillingCosts(allowed []string) (*CostReport, error) {
 	}
 	if total != expected {
 		return nil, fmt.Errorf("monthly cost report does not reconcile to the billing worksheet")
+	}
+	if includeStatements {
+		for _, period := range spans {
+			statement, err := period.statement(txs, codes)
+			if err != nil {
+				return nil, err
+			}
+			report.Statements = append(report.Statements, statement)
+		}
 	}
 	return report, snapshot.unchanged()
 }

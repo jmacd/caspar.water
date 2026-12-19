@@ -119,11 +119,17 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	}
 	mustRequireFlags(closeMonth, "margin-percent")
 	var accounts []string
+	var statements bool
 	costs := &cobra.Command{
 		Use: "costs", Short: "Export monthly billable costs for closed periods as JSON, by formal CPUC account",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			report, err := getBooks().BillingCosts(accounts)
+			books := getBooks()
+			export := books.BillingCosts
+			if statements {
+				export = books.FinancialReport
+			}
+			report, err := export(accounts)
 			if err != nil {
 				return err
 			}
@@ -131,6 +137,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 		},
 	}
 	costs.Flags().StringSliceVar(&accounts, "accounts", nil, "allow only these CPUC expense numbers (comma-separated)")
+	costs.Flags().BoolVar(&statements, "statements", false, "also include full aggregate profit and loss and balance sheets for local review")
 	mustRequireFlags(costs, "accounts")
 	root.AddCommand(review, closeMonth, checks, costs)
 	return root

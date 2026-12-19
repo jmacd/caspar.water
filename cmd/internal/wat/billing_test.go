@@ -196,9 +196,76 @@ billing: {bill_from: "2021-01", revenue_account: Income:460.100:Service}
 	require.NoError(t, err)
 	require.JSONEq(t, `{"from":"2021-01-15","through":"2021-03-31",
 		"monthly_cents":{"2021-01":{"615":2345},"2021-02":{"615":0},"2021-03":{"615":-200}}}`, string(body))
+	full, err := b.FinancialReport([]string{"615"})
+	require.NoError(t, err)
+	require.Len(t, full.Statements, 1)
+	require.Equal(t, int64(2145), full.Statements[0].Billable["615"])
+	require.Equal(t, plan.assessed, full.Statements[0].Results.Water)
+	require.Equal(t, plan.assessed, full.Statements[0].Balance.Receivables)
+	body, err = json.Marshal(full)
+	require.NoError(t, err)
+	for _, detail := range []string{"Confidential", "Private", "Utility", "S-0001", "Example Account"} {
+		require.NotContains(t, string(body), detail)
+	}
 	after, err := b.snapshot()
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+func TestFinancialStatementFlowsAndBalances(t *testing.T) {
+	b, root := fixture(t, "")
+	path := filepath.Join(root, "statement.journal")
+	const activity = `2021-01-01 Contributions
+    Asset:331.000:Mains  $900
+    Equity:218.000:Capital  $-900
+
+2021-01-02 Prior charge
+    Asset:141.000:Customers  $25
+    Income:460.100:Service  $-25
+
+2021-02-10 Collection
+    Bank:131.200:Checking  $25
+    Asset:141.000:Customers  $-25
+
+2021-02-12 Construction
+    Asset:105.401:Plant  $100
+    Liability:231.000:Payable  $-100
+
+2021-02-15 Assessment
+    Asset:141.000:Customers  $120
+    Income:460.100:Service  $-120
+
+2021-02-15 Costs
+    Expense:615.000:Power  $60
+    Expense:615.001:Other  $8
+    Expense:426.001:Non-Utility  $4
+    Expense:403.000:Depreciation  $10
+    Asset:108.000:Accumulated  $-10
+    Liability:231.000:Payable  $-72
+
+2021-02-16 Subsequent
+    Income:421.000:Misc  $-15
+    Bank:131.200:Checking  $15
+`
+	require.NoError(t, os.WriteFile(path, []byte(activity), 0600))
+	txs, err := b.transactions(path)
+	require.NoError(t, err)
+	codes := map[string]string{"Expense:615.000:Power": "615"}
+	s := billingSpan{"2021-02-01", "2021-02-15"}
+	f, err := s.statement(txs, codes)
+	require.NoError(t, err)
+	require.Equal(t, int64(6000), f.Billable["615"])
+	require.Equal(t, periodResults{Water: 12000, Depreciation: 1000, NonUtility: 400, OtherExpense: 800}, f.Results)
+	require.Equal(t, balanceSheet{Plant: 90000, Construction: 10000, Accumulated: -1000, Cash: 2500,
+		Receivables: 12000, Liabilities: 17200, Equity: 96300}, f.Balance)
+	next, err := (billingSpan{"2021-02-16", "2021-02-28"}).statement(txs, codes)
+	require.NoError(t, err)
+	require.Equal(t, periodResults{OtherIncome: 1500}, next.Results)
+	require.Equal(t, int64(97800), next.Balance.Equity)
+	date := "2021-02-16"
+	txs[3].Postings[0].Date = &date
+	_, err = s.statement(txs, codes)
+	require.ErrorContains(t, err, "do not balance at 2021-02-15")
 }
 
 func TestBillingWorksheetMonthlyExpensesAndPlant(t *testing.T) {
