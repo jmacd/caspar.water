@@ -1213,21 +1213,39 @@ for the replacement journal.
 From the repository root, run `make finance-preview` and open
 `http://127.0.0.1:8810/finances/`. Use `make finance-sample` for a synthetic
 example without access to the books. Override `FINANCE_PORT` or `POND_BIN`
-as needed. The first run builds the local Watertown CLI if absent. Stop with
-Ctrl-C and restart to rebuild. This uses Python 3 and host-mode Sitegen,
-not a persistent pond, Git import, or production deployment.
+as needed. The default target builds the paired Watertown CLI. Stop with
+Ctrl-C and restart to rebuild. This uses host-mode SQL and Sitegen, not a
+persistent pond, Git import, or production deployment.
 
 The read-only `wat billing costs --accounts 408.1,615,640,650.1,650.2,684`
 worksheet uses the **current** `billable_expenses` selection over contiguous
 posted billing periods. It checks the cutoff expense evidence and exports
 only coverage dates and signed monthly cents by formal CPUC account. A new
-formal account requires explicit review in `site/finances/preview.py`.
+formal account requires explicit review in `cmd/finance-preview` and
+`site/finances/site.yaml`.
 Monthly totals can still describe a single expense. This is a local draft,
 not a full `wat check`, release approval, or a copy of historical invoices.
 
-Sitegen reads only generated Markdown, its config and CSS in a temporary
-directory. The loopback server exposes the rendered site to local users;
-do not forward it or run it on a shared host with private data.
+The local preview checks against the expanded `--statements` worksheet:
+each closed period includes all income and expenses in aggregate, and a
+balance sheet as of the inclusive cutoff. Billable rows use the same selection
+as the monthly chart. The chart's line averages 12 complete months. Equity
+includes net earnings since the start of the books; net plant is a book
+value, not an appraisal. No customer, payee or individual bank labels are
+exported. Without this flag the cost-only JSON is unchanged.
+
+The private `site/finances/private.yaml` SQL-derived table reads the included
+transaction journals through `hledger://`, alongside Wat's billing classification
+and cutoff dates. The provider does not execute includes. Wat validates the
+posting-free cutoff markers and checks **every** returned cell against the
+independent hledger worksheet before passing an aggregate CSV to a separate
+host root. Missing, unexpected, duplicate or mismatched cells stop the build.
+
+The second SQL-derived table (`site/finances/figures.yaml`) does the display
+rollups and rolling averages. Sitegen's `data_table` and `data_bars` render
+those results directly in Markdown. Only the site output directory is served.
+The loopback server exposes the rendered site to local users; do not forward
+it or run it on a shared host with private data. Nothing is auto-published.
 
 ## CPUC chart and local posting accounts
 

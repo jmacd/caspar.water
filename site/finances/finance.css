@@ -3,40 +3,15 @@
 .content-page .blog-post { background: #fff; }
 .content-page .blog-post-content a { color: #08667b; }
 .blog-post-content { font-variant-numeric: tabular-nums; }
-.finance, .key, .summary {
+.key {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: .6rem 1.2rem;
 }
-.finance {
-  padding-bottom: 1rem;
-  border-bottom: 1px solid #b6d3d6;
-  margin-bottom: 2rem;
-}
-.finance small { margin-right: auto; color: #8c4820; }
-.summary {
-  padding: 1.2rem;
-  margin: 1.5rem 0;
-  background: #103e52;
-  color: #d5ecec;
-  border-radius: .5rem;
-  font-size: .85rem;
-}
-.summary div { flex: 1 0 12rem; }
-.summary strong { display: block; color: white; font-size: 1.35rem; }
-.chart { margin: 1.25rem 0; }
-.bar {
-  display: grid;
-  align-items: center;
-  grid-template-columns: 5.5rem 1fr 6.5rem;
-  gap: .6rem;
-  padding: .35rem 0;
-  font-size: .88rem;
-}
-.bar strong { text-align: right; }
-.bar div { height: 1.3rem; background: #edf3f4; position: relative; }
-.bar div span { position: absolute; height: 100%; }
+.timeline { overflow-x: auto; }
+.timeline svg { display: block; width: 100%; font-size: 12px; fill: #365365; }
+.blog-post-content summary { cursor: pointer; color: #08667b; font-weight: 600; }
 .key a { font-size: .9rem; }
 .blog-post-content i { display: inline-block; width: .7rem; height: .7rem; margin-right: .5rem; }
 .ledger { overflow: auto; }
@@ -50,9 +25,10 @@
 .blog-post-content tr > :first-child { text-align: left; }
 .blog-post-content thead, .blog-post-content tbody tr:hover { background: #eaf4f4; }
 .blog-post-content tbody th { font-weight: 500; }
+.ledger tr > :first-child { position: sticky; left: 0; background: #fff; }
+.ledger .subtotal > :is(th, td) { background: #e1f0f2; color: #103e52; font-weight: 700; }
 @media (max-width: 600px) {
   .content-page { padding: .75rem; }
   .content-page .blog-post { padding: 1rem; }
-  .bar { font-size: .76rem; grid-template-columns: 4.4rem 1fr 5.6rem; gap: .4rem; }
-  .finance small { width: 100%; }
+  .ledger tr > :first-child { white-space: normal; max-width: 9rem; min-width: 7rem; }
 }

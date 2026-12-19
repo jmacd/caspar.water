@@ -1,0 +1,58 @@
+# This host mount has no access to the private query's sources.
+patterns:
+  totals: csv:///summary.csv
+query: |
+  WITH months AS (
+    SELECT starts, ends, metric, cents FROM totals WHERE scope = 'month'
+    UNION ALL
+    SELECT starts, ends, 'billable', sum(cents) FROM totals WHERE scope = 'month' GROUP BY starts, ends
+  ), monthly AS (
+    SELECT starts, ends, metric, cents,
+      CASE WHEN date_part('day', starts) = 1 AND date_part('day', ends + INTERVAL '1 day') = 1 THEN cents END AS full_amount
+    FROM months
+  ), cycles AS (
+    SELECT starts, ends, metric, cents FROM totals WHERE scope = 'cycle'
+  ), results AS (
+    SELECT starts, ends,
+      sum(CASE WHEN metric IN ('water_revenue','other_income') THEN cents ELSE 0 END) AS income,
+      sum(CASE WHEN metric LIKE 'cost_%' THEN cents ELSE 0 END) AS billable,
+      sum(CASE WHEN metric LIKE 'cost_%' OR metric IN ('depreciation','other_expense','non_utility') THEN cents ELSE 0 END) AS expenses,
+      sum(CASE WHEN metric IN ('plant','construction','other_plant','accumulated_depreciation') THEN cents ELSE 0 END) AS net_plant,
+      sum(CASE WHEN metric IN ('plant','construction','other_plant','accumulated_depreciation','cash','receivables','other_assets') THEN cents ELSE 0 END) AS assets,
+      sum(CASE WHEN metric IN ('equity','liabilities') THEN cents ELSE 0 END) AS funding
+    FROM cycles GROUP BY starts, ends
+  ), statements AS (
+    SELECT * FROM cycles
+    UNION ALL SELECT starts, ends, 'total_income', income FROM results
+    UNION ALL SELECT starts, ends, 'billable', billable FROM results
+    UNION ALL SELECT starts, ends, 'expenses', expenses FROM results
+    UNION ALL SELECT starts, ends, 'net_income', income - expenses FROM results
+    UNION ALL SELECT starts, ends, 'net_plant', net_plant FROM results
+    UNION ALL SELECT starts, ends, 'total_assets', assets FROM results
+    UNION ALL SELECT starts, ends, 'funding', funding FROM results
+  ), labeled AS (
+    SELECT CASE WHEN metric IN ('plant','construction','other_plant','accumulated_depreciation','net_plant',
+      'cash','receivables','other_assets','total_assets','liabilities','equity','funding')
+      THEN 'balance' ELSE 'pnl' END AS panel, starts, ends, metric, cents FROM statements
+  ), compared AS (
+    SELECT *, row_number() OVER (PARTITION BY metric ORDER BY starts DESC) AS recency
+    FROM monthly WHERE full_amount IS NOT NULL
+  ), combined AS (
+    SELECT 'monthly' AS panel, left(CAST(starts AS VARCHAR), 7)
+        || CASE WHEN full_amount IS NULL THEN '*' ELSE '' END AS period, metric AS series, cents AS amount,
+      CASE WHEN count(full_amount) OVER w = 12 THEN round(avg(full_amount) OVER w) END AS trend
+    FROM monthly WINDOW w AS (PARTITION BY metric ORDER BY starts ROWS BETWEEN 11 PRECEDING AND CURRENT ROW)
+    UNION ALL
+    SELECT panel, CASE WHEN panel = 'balance' THEN CAST(ends AS VARCHAR)
+           ELSE concat(starts, ' to ', ends) END, metric, cents, NULL FROM labeled
+    UNION ALL
+    SELECT 'annual', concat(min(starts), ' to ', max(ends)), metric, sum(cents), NULL
+    FROM monthly GROUP BY date_part('year', starts), metric
+    UNION ALL
+    SELECT 'quarter', concat(min(starts), ' to ', max(ends)), metric, sum(cents), NULL
+    FROM monthly GROUP BY date_trunc('quarter', starts), metric
+    UNION ALL
+    SELECT 'compare', concat(min(starts), ' to ', max(ends)), metric, sum(cents), NULL
+    FROM compared WHERE recency <= 24 GROUP BY recency > 12, metric
+  )
+  SELECT panel, period, series, CAST(amount AS BIGINT) AS amount, CAST(trend AS BIGINT) AS trend FROM combined

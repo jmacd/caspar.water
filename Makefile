@@ -15,8 +15,8 @@ tidy:
 POND_BIN ?= $(WATERTOWN_TARGET_DIR)/debug/pond
 FINANCE_PORT ?= 8810
 finance-preview finance-sample:
-	@if [ ! -x "$(POND_BIN)" ]; then cd watertown && CARGO_TARGET_DIR="$(WATERTOWN_TARGET_DIR)" cargo build --locked -p cmd --bin pond; fi
-	python3 site/finances/preview.py --pond "$(POND_BIN)" --port "$(FINANCE_PORT)" $(if $(filter finance-sample,$@),--sample)
+	@if [ "$(POND_BIN)" = "$(WATERTOWN_TARGET_DIR)/debug/pond" ]; then cd watertown && CARGO_TARGET_DIR="$(WATERTOWN_TARGET_DIR)" cargo build --locked -p cmd --bin pond; fi
+	go run -mod=readonly ./cmd/finance-preview --pond "$(POND_BIN)" --port "$(FINANCE_PORT)" $(if $(filter finance-sample,$@),--sample)
 
 test-water-config:
 	cd watertown && CARGO_TARGET_DIR="$(WATERTOWN_TARGET_DIR)" cargo build -p cmd

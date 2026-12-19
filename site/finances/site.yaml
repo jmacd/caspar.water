@@ -1,7 +1,40 @@
 site:
-  title: Caspar Water
+  title: "Caspar Water | ${env:FINANCE_BADGE}"
   base_url: /finances/
 strict: true
+partials:
+  sidebar: /sidebar.md
+matrix:
+  source: file:///figures
+  usd_cents: true
+  series:
+    - {key: water_revenue, label: Water service revenue}
+    - {key: other_income, label: Other income}
+    - {key: total_income, label: Total income, subtotal: true}
+    - {key: cost_408.1, label: "408.1 Property taxes", color: "#2c5875", href: /408-1.html}
+    - {key: cost_615, label: "615 Electricity", color: "#d58626", href: /615.html}
+    - {key: cost_640, label: "640 Materials", color: "#809d45", href: /640.html}
+    - {key: cost_650.1, label: "650.1 Water testing", color: "#886495", href: /650-1.html}
+    - {key: cost_650.2, label: "650.2 Contract operations", color: "#15857e", href: /650-2.html}
+    - {key: cost_684, label: "684 Insurance", color: "#aa573d", href: /684.html}
+    - {key: billable, label: Billable expenses, subtotal: true}
+    - {key: depreciation, label: Depreciation}
+    - {key: non_utility, label: Non-utility expenses}
+    - {key: other_expense, label: Other expenses outside billing}
+    - {key: expenses, label: Total expenses, subtotal: true}
+    - {key: net_income, label: Net income (loss), subtotal: true}
+    - {key: plant, label: Plant at cost}
+    - {key: construction, label: Construction in progress}
+    - {key: other_plant, label: Other plant and adjustments}
+    - {key: accumulated_depreciation, label: Accumulated depreciation}
+    - {key: net_plant, label: Net plant book value, subtotal: true}
+    - {key: cash, label: Cash and deposits}
+    - {key: receivables, label: Receivables (net)}
+    - {key: other_assets, label: Other assets}
+    - {key: total_assets, label: Total assets, subtotal: true}
+    - {key: liabilities, label: Liabilities}
+    - {key: equity, label: Equity including earnings}
+    - {key: funding, label: Liabilities + equity, subtotal: true}
 static:
   - pattern: /finance.css
 content:
@@ -21,6 +54,10 @@ routes:
         type: static
         slug: statement
         page: /statement.md
+      - name: balance-sheet
+        type: static
+        slug: balance-sheet
+        page: /balance-sheet.md
       - name: billing
         type: static
         slug: billing

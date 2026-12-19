@@ -1,3 +1,6 @@
+---
+title: How billing works
+---
 # How a cost becomes a water bill
 
 The date money moves through the bank and the date a system uses a service

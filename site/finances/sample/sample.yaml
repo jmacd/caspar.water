@@ -1,0 +1,38 @@
+patterns:
+  example: hledger:///sample.journal
+query: |
+  WITH costs AS (
+    SELECT account AS metric, CAST(CAST(amount AS DECIMAL(18,2))*100 AS BIGINT) AS cents
+    FROM example WHERE account LIKE 'cost_%'
+  ), months AS (
+    SELECT CAST(day AS DATE) AS starts, row_number() OVER (ORDER BY day) - 1 AS i
+    FROM (VALUES ('2021-04-01'),('2021-05-01'),('2021-06-01'),('2021-07-01'),
+                 ('2021-08-01'),('2021-09-01'),('2021-10-01'),('2021-11-01'),
+                 ('2021-12-01'),('2022-01-01'),('2022-02-01'),('2022-03-01'),
+                 ('2022-04-01'),('2022-05-01'),('2022-06-01'),('2022-07-01'),
+                 ('2022-08-01'),('2022-09-01'),('2022-10-01'),('2022-11-01'),
+                 ('2022-12-01'),('2023-01-01'),('2023-02-01'),('2023-03-01')) AS m(day)
+  ), monthly AS (
+    SELECT starts, CAST(starts + INTERVAL '1 month' - INTERVAL '1 day' AS DATE) AS ends, metric,
+      cents + CASE WHEN metric = 'cost_615' THEN 400*(i % 6) + 90*i ELSE 0 END AS cents
+    FROM costs CROSS JOIN months
+  ), billing AS (
+    SELECT CAST(date_trunc('year', starts - INTERVAL '3 months') + INTERVAL '3 months' AS DATE) AS first_day,
+           starts, ends, metric, cents FROM monthly
+  ), by_cycle AS (
+    SELECT min(starts) AS starts, max(ends) AS ends, metric, sum(cents) AS cents
+    FROM billing GROUP BY first_day, metric
+  ), base AS (
+    SELECT starts, ends, 600000 - sum(cents) AS profit FROM by_cycle GROUP BY starts, ends
+  ), cutoffs AS (
+    SELECT starts, ends, sum(profit) OVER (ORDER BY starts) AS earnings FROM base
+  )
+  SELECT 'month' AS scope, starts, ends, metric, cents FROM monthly
+  UNION ALL SELECT 'cycle', starts, ends, metric, cents FROM by_cycle
+  UNION ALL SELECT 'cycle', starts, ends, k, n FROM cutoffs CROSS JOIN (VALUES
+    ('water_revenue',630000),('other_income',0),('depreciation',0),('other_expense',30000),
+    ('non_utility',0),('plant',7000000),('construction',120000),('other_plant',0),
+    ('accumulated_depreciation',0),('receivables',20000),('other_assets',0),('liabilities',40000)
+  ) AS fixture(k,n)
+  UNION ALL SELECT 'cycle',starts,ends,'cash',1900000 + earnings FROM cutoffs
+  UNION ALL SELECT 'cycle',starts,ends,'equity',9000000 + earnings FROM cutoffs
