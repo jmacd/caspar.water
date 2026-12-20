@@ -39,7 +39,7 @@ func (r *PayeeRegistry) validate(accounts []string) error {
 		}
 		seen := make(map[string]bool)
 		for _, name := range append([]string{record.Name}, record.Aliases...) {
-			if !validPayeeName(name) || !statementAccountHasIdentity(name) ||
+			if !validPayeeName(name) || !hasPayeeNameWords(name) ||
 				statementLabeledCheckNumber.MatchString(name) || statementCheckMetadata.MatchString(name) {
 				return fmt.Errorf("invalid payee name or alias %q; check numbers are not identities", name)
 			}

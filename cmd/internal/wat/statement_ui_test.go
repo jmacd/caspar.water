@@ -186,6 +186,34 @@ func TestBankStatementsDoesNotInventMissingPeriod(t *testing.T) {
 	require.NotContains(t, label, "2021-05-05")
 }
 
+func TestBankStatementsFocusesOldestWithUnrecordedRows(t *testing.T) {
+	books, first, _ := statementFixture(t)
+	recordStatement(t, books, first) // Fully recorded, but not reconciled.
+	for _, year := range []string{"2023", "2022"} {
+		pdf := filepath.Join(books.Config.root, year+".pdf")
+		extraction := filepath.Join(books.Config.root, year+".json")
+		require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\n"+year+"\n"), 0600))
+		require.NoError(t, os.WriteFile(extraction, []byte(strings.ReplaceAll(statementJSON, "2021", year)), 0600))
+		statement, err := books.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
+		require.NoError(t, err)
+		if year == "2022" {
+			draft, entry, err := books.StatementDraft(statement, 0)
+			require.NoError(t, err)
+			entry.Postings[1].Account = "Equity:218.000:Owner"
+			_, err = draft.Preview(entry)
+			require.NoError(t, err)
+			_, err = draft.Save()
+			require.NoError(t, err)
+		}
+	}
+	ui := &terminal{app: tview.NewApplication(), books: books}
+	ui.bankStatements()
+	list := ui.app.GetFocus().(*tview.List)
+	label, _ := list.GetItemText(list.GetCurrentItem())
+	require.Contains(t, label, "2022-04-01")
+	require.Contains(t, label, "1/3 RECORDED")
+}
+
 func TestBankStatementsListsExtractedBeforeReadyStatements(t *testing.T) {
 	books, _, _ := statementFixture(t)
 	inbox := t.TempDir()
@@ -218,9 +246,6 @@ func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	ui.bankStatements()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
 	require.Nil(t, ui.queue, "a cached review must not advance a command-line batch")
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Equal(t, "Reconcile statement", button.GetLabel())
-	button.InputHandler()(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone), func(tview.Primitive) {})
 	table := ui.app.GetFocus().(*tview.Table)
 	require.Equal(t, len(statement.Rows)+1, table.GetRowCount())
 	table.InputHandler()(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone), func(tview.Primitive) {})
@@ -230,7 +255,7 @@ func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	require.False(t, queue.advance)
 	ui.menu()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyRune, '6', tcell.ModNone), func(tview.Primitive) {})
-	require.Equal(t, "Reconcile statement", ui.app.GetFocus().(*tview.Button).GetLabel())
+	require.IsType(t, (*tview.Table)(nil), ui.app.GetFocus())
 }
 
 func TestStatementListShowsRegisterDefault(t *testing.T) {
@@ -368,19 +393,22 @@ func TestReconciliationScreenDoesNotOpenTransactionEditor(t *testing.T) {
 	require.Same(t, list, ui.app.GetFocus(), "Enter must not open a reconciliation transaction or editor")
 }
 
-func TestStatementPageShowsBlockedReconciliationForOpeningMismatch(t *testing.T) {
+func TestStatementReviewOpensRowsAndOnlyChecksReconciliationOnRequest(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	saveBankEntry(t, books, "2021-03-31", "Preexisting mistake", "25.00")
 	recordStatement(t, books, statement)
-	ui := &terminal{app: tview.NewApplication(), books: books, statement: statement}
-	ui.statementList()
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Contains(t, button.GetLabel(), "Reconciliation blocked")
-	text := strings.Join(statementReviewText(t, ui.app), "\n")
-	require.Contains(t, text, "book opening balance -25.00")
-	require.NotContains(t, text, "outstanding")
-	button.InputHandler()(tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModNone), func(tview.Primitive) {})
-	require.Same(t, button, ui.app.GetFocus(), "blocked reconciliation has no r shortcut")
+	frame, key := registryTestTerminal(t, books, func(ui *terminal) {
+		ui.statement = statement
+		ui.statementList()
+	})
+	require.Contains(t, frame.text, "r Reconcile")
+	require.NotContains(t, frame.text, "book opening balance")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Revise existing transaction")
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statement review")
+	frame = key(tcell.KeyRune, 'r')
+	require.Contains(t, frame.text, "Cannot reconcile statement")
+	require.Contains(t, frame.text, "balance -25.00")
 }
 
 func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
@@ -471,8 +499,8 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 		`"explanation":"PGANDE is PG&E with the payment amount appended."},` +
 		`{"row":4,"account":"Expense:615.000:Utility","example":1,"explanation":"Same vendor."}]}`
 	for _, test := range []struct {
-		name, content, wantText, wantAccount string
-		fail, cancel, direct, refresh        bool
+		name, content, wantText, wantAccount    string
+		fail, cancel, direct, refresh, conflict bool
 	}{
 		{
 			name:     "suggestion",
@@ -489,13 +517,17 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 		},
 		{
 			name: "abstention", content: `{"suggestions":[{"row":3,"account":"","example":0,"explanation":"Vendor is ambiguous."},{"row":4,"account":"","example":0,"explanation":"Vendor is ambiguous."}]}`,
-			wantText: "no confident account match",
+			wantText: "Choose account",
 		},
 		{name: "failure", fail: true, wantText: "AI account suggestions failed"},
+		{name: "multiple accounts", conflict: true, content: knownVendor, wantText: "Choose account"},
 		{name: "cancel", cancel: true, wantText: "Bank statement review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			books, statement := statementAccountFixture(t)
+			if test.conflict {
+				saveBankEntry(t, books, "2021-04-25", "PG&E", "19.00")
+			}
 			journal := bankJournal(t, books, statement.BankAccount)
 			saved := read(t, journal)
 			started, release := make(chan struct{}), make(chan struct{})
@@ -610,6 +642,14 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				waitFor("Re-reading check images")
 				waitFor(test.wantText)
 			}
+			if test.conflict {
+				require.Contains(t, current, "Bank statement review")
+				reopened, err := books.cachedStatement(statement.Hash)
+				require.NoError(t, err)
+				require.True(t, reopened.accountSuggestionsLoaded)
+				require.Empty(t, reopened.accountSuggestions[2].Account)
+				require.Zero(t, reopened.accountSuggestions[2].Example)
+			}
 			app.QueueUpdate(func() { ui.app.GetFocus().(*tview.Table).Select(3, 0) })
 			app.QueueEvent(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
 			editor := waitFor("Statement row 3/4")
@@ -621,9 +661,18 @@ func TestStatementTerminalAIAccountFallback(t *testing.T) {
 				waitFor("PGANDE is PG&E")
 				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
 				waitFor("Statement row 3/4")
-			} else if test.name == "abstention" {
-				require.Contains(t, editor, "No history match. Choose an account.")
+			} else if test.name == "abstention" || test.conflict {
+				require.NotContains(t, editor, "Account prefilled from history.")
 				require.NotContains(t, editor, "Vendor is ambiguous")
+				require.NotContains(t, editor, "Past payments")
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyF1, 0, tcell.ModNone))
+				if test.conflict {
+					waitFor("Past payments to this payee used different accounts.")
+				} else {
+					waitFor("Vendor is ambiguous")
+				}
+				app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+				waitFor("Statement row 3/4")
 			}
 			var focused *tview.InputField
 			var account string
@@ -690,14 +739,13 @@ func TestStatementBatchAdvanceRequiresRecordedRows(t *testing.T) {
 		require.NoError(t, err)
 	}
 	ui.statementList()
-	button := ui.app.GetFocus().(*tview.Button)
-	require.Equal(t, "Reconcile statement", button.GetLabel(), "offer advancement directly after recording the final row")
+	require.IsType(t, (*tview.Table)(nil), ui.app.GetFocus(), "recording the final row must not switch to reconciliation")
 	ui.menu()
 	ui.app.GetFocus().(*tview.List).InputHandler()(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone), func(tview.Primitive) {})
 	require.False(t, queue.advance, "Quit must end the batch, not load the next file")
 	require.NoError(t, books.FinishReconciliation(statement))
 	ui.statementList()
-	button = ui.app.GetFocus().(*tview.Button)
+	button := ui.app.GetFocus().(*tview.Button)
 	require.Equal(t, "Next statement", button.GetLabel())
 	button.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
 	require.True(t, queue.advance)

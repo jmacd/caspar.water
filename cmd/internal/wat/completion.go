@@ -154,6 +154,23 @@ func matchingAccountsWithDesignations(accounts []string, designations map[string
 	return matches
 }
 
+// Use the original statement direction, not an editable posting's sign.
+// Keep the full chart for validation and deliberate allocations such as refunds.
+func (d *Draft) completionAccounts() []string {
+	st := d.statement
+	if st == nil || st.statement.Rows[st.index].Cents >= 0 || d.books.registry == nil {
+		return d.accounts
+	}
+	return slices.DeleteFunc(slices.Clone(d.accounts), func(account string) bool {
+		for _, service := range d.books.registry.Services {
+			if accountWithin(account, service.ReceivableAccount) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func completeAccountInput(input *tview.InputField, accounts []string, designations map[string]string) *bool {
 	browsing := false
 	var matches []string

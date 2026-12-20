@@ -63,6 +63,9 @@ func (ui *terminal) accountDetails(kind, id string) {
 	list.SetBorder(true).SetTitle(" " + id + " ")
 	list.AddItem("Statement / history", "", 's', func() { ui.accountReportForm(kind, id) })
 	if kind == "account" {
+		list.AddItem("Customer history", "", 'h', func() {
+			ui.customerHistory(id, func() { ui.accountDetails(kind, id) })
+		})
 		list.AddItem("Edit account", "", 'e', func() { ui.accountForm(id) })
 	}
 	if kind == "connection" {

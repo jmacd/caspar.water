@@ -170,6 +170,10 @@ type recognitionPlan struct {
 	source                  journalTransaction
 	journal, preview, token string
 	existing, warnings      bool
+	span                    billingSpan
+	lines                   []recognitionLine
+	cents                   int64
+	warningText             string
 }
 
 func (s *recognitionSource) plan(number int, coverage, method string) (*recognitionPlan, error) {
@@ -222,7 +226,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if err != nil {
 		return nil, err
 	}
-	plan := &recognitionPlan{snapshot: s.draft, source: s.tx, existing: len(stored) != 0}
+	plan := &recognitionPlan{snapshot: s.draft, source: s.tx, existing: len(stored) != 0, span: span, lines: lines, cents: cents}
 	if plan.existing && len(stored) != len(lines) {
 		return nil, fmt.Errorf("existing recognition schedule is incomplete; reconcile it rather than generating duplicates")
 	}
@@ -268,10 +272,13 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	}
 	reviewHash := sha256.New()
 	io.WriteString(reviewHash, s.digest) // ephemeral: a fresh review is required if the source changes
-	plan.warnings, err = s.reviewWarnings(&out, reviewHash, r, span, lines)
+	var warningText strings.Builder
+	plan.warnings, err = s.reviewWarnings(&warningText, reviewHash, r, span, lines)
 	if err != nil {
 		return nil, err
 	}
+	plan.warningText = warningText.String()
+	out.WriteString(plan.warningText)
 	fmt.Fprintf(&out, "Target: %s\n", s.draft.target)
 	plan.journal, plan.preview = journal.String(), out.String()
 	io.WriteString(reviewHash, plan.preview)

@@ -95,13 +95,14 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 	inputs.AddItem(tview.NewTextView().SetText("#"), 6, 0, 1, 1, 0, 0, false)
 	inputs.AddItem(tview.NewTextView().SetText("Account"), 6, 1, 1, 1, 0, 0, false)
 	inputs.AddItem(tview.NewTextView().SetText("USD (+ debit / - credit)"), 6, 2, 1, 1, 0, 0, false)
+	choices := draft.completionAccounts()
 	for i := range entry.Postings {
 		posting := &entry.Postings[i]
 		row := 7 + i
 		account := themedInputField().SetText(posting.Account).
 			SetPlaceholder("Account code or name").
 			SetChangedFunc(func(text string) { posting.Account = text })
-		browsing := completeAccountInput(account, draft.accounts, draft.accountSearch)
+		browsing := completeAccountInput(account, choices, draft.accountSearch)
 		amount := themedInputField().SetText(posting.Amount).
 			SetPlaceholder("0.00 or -0.00").
 			SetChangedFunc(func(text string) {
@@ -132,13 +133,9 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 	if st := draft.statement; st != nil {
 		if st.accountNotice != "" {
 			grid.AddItem(tview.NewTextView().SetTextColor(tuiHighlight).SetText(st.accountNotice), 3, 0, false)
-		} else if st.accountSuggestion.Explanation != "" {
-			text := "Account prefilled from history."
-			if st.accountSuggestion.Account == "" {
-				text = "No history match. Choose an account."
-			}
+		} else if st.accountSuggestion.Account != "" {
 			grid.AddItem(tview.NewTextView().SetWrap(false).
-				SetTextStyle(tcell.StyleDefault.Foreground(tuiText).Bold(true)).SetText(text), 1, 0, false)
+				SetTextStyle(tcell.StyleDefault.Foreground(tuiText).Bold(true)).SetText("Account prefilled from history."), 1, 0, false)
 		}
 	}
 	grid.AddItem(inputs, 0, 1, true).

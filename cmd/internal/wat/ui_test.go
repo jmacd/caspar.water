@@ -3,6 +3,7 @@ package wat
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -389,6 +390,59 @@ func TestEmptyJournalBrowserCanReturnToMenu(t *testing.T) {
 			require.Equal(t, "Bank statements", label)
 		})
 	}
+}
+
+func TestSplashFillsGlassAndOpensMenu(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		screen := tcell.NewSimulationScreen("UTF-8")
+		app := tview.NewApplication().SetScreen(screen)
+		screen.SetSize(40, 24)
+		ui := &terminal{app: app, books: &Books{Config: Config{Name: "Example Water"}}}
+		ui.captureGlobalInput()
+		stop := ui.splash()
+		defer stop()
+		done := make(chan error, 1)
+		go func() { done <- app.Run() }()
+		defer func() {
+			app.Stop()
+			require.NoError(t, <-done)
+		}()
+		frame := func() string {
+			synctest.Wait()
+			var out strings.Builder
+			w, h := screen.Size()
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					ch, _, _, _ := screen.GetContent(x, y)
+					out.WriteRune(ch)
+				}
+				out.WriteByte('\n')
+			}
+			return out.String()
+		}
+		empty := frame()
+		require.Contains(t, empty, "Example Water")
+		require.NotContains(t, empty, "█")
+		time.Sleep(750 * time.Millisecond)
+		filling := frame()
+		require.Contains(t, filling, "┃")
+		require.Contains(t, filling, "█")
+		time.Sleep(749 * time.Millisecond)
+		full := frame()
+		require.Greater(t, strings.Count(full, "█"), strings.Count(filling, "█"))
+		require.NotContains(t, full, "Bank statements")
+		time.Sleep(time.Millisecond)
+		require.Contains(t, frame(), "Bank statements")
+	})
+}
+
+func TestSplashSkipConsumesShortcut(t *testing.T) {
+	app := tview.NewApplication()
+	ui := &terminal{app: app, books: &Books{}}
+	stop := ui.splash()
+	defer stop()
+	app.GetFocus().InputHandler()(tcell.NewEventKey(tcell.KeyRune, '5', tcell.ModNone), func(p tview.Primitive) { app.SetFocus(p) })
+	require.IsType(t, (*tview.List)(nil), app.GetFocus(), "skip should land on the menu, not enter a transaction")
 }
 
 func TestControlCStopsTerminalCleanly(t *testing.T) {

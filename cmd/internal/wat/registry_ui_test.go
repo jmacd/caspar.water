@@ -146,6 +146,44 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
 }
 
+func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
+	b := accountFixture(t)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	_, err = d.AddAccount("Another customer", []string{"Another street"})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-01-15", "Example Account", "Service charge", []Posting{
+		{serviceAR, "50.00"}, {serviceIncome, "-50.00"},
+	})
+	id := saveAccountEntry(t, b, "2021-02-01", "Deposit", "Payment", []Posting{
+		{serviceBank, "20.00"}, {serviceAR, "-20.00"},
+	})
+	original := read(t, b.Config.ManualJournal)
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.report("balance-sheet") })
+	require.Contains(t, frame.text, "h Customer history")
+	require.Contains(t, key(tcell.KeyRune, 'h').text, "Another customer")
+	for _, ch := range "xAm" {
+		frame = key(tcell.KeyRune, ch)
+	}
+	require.NotContains(t, frame.text, "Another customer")
+	require.Contains(t, frame.text, "Example Account")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Service charge")
+	require.Contains(t, frame.text, "-$20.00")
+	require.Contains(t, frame.text, "$30.00")
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "books/manual.journal:")
+	require.Contains(t, frame.text, "id: "+id)
+	require.Contains(t, frame.text, serviceBank)
+	require.Contains(t, frame.text, serviceAR)
+	key(tcell.KeyEscape, 0)
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "balance-sheet")
+	require.Equal(t, original, read(t, b.Config.ManualJournal))
+}
+
 func TestBrowseRegistryFollowsLinksBothWays(t *testing.T) {
 	b := accountFixture(t)
 	d, err := b.registryDirectory("2021-01-01")
@@ -206,6 +244,60 @@ func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
 	require.Empty(t, read(t, books.Config.Payees))
 	require.Empty(t, read(t, books.Config.ManualJournal))
 	require.NoError(t, books.Check())
+}
+
+func TestStatementAccountPickerHidesReceivablesOnlyOnWithdrawals(t *testing.T) {
+	const ar = "Asset:141.000:Customers:Legacy"
+	const child = ar + ":Fee"
+	other := []string{"Asset:141.000:Customers:LegacyOther", "Asset:174.001:Prepaid:Insurance",
+		"Expense:615.000:Utility", "Liability:231.001:Payable", "Equity:218.000:Owner"}
+	books := &Books{registry: &AccountRegistry{Services: []Service{{ReceivableAccount: ar}}}}
+	for _, tc := range []struct {
+		name     string
+		cents    int64
+		revision bool
+	}{
+		{"withdrawal", -100, false},
+		{"saved withdrawal", -100, true},
+		{"deposit", 100, false},
+		{"manual", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := &Draft{books: books, accounts: append([]string{ar, child}, other...),
+				accountSearch: map[string]string{ar: "Example Customer"}}
+			if tc.cents != 0 {
+				draft.statement = &statementDraft{statement: &Statement{Rows: []StatementRow{{Cents: tc.cents}}}}
+			}
+			if tc.revision {
+				draft.revision = &entryRevision{}
+			}
+			entry := Entry{Postings: []Posting{{Account: serviceBank, Amount: formatCents(tc.cents)}, {Amount: formatCents(-tc.cents)}}}
+			_, key := registryTestTerminal(t, books, func(ui *terminal) {
+				ui.entryForm(draft, entry, ui.menu, 7)
+			})
+			for _, query := range []string{"Example", "141", ""} {
+				key(tcell.KeyCtrlU, 0)
+				var frame terminalFrame
+				if query == "" {
+					frame = key(tcell.KeyEnter, 0)
+					for _, name := range other {
+						require.Contains(t, frame.text, name)
+					}
+				} else {
+					for _, r := range query {
+						frame = key(tcell.KeyRune, r)
+					}
+				}
+				if tc.cents < 0 {
+					require.NotContains(t, frame.text, ar+" ")
+					require.NotContains(t, frame.text, child)
+				} else {
+					require.Contains(t, frame.text, ar+" ")
+				}
+			}
+			require.Contains(t, draft.accounts, ar, "the picker must not change the chart used for validation")
+		})
+	}
 }
 
 func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
