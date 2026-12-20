@@ -559,8 +559,8 @@ apply, select Selfmon only (`deploy_selfmon=true`, `deploy_staging=false`,
 applies. Each opted-in Selfmon deployment requires a successful baseline
 check before starting the timers.
 
-The regular tick keeps its one-minute schedule, threshold of 100, full
-journal count and separate measurement transactions. Maintenance may reuse
+The regular tick keeps its one-minute schedule, threshold of 100 and
+separate measurement transactions. Maintenance may reuse
 complete 4 MiB file pack objects, checking the crossing leaf and tail. It
 still fully repacks selected tables. An unchanged length is not proof of
 intact historical bytes. A **separate user service** runs full `fsck`
@@ -605,6 +605,12 @@ To revert to full packing after a clean audit, redeploy Selfmon with the
 option off.
 
 ### Selfmon I/O diagnostics
+
+Journal ingestion resumes from its saved cursor. The runner no longer
+counts the entire retained journal before each ingest. New `_self.jsonl`
+rows keep `read.seconds` and `read.ok` null so historical measurements
+remain queryable. Compare tick time, CPU, I/O and allocation peaks only
+within the same workload; use `pack` phase counters to assess packing.
 
 The [Watershop selfmon performance plan](docs/selfmon-performance-plan.md)
 records the `0.309.228` baseline, the next fixes, and how to measure them.

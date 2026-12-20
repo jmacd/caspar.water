@@ -170,7 +170,7 @@ fi
     # Container ponds run via pond@<name>.service; the selfmon pond runs
     # via pond-selfmon@<instance>.service.  UNIT_PREFIX selects the right
     # one.  The _self block in run-selfmon.sh contributes selfmon-only
-    # metrics such as read.seconds and sitegen.seconds; this script still
+    # metrics such as tick.failures and sitegen.seconds; this script still
     # probes the selfmon pond for the generic size, txn, and timer rows.
     UNIT="${UNIT_PREFIX}${POND_NAME}.service"
     PEAK_RSS_BYTES=$(journalctl --user -u "${UNIT}" \

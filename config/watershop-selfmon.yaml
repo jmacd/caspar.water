@@ -1135,8 +1135,11 @@ spec:
         Peak resident-set size of the dashboard's own sitegen
         invocation each tick.
       read.seconds: >-
-        Wall-clock cost of the read-side warm-up performed by the
-        selfmon pond itself (sitegen-internal).
+        Historical duration of the retired full-journal count.
+        New ticks ingest journal entries from the saved cursor.
+      read.ok: >-
+        Historical success (1) or failure (0) of the retired full-journal
+        count. Gaps after retirement are intentional.
     exports:
       # The reduced tree, not `/derived/perf`: chart.js picks a resolution
       # from the manifest instead of decoding ~526k raw rows up front.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check selfmon wiring (PyYAML); build pond or set POND_BIN for the sync test."""
+"""Check Selfmon wiring (PyYAML); IMAGE enables the tick fixture, POND_BIN the sync test."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -97,6 +98,41 @@ class SelfmonConfiguration(unittest.TestCase):
         self.assertTrue(expected <= ingested, f"Missing configured ponds: {expected - ingested}")
         self.assertEqual(projected, ingested, "Ingest and projection inventories differ")
         self.assertEqual(joined, ingested, "Ingest and join inventories differ")
+
+
+@unittest.skipUnless("IMAGE" in os.environ, "set IMAGE to the pre-pulled Watertown image")
+class SelfmonTick(DeploymentFixture):
+    scripts = ("run-selfmon.sh", "sync-selfmon-templates.sh")
+
+    def test_ingest_resumes_from_cursor_without_reading_journal_history(self):
+        (self.root / "state").mkdir()
+        metrics = self.root / "metrics"
+        metrics.mkdir()
+        (metrics / ".tick-status.json").write_text('{"failures":2}\n')
+        (metrics / ".sitegen-last.json").write_text('{"seconds":3.5,"peak_rss_mb":2}\n')
+        self.instance_env("selfmon", POND="/fixture/pond", SELFMON_METRICS_DIR="/fixture/metrics")
+        self.executable(self.script_dir / "measure-pond.sh", "#!/bin/sh\nexit 0\n")
+        self.executable(self.bin / "pond", """#!/bin/sh
+echo "$*" >> /fixture/calls
+case "$1 $2" in
+    'cat /logs/journal/.journal-cursor') echo cursor ;;
+    'run /system/etc/sitegen') echo 'Peak memory usage: 1.25 MB' ;;
+    'maintain '*|'run '*) ;;
+    *) exit 23 ;;
+esac
+""")
+        result = self.run_in_image("/bin/bash", "config/scripts/run-selfmon.sh", "selfmon")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertEqual([call for call in calls if call.startswith("cat ")],
+                         ["cat /logs/journal/.journal-cursor"])
+        self.assertIn("run /system/etc/journal push", calls)
+        self.assertIn("run /system/etc/measure/_self push", calls)
+        row = json.loads((metrics / "_self.jsonl").read_text())
+        self.assertIsNone(row["read.seconds"])
+        self.assertIsNone(row["read.ok"])
+        self.assertEqual((row["tick.failures"], row["sitegen.seconds"], row["sitegen_peak_rss.bytes"]),
+                         (2, 3.5, 2097152))
 
 
 class SelfmonAudit(DeploymentFixture):
