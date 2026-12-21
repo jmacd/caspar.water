@@ -86,7 +86,7 @@ chart_defs: [reference/cpuc-u39w.yaml]
 manual_journal: books/manual-2022.journal
 historical_journals:
   - books/manual-2021.journal
-accounts:
+ledger_accounts:
   - Asset:151.000:Admin-Supplies
   - Expense:615.000:Electricity
   - Equity:218.000:Owner-Equity
@@ -94,7 +94,12 @@ bank_accounts:
   - Bank:131.200:SBMC:0000
 ```
 
-The live books layout is fixed; the reference chart path is configured:
+**Upgrading:** With Wat stopped, rename only the top-level `accounts:` key
+in `wat.yaml` to `ledger_accounts:`. Keep the list unchanged. Do not rename
+`accounts:` in `registry.yaml` or the CPUC reference chart. No journal edits
+or rebilling are needed.
+
+The workspace layout and reference chart paths are configured in `wat.yaml`:
 
 - `reference/cpuc-u39w.yaml` is the manually maintained CPUC reference chart.
 - additional reference YAML files may be added to `chart_defs`; account numbers
@@ -314,7 +319,12 @@ Run `account init` only once. If `registry.yaml` already exists and
 go run ./cmd/wat account --config wat/wat.yaml
 ```
 
-An **account** identifies the responsible party. Its name and billing address are
+- `wat.yaml` uses `ledger_accounts` for posting accounts and defines utility-wide billing policy.
+- `registry.yaml` uses `accounts` for responsible parties, `connections` for
+  physical service points and `services` for dated responsibility. Each service
+  names its own receivable and any liability accounts.
+
+An **account** in the registry identifies the responsible party. Its name and billing address are
 maintained in `registry.yaml`; Wat generates native hledger payee declarations
 in `books/account-payees.journal` and includes that file automatically. Names are
 generated for all retained accounts, not just those with open service.
@@ -417,14 +427,20 @@ journal. Previously issued statements remain in their original directories.
 
 #### Connection billing classes
 
-For shared revenue accounts, add an undated `billing_classes` mapping to the
-private `registry.yaml`, and add a single `billing_class` to **each existing
-connection record**. Example excerpt (retain the other records and fields):
+**`wat.yaml`** defines the shared revenue accounts. Put `billing_classes`
+at the top level, alongside `billing`, not inside it. There is no need to
+repeat these accounts in `ledger_accounts`.
 
 ```yaml
+account_registry: true
 billing_classes:
   normal: Income:460.100:Water-Service
   commercial: Income:460.200:Commercial
+```
+
+**`registry.yaml`** selects one `billing_class` on each connection:
+
+```yaml
 connections:
   - id: C-0001
     name: Example shop
@@ -432,6 +448,12 @@ connections:
     billing_class: commercial
     billing_start: "2022-03-15"
 ```
+
+**Upgrading an existing class map:** Stop Wat and move the entire
+`billing_classes` block unchanged from `registry.yaml` to `wat.yaml`.
+Do not leave a copy in the registry. Leave `billing_class`, `billing_start`,
+`billing_shares`, services and ledger paths in place. No journal edits or
+rebilling are needed. Restart Wat and run `wat check`.
 
 `billing_start` is the first day this **connection** is eligible for billing.
 A March 15 start qualifies for a full share at a March 31 cutoff, but not at a
@@ -475,13 +497,13 @@ to `470` for a later conversion: this undated mapping does not encode when
 metered service began. `wat connection show C-0001 --as-of 2022-07-08`
 shows the connection's service activity and balances.
 
-To migrate, back up the private files and stop Wat. Define all classes and
+To switch from legacy revenue settings, stop Wat and back up the private files. Define all classes and
 assign them to all connections together; unknown or missing classes are
 errors. Remove `billing.revenue_account` and `billing.revenue_by_connection`
 from `wat.yaml` (keep `billing.bill_from`), and leave service dates unchanged
 unless separately correcting responsibility. Reopen normally (`wat connection
 list`) to refresh declarations before using the read-only billing commands.
-Registries without classes retain the legacy policy-based revenue settings.
+Workspaces without classes retain the legacy policy-based revenue settings.
 
 Create the records directly; no separate account payee declaration is needed:
 
@@ -570,15 +592,15 @@ tax allocations against the underlying records. Record any supported corrections
 in the normal journal workflow first, then regenerate. This is a worksheet,
 not proof that all liabilities have been recognized or a period lock.
 
-For ordinary billing, **move** eligible expenses from `accounts` into the
+For ordinary billing, **move** eligible expenses from `ledger_accounts` into the
 top-level `billable_expenses` list in your private `wat.yaml`. Each posting
 account is declared once: both lists are available to hledger and Wat, but
 only `billable_expenses` enters the cost pool. Keep assets and liabilities in
-`accounts`; their balances remain available for review. Example excerpt (not
+`ledger_accounts`; their balances remain available for review. Example excerpt (not
 an approved rate policy):
 
 ```yaml
-accounts:
+ledger_accounts:
   - Asset:174.001:Prepaid:Insurance
   - Liability:231.001:Payable:Treatment
 billable_expenses:
@@ -591,15 +613,15 @@ billing:
 The split alone is enough for `billing review`: until `billing.bill_from` is
 set, it shows *selected expenses*, not a time-qualified billing base. To
 `close`, also set the first billable month and configure [class revenue
-accounts in the registry](#connection-billing-classes), or use the legacy
-`billing.revenue_account` if the registry has no classes.
+accounts in wat.yaml](#connection-billing-classes), or use the legacy
+`billing.revenue_account` if the workspace has no classes.
 With neither billing setting nor a split, old workspaces continue
 to show the unclassified worksheet; no expenses become billable by default.
 Moving an existing account between lists does not change transactions.
 
 For a historical scenario, pass a [standalone policy](examples/billing-policy.yaml)
 to either command. It replaces the workspace expense selections and effective
-month for that invocation only. Registry classes still select the income
+month for that invocation only. The class map in `wat.yaml` still selects the income
 account: do not specify competing revenue settings in the override. For example:
 
 ```sh
@@ -794,8 +816,8 @@ billing:
   bill_from: "2021-01"
 ```
 
-In `registry.yaml`, use the [shared class map](#connection-billing-classes):
-assign `commercial` to the commercial connection and `normal` to each
+Define the [shared class map](#connection-billing-classes) in `wat.yaml`.
+In `registry.yaml`, assign `commercial` to the commercial connection and `normal` to each
 ordinary connection. This does not assign a per-connection revenue number.
 
 `bill_from` selects the first eligible **month**; `--from` below selects the

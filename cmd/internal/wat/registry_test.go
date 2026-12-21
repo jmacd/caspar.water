@@ -15,7 +15,7 @@ func TestInitAccountRegistryWithoutHledger(t *testing.T) {
 	cfg := Config{root: root, Registry: filepath.Join(root, "registry.yaml")}
 	require.NoError(t, InitAccountRegistry(cfg))
 	original := read(t, cfg.Registry)
-	registry, err := decodeRegistry([]byte(original), accountChart{})
+	registry, err := decodeRegistry([]byte(original), accountChart{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, registry.Accounts)
 	require.Empty(t, registry.Connections)
@@ -103,7 +103,7 @@ func enableTestAccounts(t *testing.T, books *Books) *Books {
 	configPath := filepath.Join(books.Config.root, "wat.yaml")
 	require.NoError(t, os.WriteFile(books.Config.ChartDefs[0], []byte(accountTestChart()), 0600))
 	config := read(t, configPath) + "\naccount_registry: true\n"
-	config = strings.Replace(config, "accounts:\n", "accounts:\n  - Income:460.100:Service\n", 1)
+	config = strings.Replace(config, "ledger_accounts:\n", "ledger_accounts:\n  - Income:460.100:Service\n", 1)
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0600))
 	cfg, err := LoadConfig(configPath)
 	require.NoError(t, err)
@@ -176,13 +176,11 @@ services:
 		{"unknown account", strings.Replace(valid, "account: A-0001", "account: A-9999", 1), "unknown account"},
 		{"wrong role", strings.Replace(valid, "Asset:141.000", "Liability:233.000", 1), "incompatible CPUC"},
 		{"empty address", strings.Replace(valid, "[Mailing address]", "[]", 1), "at least one"},
-		{"missing billing class", valid + "billing_classes: {normal: Income:460.100:Service}\n", "C-0001: billing_class"},
-		{"unknown billing class", strings.Replace(valid, "name: House", "name: House\n    billing_class: absent", 1) + "billing_classes: {normal: Income:460.100:Service}\n", "billing_class \"absent\""},
-		{"non-water revenue", valid + "billing_classes: {normal: Income:421.000:Other}\n", "Income:460.xxx or Income:470.xxx"},
-		{"undeclared CPUC branch", valid + "billing_classes: {metered: Income:470.100:Metered}\n", "not in the CPUC chart"},
+		{"old class map", valid + "billing_classes: {normal: Income:460.100:Service}\n", "move billing_classes from registry.yaml to the top level of wat.yaml"},
+		{"class without config", strings.Replace(valid, "name: House", "name: House\n    billing_class: absent", 1), "billing_class \"absent\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := decodeRegistry([]byte(tc.text), chart)
+			_, err := decodeRegistry([]byte(tc.text), chart, nil)
 			require.ErrorContains(t, err, tc.message)
 		})
 	}
@@ -191,10 +189,10 @@ services:
 		`"2023-03-31": 1.5`, `"2023-03-31": 2, "2023-03-31": 3`,
 	} {
 		data := strings.Replace(valid, "name: House", "name: House\n    billing_start: \"2021-01-01\"\n    billing_shares: {"+invalid+"}", 1)
-		_, err := decodeRegistry([]byte(data), chart)
+		_, err := decodeRegistry([]byte(data), chart, nil)
 		require.Error(t, err, invalid)
 	}
-	registry, err := decodeRegistry([]byte(valid), chart)
+	registry, err := decodeRegistry([]byte(valid), chart, nil)
 	require.NoError(t, err)
 	next := registry.Services[0]
 	next.ID = "S-0002"
@@ -202,14 +200,14 @@ services:
 	next.ServiceFrom = "2021-06-30"
 	next.ServiceThrough = nil
 	registry.Services = append(registry.Services, next)
-	require.ErrorContains(t, registry.validate(chart), "overlaps")
+	require.ErrorContains(t, registry.validate(chart, nil), "overlaps")
 	registry.Services[1].ServiceFrom = "2021-07-01"
-	require.NoError(t, registry.validate(chart), "a new account may start the day after the old one closes")
+	require.NoError(t, registry.validate(chart, nil), "a new account may start the day after the old one closes")
 	registry.Services[1].ReceivableAccount = registry.Services[0].ReceivableAccount + ":Child"
-	require.ErrorContains(t, registry.validate(chart), "overlaps ownership")
+	require.ErrorContains(t, registry.validate(chart, nil), "overlaps ownership")
 	registry.Services = registry.Services[:1]
 	registry.Accounts = append(registry.Accounts, registry.Accounts[0])
-	require.ErrorContains(t, registry.validate(chart), "duplicate registry ID")
+	require.ErrorContains(t, registry.validate(chart, nil), "duplicate registry ID")
 	registry.Accounts[1].ID = "A-0002"
 	_, err = registry.Account("Example Account")
 	require.ErrorContains(t, err, "matches 2")

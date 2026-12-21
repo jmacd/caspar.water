@@ -35,7 +35,7 @@ func recognitionFixture(t *testing.T) (*Books, string) {
 	require.NoError(t, os.WriteFile(b.Config.ChartDefs[0], []byte(chart), 0600))
 	config := read(t, b.Config.configPath)
 	for _, name := range []string{testTaxAsset, testTaxExpense, testTaxLiability, testInsuranceAsset, "Expense:684.000:Insurance:General"} {
-		config = strings.Replace(config, "accounts:\n", "accounts:\n  - "+name+"\n", 1)
+		config = strings.Replace(config, "ledger_accounts:\n", "ledger_accounts:\n  - "+name+"\n", 1)
 	}
 	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)

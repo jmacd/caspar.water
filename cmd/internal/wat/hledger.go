@@ -133,7 +133,7 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 	var registry *AccountRegistry
 	var registryState fileState
 	if cfg.AccountRegistry {
-		registry, registryState, err = loadAccountRegistry(cfg.Registry, chart)
+		registry, registryState, err = loadAccountRegistry(cfg, chart)
 		if err != nil {
 			return nil, err
 		}

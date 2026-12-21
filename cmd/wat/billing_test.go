@@ -26,7 +26,7 @@ func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
 	}
 	dir := t.TempDir()
 	config := filepath.Join(dir, "wat.yaml")
-	require.NoError(t, os.WriteFile(config, []byte("version: 3\nname: Test\nchart_defs: [chart.yaml]\naccounts: [Equity:218.000:Owner]\n"), 0600))
+	require.NoError(t, os.WriteFile(config, []byte("version: 3\nname: Test\nchart_defs: [chart.yaml]\nledger_accounts: [Equity:218.000:Owner]\n"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "chart.yaml"), []byte(testAccountChart), 0600))
 	run := func(args ...string) (string, error) {
 		c := command()
@@ -75,7 +75,7 @@ func TestBillingReviewWithPolicy(t *testing.T) {
 	require.NoError(t, os.WriteFile(config, []byte(`version: 3
 name: Test
 chart_defs: [chart.yaml]
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Expense:684.000:Insurance
   - Expense:684.001:Nonutility
@@ -158,7 +158,7 @@ func TestBillingConfigSplitAndOverride(t *testing.T) {
 	const base = `version: 3
 name: Test
 chart_defs: [chart.yaml]
-accounts:
+ledger_accounts:
   - Expense:615.000:Power
   - Expense:615.001:Other
   - Equity:218.000:Owner
@@ -266,21 +266,27 @@ accounts:
 	require.Equal(t, 1, strings.Count(string(after), "account Expense:615.001:Other\n"))
 }
 
-func TestBillingRegistryClasses(t *testing.T) {
+func TestBillingConfigClasses(t *testing.T) {
 	if _, err := exec.LookPath("hledger"); err != nil {
 		t.Skip("requires hledger")
 	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	config := filepath.Join(root, "wat.yaml")
-	require.NoError(t, os.WriteFile(config, []byte(`version: 3
+	const settings = `version: 3
 name: Test
 account_registry: true
 chart_defs: [chart.yaml]
-accounts: [Equity:218.000:Owner]
+ledger_accounts: [Equity:218.000:Owner]
 billable_expenses: [Expense:615.000:Power]
 billing: {bill_from: 2021-12}
-`), 0600))
+`
+	const classes = `billing_classes:
+  normal: Income:460.100:Service
+  commercial: Income:460.200:Commercial
+  metered_normal: Income:470.100:Metered
+`
+	require.NoError(t, os.WriteFile(config, []byte(settings+classes), 0600))
 	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"141\"\n      name: Account-Receivables\n  Equity:", 1) + `  Expense:
     - number: "615"
       name: Power
@@ -290,15 +296,12 @@ billing: {bill_from: 2021-12}
     - {number: "470.1", name: Metered-Units}
 `
 	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "registry.yaml"), []byte(`version: 2
-billing_classes:
-  normal: Income:460.100:Service
-  commercial: Income:460.200:Commercial
-  metered_normal: Income:470.100:Metered
+	registryPath := filepath.Join(root, "registry.yaml")
+	const empty = `version: 2
 accounts: []
 connections: []
 services: []
-`), 0600))
+`
 	run := func(args ...string) (string, error) {
 		t.Helper()
 		c := command()
@@ -308,12 +311,21 @@ services: []
 		err := c.Execute()
 		return out.String(), err
 	}
-	_, err = run("payee", "add", "Journal")
-	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(registryPath, []byte(empty+classes), 0600))
+	_, err = run("check")
+	require.ErrorContains(t, err, "move billing_classes from registry.yaml to the top level of wat.yaml")
+	require.NoDirExists(t, filepath.Join(root, "books"))
+	require.NoError(t, os.WriteFile(registryPath, []byte(empty), 0600))
+	require.NoError(t, os.WriteFile(config, []byte(settings+classes+"  unknown: Income:470.200:Other\n"), 0600))
+	_, err = run("check")
+	require.ErrorContains(t, err, "not in the CPUC chart")
+	require.NoError(t, os.WriteFile(config, []byte(settings+classes), 0600))
 	_, err = run("account", "add", "--payee", "Example", "--address", "Example house")
 	require.NoError(t, err)
 	_, err = run("connection", "add", "--name", "Unclassified", "--address", "Example street")
 	require.ErrorContains(t, err, "billing_class")
+	_, err = run("connection", "add", "--name", "Unknown", "--address", "Example street", "--billing-class", "absent")
+	require.ErrorContains(t, err, "billing_class \"absent\"")
 	for _, row := range []struct{ name, class string }{
 		{"House A", "normal"}, {"House B", "normal"}, {"Shop", "commercial"}, {"Metered unit", "metered_normal"},
 	} {
@@ -338,9 +350,10 @@ services: []
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
 	token := billingReviewToken(t, out)
-	registryPath := filepath.Join(root, "registry.yaml")
 	registry, err := os.ReadFile(registryPath)
 	require.NoError(t, err)
+	require.NotContains(t, string(registry), "billing_classes:")
+	require.NotContains(t, string(registry), "Income:")
 	changed := strings.Replace(string(registry), "billing_class: commercial", `billing_class: commercial
     billing_shares:
       "2021-12-31": 2`, 1)
@@ -363,7 +376,7 @@ services: []
 	const overrides = "version: 1\nbill_from: 2021-12\nbillable_expenses: [Expense:615.000:Power]\n"
 	require.NoError(t, os.WriteFile(policy, []byte(overrides+"revenue_account: Income:460.100:Service\n"), 0600))
 	_, err = run(append(closeArgs, "--policy", policy)...)
-	require.ErrorContains(t, err, "registry billing_classes already define revenue")
+	require.ErrorContains(t, err, "wat.yaml billing_classes already define revenue")
 	require.NoError(t, os.WriteFile(policy, []byte(overrides), 0600))
 	out, err = run(append(closeArgs, "--policy", policy)...)
 	require.NoError(t, err)

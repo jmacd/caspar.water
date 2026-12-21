@@ -48,7 +48,7 @@ func addAccountDeclarations(t *testing.T, books *Books, text string) {
 
 func configureAccounts(t *testing.T, books *Books, accounts ...string) {
 	t.Helper()
-	books.Config.Accounts = append(books.Config.Accounts, accounts...)
+	books.Config.LedgerAccounts = append(books.Config.LedgerAccounts, accounts...)
 	require.NoError(t, prepareWorkspace(books.Config))
 }
 
@@ -87,7 +87,7 @@ func TestPostingAccountsRejectUnknownAndMismatchedCPUCNumbers(t *testing.T) {
 					Journal: filepath.Join(cfg.root, booksDirectory, bankJournalFilename(account)),
 				})
 			} else {
-				cfg.Accounts = append(cfg.Accounts, account)
+				cfg.LedgerAccounts = append(cfg.LedgerAccounts, account)
 			}
 			_, err := Open(cfg)
 			require.ErrorContains(t, err, tc.message)
@@ -301,7 +301,7 @@ accounts:
 	cfg := books.Config
 	cfg.ChartDefPaths = append(cfg.ChartDefPaths, "reference/supplemental.yaml")
 	cfg.ChartDefs = append(cfg.ChartDefs, path)
-	cfg.Accounts = append(cfg.Accounts, "Expense:999.000:Local-Supplement")
+	cfg.LedgerAccounts = append(cfg.LedgerAccounts, "Expense:999.000:Local-Supplement")
 	merged, err := Open(cfg)
 	require.NoError(t, err)
 	accounts, err := merged.PostingAccounts()

@@ -337,7 +337,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	b := accountFixture(t)
 	const liability = "Liability:241.000:Accrued"
 	path := b.Config.configPath
-	cfgText := strings.Replace(read(t, path), "accounts:\n", "accounts:\n  - "+liability+"\n  - Expense:615.001:Excluded\n", 1)
+	cfgText := strings.Replace(read(t, path), "ledger_accounts:\n", "ledger_accounts:\n  - "+liability+"\n  - Expense:615.001:Excluded\n", 1)
 	require.NoError(t, os.WriteFile(path, []byte(cfgText), 0600))
 	cfg, err := LoadConfig(path)
 	require.NoError(t, err)
@@ -681,19 +681,20 @@ func bindingFixture(t *testing.T) *Books {
 	b := accountFixture(t)
 	r, err := b.NewRegistryDraft()
 	require.NoError(t, err)
-	r.Registry.BillingClasses = map[string]string{"normal": serviceIncome}
 	r.Registry.Connections[0].BillingClass = "normal"
 	require.NoError(t, r.CloseService("S-0001", "2021-08-10"))
 	account, err := r.AddAccount("New resident", []string{"Example address"})
 	require.NoError(t, err)
 	_, err = r.OpenService(Service{Account: account, Connection: "C-0001", ServiceFrom: "2021-08-11"})
 	require.NoError(t, err)
-	_, err = r.Save()
+	registry, err := encodeRegistry(r.Registry)
 	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(b.Config.Registry, registry, 0600))
 	path := b.Config.configPath
 	config := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "", 1) + `
 evidence_version: 2
 billable_expenses: [Expense:615.000:Utility]
+billing_classes: {normal: Income:460.100:Service}
 billing: {bill_from: "2021-01"}
 `
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))

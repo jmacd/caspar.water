@@ -52,7 +52,7 @@ func TestStatementFlagAndCache(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(root, "books"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
 	for name, text := range map[string]string{
-		"wat.yaml":                 "version: 3\nname: Test\nchart_defs:\n  - reference/cpuc-u39w.yaml\naccounts:\n  - Equity:218.000:Owner\nbank_accounts:\n  - Bank:131.200:Checking\n",
+		"wat.yaml":                 "version: 3\nname: Test\nchart_defs:\n  - reference/cpuc-u39w.yaml\nledger_accounts:\n  - Equity:218.000:Owner\nbank_accounts:\n  - Bank:131.200:Checking\n",
 		"reference/cpuc-u39w.yaml": testAccountChart,
 		"books/manual.journal":     "",
 		"statement.pdf":            "%PDF-1.7\nsynthetic\n",
@@ -176,7 +176,7 @@ func TestCheckAndReports(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(workspace, "reference"), 0700))
 	for name, text := range map[string]string{
 		"wat.yaml": "version: 3\nname: Test\nchart_defs:\n" +
-			"  - reference/cpuc-u39w.yaml\naccounts:\n" +
+			"  - reference/cpuc-u39w.yaml\nledger_accounts:\n" +
 			"  - Equity:218.000:Owner\nbank_accounts:\n" +
 			"  - Bank:131.200:Checking\n",
 		"reference/cpuc-u39w.yaml": testAccountChart,

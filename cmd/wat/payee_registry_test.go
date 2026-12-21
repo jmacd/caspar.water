@@ -36,7 +36,7 @@ func TestCheckPrintsAllUndeclaredPayees(t *testing.T) {
 `
 	const payees = "version: 1\npayees:\n  - name: Power company\n    aliases: [POWER ONLINE]\n"
 	for name, text := range map[string]string{
-		"wat.yaml":   "version: 3\nname: Test\npayee_registry: true\nchart_defs: [chart.yaml]\naccounts: [Equity:218.000:Owner]\nbank_accounts: [Bank:131.200:Checking]\n",
+		"wat.yaml":   "version: 3\nname: Test\npayee_registry: true\nchart_defs: [chart.yaml]\nledger_accounts: [Equity:218.000:Owner]\nbank_accounts: [Bank:131.200:Checking]\n",
 		"chart.yaml": testAccountChart, "books/manual.journal": journal, "payees.yaml": payees,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
@@ -75,7 +75,7 @@ func TestPayeeRegistryCommandsAndCanonicalHistory(t *testing.T) {
 	}
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "books"), 0700))
-	config := "version: 3\nname: Test\nchart_defs: [chart.yaml]\naccounts: [Equity:218.000:Owner]\nbank_accounts: [Bank:131.200:Checking]\n"
+	config := "version: 3\nname: Test\nchart_defs: [chart.yaml]\nledger_accounts: [Equity:218.000:Owner]\nbank_accounts: [Bank:131.200:Checking]\n"
 	journal := "2021-01-01 POWER ONLINE | Original payment\n    Bank:131.200:Checking  $-10\n    Equity:218.000:Owner  $10\n"
 	for name, text := range map[string]string{
 		"wat.yaml": config, "chart.yaml": testAccountChart,

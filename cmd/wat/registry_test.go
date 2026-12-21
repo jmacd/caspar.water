@@ -21,7 +21,7 @@ func TestAccountCommandsDirectFileMilestone(t *testing.T) {
 	config := `version: 3
 name: Test utility
 chart_defs: [reference/chart.yaml]
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Income:460.100:Service
 bank_accounts:

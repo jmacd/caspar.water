@@ -261,7 +261,7 @@ func TestReadableFinalBillingRenameAndIssue(t *testing.T) {
 	require.NoError(t, d.ConfirmServiceBilling("S-0001", "2021-01-31", "2021-01-31", "Reviewed"))
 	y, err := encodeRegistry(d.Registry)
 	require.NoError(t, err)
-	r, err := decodeRegistry(y, b.chart)
+	r, err := decodeRegistry(y, b.chart, b.Config.BillingClasses)
 	require.NoError(t, err)
 	require.Equal(t, d.Registry.Services[0].FinalBilling, r.Services[0].FinalBilling)
 	_, err = d.Save()

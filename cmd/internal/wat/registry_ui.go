@@ -106,7 +106,7 @@ func (ui *terminal) registryForm(title string, form *tview.Form, draft *Registry
 		return
 	}
 	ui.accountSaveForm(title, form, func() (string, bool, error) {
-		registry, err := decodeRegistry(original, ui.books.chart)
+		registry, err := decodeRegistry(original, ui.books.chart, ui.books.Config.BillingClasses)
 		if err != nil {
 			return "", false, err
 		}
@@ -224,8 +224,8 @@ func (ui *terminal) connectionForm(id string) {
 		AddInputField("Connection name", name, 48, nil, func(text string) { name = text }).
 		AddInputField("Service address (; separates lines)", address, 60, nil, func(text string) { address = text }).
 		AddInputField("Billing start (YYYY-MM-DD; blank = not enrolled)", billingStart, 10, nil, func(text string) { billingStart = text })
-	if draft.Registry.BillingClasses != nil {
-		options := append([]string{"Select billing class"}, slices.Sorted(maps.Keys(draft.Registry.BillingClasses))...)
+	if classes := ui.books.Config.BillingClasses; classes != nil {
+		options := append([]string{"Select billing class"}, slices.Sorted(maps.Keys(classes))...)
 		form.AddDropDown("Billing class", options, max(0, slices.Index(options, class)), func(text string, i int) {
 			class = ""
 			if i > 0 {

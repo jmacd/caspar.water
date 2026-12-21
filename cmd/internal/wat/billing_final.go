@@ -78,16 +78,6 @@ func (m *moveAllocation) prorate(cents int64) error {
 	return err
 }
 
-func (p BillingSettings) revenueFor(r *AccountRegistry, connection, class string) string {
-	if r.BillingClasses != nil {
-		return r.BillingClasses[class]
-	}
-	if override, ok := p.ConnectionIncome[connection]; ok {
-		return override
-	}
-	return p.Revenue
-}
-
 func (b *Books) finalTerms(id string, spans []billingSpan) (finalAssessment, error) {
 	var f finalAssessment
 	if b.registry == nil || b.Config.Billing == nil {
@@ -108,7 +98,7 @@ func (b *Books) finalTerms(id string, spans []billingSpan) (finalAssessment, err
 	if _, err := parseBillingMonth(p.BillFrom); err != nil {
 		return f, fmt.Errorf("billing.bill_from: %w", err)
 	}
-	f.service, f.income = s, p.revenueFor(b.registry, c.ID, c.BillingClass)
+	f.service, f.income = s, p.revenueFor(b.Config.BillingClasses, c.ID, c.BillingClass)
 	f.span = billingSpan{max(s.ServiceFrom, c.BillingStart, p.BillFrom+"-01"), *s.ServiceThrough}
 	for _, prior := range spans {
 		if prior.last < f.span.last {

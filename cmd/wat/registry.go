@@ -165,7 +165,7 @@ func registryCommands(getBooks func() *wat.Books, getConfig func() wat.Config) [
 				nameFlag = "payee"
 				nameHelp = "account name (declared automatically from the registry)"
 			} else {
-				cmd.Flags().StringVar(&class, "billing-class", "", "undated class from registry billing_classes (required on add when enabled)")
+				cmd.Flags().StringVar(&class, "billing-class", "", "undated class from wat.yaml billing_classes (required on add when enabled)")
 				cmd.Flags().StringVar(&billingStart, "billing-start", "", "first inclusive billing cutoff date (YYYY-MM-DD); blank means not enrolled")
 			}
 			cmd.Flags().StringVar(&name, nameFlag, "", nameHelp)

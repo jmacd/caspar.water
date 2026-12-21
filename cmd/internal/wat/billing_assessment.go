@@ -21,6 +21,23 @@ type BillingSettings struct {
 	ConnectionIncome map[string]string `yaml:"revenue_by_connection,omitempty"`
 }
 
+func (p BillingSettings) checkClassConflict() error {
+	if p.Revenue != "" || len(p.ConnectionIncome) != 0 {
+		return fmt.Errorf("wat.yaml billing_classes already define revenue; remove revenue_account and revenue_by_connection from the billing settings or policy")
+	}
+	return nil
+}
+
+func (p BillingSettings) revenueFor(classes map[string]string, connection, class string) string {
+	if classes != nil {
+		return classes[class]
+	}
+	if override, ok := p.ConnectionIncome[connection]; ok {
+		return override
+	}
+	return p.Revenue
+}
+
 type billingPolicy struct {
 	BillingSettings `yaml:",inline"`
 	Version         int      `yaml:"version"`
@@ -123,11 +140,8 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 			seen[account] = list.name
 		}
 	}
-	if b.registry != nil && b.registry.BillingClasses != nil {
-		if p.Revenue != "" || len(p.ConnectionIncome) != 0 {
-			return fmt.Errorf("registry billing_classes already define revenue; remove revenue_account and revenue_by_connection from the billing settings or policy")
-		}
-		return nil
+	if b.Config.BillingClasses != nil {
+		return p.checkClassConflict()
 	}
 	validateRevenue := func(name string) error {
 		a, ok := parsePostingAccount(name)
@@ -138,7 +152,7 @@ func (b *Books) validateBillingPolicy(p billingPolicy, requireSettings bool) err
 		return err
 	}
 	if requireSettings && p.Revenue == "" {
-		return fmt.Errorf("no billing revenue defined: configure billing_classes in registry.yaml or supply a legacy revenue_account")
+		return fmt.Errorf("no billing revenue defined: configure billing_classes in wat.yaml or supply a legacy revenue_account")
 	}
 	if p.Revenue != "" {
 		if err := validateRevenue(p.Revenue); err != nil {
@@ -475,7 +489,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, finals map[
 		if s.ID == "" || share.cents == 0 {
 			continue
 		}
-		income := policy.revenueFor(b.registry, share.key, share.class)
+		income := policy.revenueFor(b.Config.BillingClasses, share.key, share.class)
 		if !slices.Contains(accounts, income) {
 			decls[income] = true
 			accounts = append(accounts, income)

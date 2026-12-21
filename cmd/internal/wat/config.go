@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,8 +37,9 @@ const maxStatementTransactionPromptLength = 4000
 type Config struct {
 	Version                int                     `yaml:"version"`
 	Name                   string                  `yaml:"name"`
-	Accounts               []string                `yaml:"accounts"`
+	LedgerAccounts         []string                `yaml:"ledger_accounts"`
 	BillableExpenses       []string                `yaml:"billable_expenses,omitempty"`
+	BillingClasses         map[string]string       `yaml:"billing_classes,omitempty"`
 	Billing                *BillingSettings        `yaml:"billing,omitempty"`
 	BillingChecks          *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
 	EvidenceVersion        int                     `yaml:"evidence_version,omitempty"`
@@ -112,9 +115,17 @@ func LoadConfig(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	var doc struct {
+		Config      `yaml:",inline"`
+		OldAccounts yaml.Node `yaml:"accounts"`
+	}
+	if err := decoder.Decode(&doc); err != nil {
 		return cfg, fmt.Errorf("decode configuration: %w", err)
 	}
+	if doc.OldAccounts.Kind != 0 {
+		return cfg, fmt.Errorf("%s: rename the top-level accounts key to ledger_accounts; leave accounts in registry.yaml and the reference chart unchanged", path)
+	}
+	cfg = doc.Config
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return cfg, fmt.Errorf("configuration must contain exactly one YAML document")
@@ -257,11 +268,11 @@ func LoadConfig(path string) (Config, error) {
 		}
 		journals[journal] = true
 	}
-	for index, name := range cfg.Accounts {
+	for index, name := range cfg.LedgerAccounts {
 		account, valid := parsePostingAccount(name)
 		if !valid || account.Category == "Bank" {
 			return cfg, fmt.Errorf(
-				"accounts[%d] %q must use Asset, Equity, Liability, Expense, or "+
+				"ledger_accounts[%d] %q must use Asset, Equity, Liability, Expense, or "+
 					"Income:xxx.yyy:local-name",
 				index,
 				name,
@@ -278,7 +289,7 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("billable_expenses[%d] must be an exact Expense:xxx.yyy:local-name account: %q", i, name)
 		}
 		if accounts[name] {
-			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across accounts and billable_expenses", name)
+			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across ledger_accounts and billable_expenses", name)
 		}
 		accounts[name] = true
 	}
@@ -335,6 +346,9 @@ func LoadConfig(path string) (Config, error) {
 			}
 		}
 	}
+	if err := cfg.validateBillingClasses(); err != nil {
+		return cfg, err
+	}
 	if err := cfg.validateRecognitionRules(); err != nil {
 		return cfg, err
 	}
@@ -344,14 +358,43 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
+func (c Config) validateBillingClasses() error {
+	if c.BillingClasses == nil {
+		return nil
+	}
+	if !c.AccountRegistry {
+		return fmt.Errorf("billing_classes requires account_registry: true")
+	}
+	if len(c.BillingClasses) == 0 {
+		return fmt.Errorf("billing_classes must define at least one class when present")
+	}
+	if c.Billing != nil {
+		if err := c.Billing.checkClassConflict(); err != nil {
+			return err
+		}
+	}
+	for _, class := range slices.Sorted(maps.Keys(c.BillingClasses)) {
+		name := c.BillingClasses[class]
+		if !localAccountPartPattern.MatchString(class) {
+			return fmt.Errorf("invalid billing class name %q", class)
+		}
+		account, ok := parsePostingAccount(name)
+		if !ok || account.Category != "Income" || !(strings.HasPrefix(account.Number, "460.") || strings.HasPrefix(account.Number, "470.")) {
+			return fmt.Errorf("billing class %q: expected an Income:460.xxx or Income:470.xxx posting account, got %q", class, name)
+		}
+	}
+	return nil
+}
+
 func (c Config) postingAccounts() []string {
-	accounts := append([]string(nil), c.Accounts...)
+	accounts := append([]string(nil), c.LedgerAccounts...)
 	accounts = append(accounts, c.BillableExpenses...)
 	seen := make(map[string]bool, len(accounts))
 	for _, account := range accounts {
 		seen[account] = true
 	}
-	for _, account := range c.registryAccounts {
+	// Keep class declarations before service accounts, in the same order as before migration.
+	for _, account := range append(slices.Sorted(maps.Values(c.BillingClasses)), c.registryAccounts...) {
 		if !seen[account] {
 			accounts = append(accounts, account)
 			seen[account] = true

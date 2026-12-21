@@ -42,7 +42,7 @@ func fixture(t *testing.T, journal string) (*Books, string) {
 name: Test Water
 chart_defs:
   - reference/cpuc-u39w.yaml
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Expense:615.000:Utility
   - Income:421.000:Misc
@@ -98,6 +98,17 @@ func addBankAccount(t *testing.T, books *Books, account string) BankAccountConfi
 	return bank
 }
 
+func TestConfigRejectsOldAccountsKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wat.yaml")
+	for _, extra := range []string{"", "ledger_accounts: [Equity:218.000:Owner]\n"} {
+		text := "version: 3\nname: Water\naccounts: [Expense:615.000:Electricity]\n" + extra
+		require.NoError(t, os.WriteFile(path, []byte(text), 0600))
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "rename the top-level accounts key to ledger_accounts")
+		require.Equal(t, text, read(t, path))
+	}
+}
+
 func TestConfig(t *testing.T) {
 	base := "version: 3\nname: Water\n"
 	for _, tc := range []struct {
@@ -116,7 +127,7 @@ func TestConfig(t *testing.T) {
 		{name: "empty charts", yaml: base + "chart_defs: []\n"},
 		{name: "duplicate chart", yaml: base + "chart_defs:\n  - reference/chart.yaml\n  - reference/./chart.yaml\n"},
 		{name: "chart conflicts with manual journal", yaml: base + "chart_defs:\n  - books/manual.journal\n"},
-		{name: "ordinary account", yaml: base + "accounts:\n  - Expense:615.000:Electricity\n", valid: true},
+		{name: "ordinary account", yaml: base + "ledger_accounts:\n  - Expense:615.000:Electricity\n", valid: true},
 		{name: "unknown", yaml: base + "typo: true\n"},
 		{name: "obsolete path", yaml: base + "journal: books/books.journal\n"},
 		{name: "bank account", yaml: base + "bank_accounts:\n  - Bank:131.200:SBMC:1234\n", valid: true},
@@ -135,9 +146,13 @@ func TestConfig(t *testing.T) {
 		{name: "blank transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: ' '\n"},
 		{name: "duplicate transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: First\n    - payee: Feiner Fixings\n      prompt: Second\n"},
 		{name: "oversized transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: " + strings.Repeat("x", maxStatementTransactionPromptLength+1) + "\n"},
-		{name: "duplicate account", yaml: base + "accounts:\n  - Expense:615.000:Electricity\n  - Expense:615.000:Electricity\n"},
+		{name: "duplicate account", yaml: base + "ledger_accounts:\n  - Expense:615.000:Electricity\n  - Expense:615.000:Electricity\n"},
 		{name: "billable list alone", yaml: base + "billable_expenses: [Expense:615.000:Electricity]\n", valid: true},
-		{name: "duplicate across account lists", yaml: base + "accounts: [Expense:615.000:Electricity]\nbillable_expenses: [Expense:615.000:Electricity]\n"},
+		{name: "empty classes", yaml: base + "account_registry: true\nbilling_classes: {}\n"},
+		{name: "classes without registry", yaml: base + "billing_classes: {normal: Income:460.100:Service}\n"},
+		{name: "non-water revenue", yaml: base + "account_registry: true\nbilling_classes: {normal: Income:421.000:Other}\n"},
+		{name: "competing revenue settings", yaml: base + "account_registry: true\nbilling_classes: {normal: Income:460.100:Service}\nbilling: {revenue_account: Income:460.100:Service}\n"},
+		{name: "duplicate across account lists", yaml: base + "ledger_accounts: [Expense:615.000:Electricity]\nbillable_expenses: [Expense:615.000:Electricity]\n"},
 		{name: "duplicate billable", yaml: base + "billable_expenses: [Expense:615.000:Electricity, Expense:615.000:Electricity]\n"},
 		{name: "billable asset", yaml: base + "billable_expenses: [Asset:174.001:Prepaid:Insurance]\n"},
 		{name: "billable pattern", yaml: base + "billable_expenses: ['Expense:615.000:*']\n"},
@@ -152,8 +167,8 @@ func TestConfig(t *testing.T) {
 		{name: "multiline bank account", yaml: base + "bank_accounts:\n  - \"Bank:131.200:Checking\\nEquity:218.000:Owner\"\n"},
 		{name: "virtual bank account", yaml: base + "bank_accounts:\n  - '[Bank:131.200:Checking]'\n"},
 		{name: "bank mapping object", yaml: base + "bank_accounts:\n  - account: Bank:131.200:Checking\n"},
-		{name: "bank in ordinary accounts", yaml: base + "accounts:\n  - Bank:131.200:Checking\n"},
-		{name: "path separator", yaml: base + "accounts:\n  - Expense:615.000:Power/Bill\n"},
+		{name: "bank in ordinary accounts", yaml: base + "ledger_accounts:\n  - Bank:131.200:Checking\n"},
+		{name: "path separator", yaml: base + "ledger_accounts:\n  - Expense:615.000:Power/Bill\n"},
 		{name: "documents", yaml: base + "---\nname: other\n"},
 		{name: "version", yaml: strings.Replace(base, "version: 3", "version: 2", 1)},
 		{name: "missing name", yaml: strings.Replace(base, "name: Water\n", "", 1)},
@@ -283,7 +298,7 @@ func TestYearlyManualJournalWorkspace(t *testing.T) {
 name: Test Water
 chart_defs:
   - reference/cpuc-u39w.yaml
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Expense:615.000:Utility
 manual_journal: books/manual-2022.journal
