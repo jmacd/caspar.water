@@ -621,12 +621,13 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 	if err != nil {
 		return nil, err
 	}
-	snapshot := Draft{books: b, files: files, inputs: b.inputStates(), target: b.Config.ManualJournal}
+	snapshot := Draft{books: b, files: files, inputs: b.inputStates()}
 	snapshot.inputs[source.path] = source.state
 	s, spans, txs, err := b.billingInputs(d, true)
 	if err != nil {
 		return nil, err
 	}
+	snapshot.target = b.Config.journalAt(b.Config.assessmentJournal(), s.last)
 	finals, err := b.readFinals(txs, spans)
 	if err != nil {
 		return nil, err

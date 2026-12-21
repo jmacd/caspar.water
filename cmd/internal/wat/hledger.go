@@ -67,6 +67,10 @@ func (b *Books) transactions(journal string, options ...string) ([]journalTransa
 	if err != nil {
 		return nil, err
 	}
+	return decodeTransactions(output)
+}
+
+func decodeTransactions(output string) ([]journalTransaction, error) {
 	var transactions []journalTransaction
 	if err := json.Unmarshal([]byte(output), &transactions); err != nil {
 		return nil, fmt.Errorf("decode hledger transactions: %w", err)
@@ -174,6 +178,9 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		registry:               registry, registryState: registryState,
 		payeeRegistry: payeeRegistry, payeeRegistryState: payeeState,
 	}
+	if err := prepare(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.EvidenceVersion == readableEvidenceVersion {
 		if _, err := books.rawReconciliationCheckpoints(); err != nil {
 			return nil, fmt.Errorf("verify reconciliations: %w", err)
@@ -192,9 +199,6 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		if err := books.validateReadableRecords(txs, false); err != nil {
 			return nil, err
 		}
-	}
-	if err := prepare(cfg); err != nil {
-		return nil, err
 	}
 	if err := books.checkSyntax(cfg.Journal); err != nil {
 		return nil, err
@@ -223,11 +227,18 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 }
 
 func (b *Books) run(journal string, args ...string) (string, error) {
+	return b.runInput(journal, nil, args...)
+}
+
+func (b *Books) runInput(journal string, input []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	arguments := append([]string{"--no-conf", "--file", journal, "--color=no", "--pager=no"}, args...)
 	command := exec.CommandContext(ctx, b.binary, arguments...)
 	command.Dir = b.Config.root
+	if input != nil {
+		command.Stdin = bytes.NewReader(input)
+	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {

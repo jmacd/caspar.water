@@ -58,14 +58,14 @@ func (d *Draft) declarePayee(name string) (string, bool, error) {
 	if err != nil {
 		return backup, saved, err
 	}
-	state := d.files[b.Config.Payees]
 	if b.payeeRegistry != nil {
 		d.inputs[b.Config.PayeeRegistryFile] = b.payeeRegistryState
-		state = fileState{data: generatedPayees(b.Config), mode: 0600}
+		d.files[b.Config.Journal] = fileState{data: generatedMaster(b.Config), mode: 0600}
 	} else {
+		state := d.files[b.Config.Payees]
 		state.data = withPayeeDeclaration(state.data, name)
+		d.files[b.Config.Payees] = state
 	}
-	d.files[b.Config.Payees] = state
 	if err := d.unchanged(); err != nil {
 		return backup, saved, err
 	}

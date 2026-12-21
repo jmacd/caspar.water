@@ -268,8 +268,7 @@ func (b *Books) ReviewEvidenceCopy(destination string, create bool) (string, err
 	// Relocate only read paths used by hledger for independent verification.
 	copyBooks := *b
 	copyBooks.Config.root = dest
-	copyBooks.Config.Journal = filepath.Join(dest, booksDirectory, masterJournal)
-	copyBooks.Config.LocalAccounts = filepath.Join(dest, booksDirectory, accountsJournal)
+	copyBooks.Config.Journal = filepath.Join(dest, generatedDirectory, masterJournal)
 	want := maps.Clone(baseline)
 	for _, rel := range slices.Sorted(maps.Keys(p.changes)) {
 		data := p.changes[rel]

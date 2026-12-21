@@ -1084,7 +1084,11 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 	if !ok {
 		return nil, Entry{}, fmt.Errorf("statement bank account is no longer configured: %s", s.BankAccount)
 	}
-	draft, err := b.newDraft(bank.Journal)
+	date := s.Rows[index].Date
+	if !validServiceDate(date) {
+		return nil, Entry{}, fmt.Errorf("invalid statement booking date %q", date)
+	}
+	draft, err := b.newDraft(b.Config.journalAt(bank.Journal, date))
 	if err != nil {
 		return nil, Entry{}, err
 	}

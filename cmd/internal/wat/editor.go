@@ -222,6 +222,7 @@ func (d *Draft) previewText(text string, requireDetail bool) (err error) {
 	if err := d.unchanged(); err != nil {
 		return err
 	}
+	d.routeManual(tx.Date)
 	if err := d.validateBooks(d.proposedText(text), requireDetail); err != nil {
 		return fmt.Errorf("proposed books failed validation: %w", err)
 	}

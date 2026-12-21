@@ -161,7 +161,7 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, registry.Services, 2)
 	require.Equal(t, "C-0002", registry.Services[1].Connection)
-	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
+	require.Contains(t, read(t, books.Config.Journal), "Asset:141.000:Accounts:S-0002")
 }
 
 func TestAccountStatementKeepsAmountsBeforeLongDescriptions(t *testing.T) {
@@ -275,7 +275,7 @@ func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, registry.Accounts, 1)
 	require.Equal(t, "New Account", registry.Accounts[0].Payee)
-	require.Contains(t, read(t, books.Config.AccountPayees), "payee New Account\n")
+	require.Contains(t, read(t, books.Config.Journal), "payee New Account\n")
 	require.Empty(t, read(t, books.Config.Payees))
 	require.Empty(t, read(t, books.Config.ManualJournal))
 	require.NoError(t, books.Check())

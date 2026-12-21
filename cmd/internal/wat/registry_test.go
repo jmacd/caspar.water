@@ -218,8 +218,8 @@ func TestAccountSetupSavesOnlyRegistryAndDerivedDeclarations(t *testing.T) {
 	registryBytes := read(t, books.Config.Registry)
 	require.Empty(t, read(t, books.Config.ManualJournal))
 	require.Empty(t, read(t, books.Config.BankAccounts[0].Journal))
-	require.Contains(t, read(t, books.Config.LocalAccounts), "account Asset:141.000:Accounts:S-0001")
-	require.Contains(t, read(t, books.Config.AccountPayees), "payee Example Account\n")
+	require.Contains(t, read(t, books.Config.Journal), "account Asset:141.000:Accounts:S-0001")
+	require.Contains(t, read(t, books.Config.Journal), "payee Example Account\n")
 	require.NotContains(t, read(t, books.Config.Payees), "Example Account")
 	require.NoError(t, books.Check())
 	require.ErrorContains(t, InitAccountRegistry(books.Config), "will not overwrite")
@@ -245,14 +245,13 @@ func TestAccountSetupSavesOnlyRegistryAndDerivedDeclarations(t *testing.T) {
 	require.Equal(t, "Example Account", registry.Accounts[0].Payee)
 
 	// Rebuildable declarations may lag an authoritative registry save after interruption.
-	require.NoError(t, os.WriteFile(books.Config.LocalAccounts, []byte("commodity $\n"), 0600))
-	require.NoError(t, os.Remove(books.Config.AccountPayees))
+	require.NoError(t, os.WriteFile(books.Config.Journal, []byte(generatedHeader+"commodity $\n"), 0600))
 	cfg, err := LoadConfig(books.Config.configPath)
 	require.NoError(t, err)
 	reopened, err := Open(cfg)
 	require.NoError(t, err)
-	require.Contains(t, read(t, reopened.Config.LocalAccounts), "Asset:141.000:Accounts:S-0001")
-	require.Contains(t, read(t, reopened.Config.AccountPayees), "payee Example Account\n")
+	require.Contains(t, read(t, reopened.Config.Journal), "Asset:141.000:Accounts:S-0001")
+	require.Contains(t, read(t, reopened.Config.Journal), "payee Example Account\n")
 	require.NotContains(t, read(t, reopened.Config.Payees), "Example Account")
 	require.NoError(t, reopened.Check())
 	registry, err = reopened.ReadAccountRegistry()
@@ -272,7 +271,7 @@ func TestAccountDeclarationsFollowRegistryWithoutEditingManualPayees(t *testing.
 	}
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(read(t, books.Config.AccountPayees), "payee Electric company\n"))
+	require.Equal(t, 1, strings.Count(read(t, books.Config.Journal), "payee Electric company\n"))
 	payees, err := books.declaredPayees()
 	require.NoError(t, err)
 	require.Contains(t, payees, "Electric company", "an account may share a name with a manually declared counterparty")
@@ -414,16 +413,16 @@ func TestAccountRegistryRejectsInvalidAndStaleSaves(t *testing.T) {
 
 func TestAccountRegistryMissingOrSymlinkedNeverDisablesFeature(t *testing.T) {
 	books := accountFixture(t)
-	accounts := read(t, books.Config.LocalAccounts)
+	accounts := read(t, books.Config.Journal)
 	original := books.Config.Registry + ".original"
 	require.NoError(t, os.Rename(books.Config.Registry, original))
 	_, err := Open(books.Config)
 	require.ErrorContains(t, err, "account registry")
-	require.Equal(t, accounts, read(t, books.Config.LocalAccounts))
+	require.Equal(t, accounts, read(t, books.Config.Journal))
 	require.NoError(t, os.Symlink(original, books.Config.Registry))
 	_, err = Open(books.Config)
 	require.ErrorContains(t, err, "nonsymlink")
-	require.Equal(t, accounts, read(t, books.Config.LocalAccounts))
+	require.Equal(t, accounts, read(t, books.Config.Journal))
 }
 
 func TestPayeeDeclarationIsSeparateFromAccountSave(t *testing.T) {
@@ -560,8 +559,8 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	require.NoError(t, b.Check())
-	require.Contains(t, read(t, cfg.LocalAccounts), "account "+oldAR+"\n")
-	require.NotContains(t, read(t, cfg.LocalAccounts), "account Asset:141.000:Accounts:S-0001\n")
+	require.Contains(t, read(t, cfg.Journal), "account "+oldAR+"\n")
+	require.NotContains(t, read(t, cfg.Journal), "account Asset:141.000:Accounts:S-0001\n")
 	report, err := b.AccountReport("account", "A-0001", "", "2021-01-31")
 	require.NoError(t, err)
 	for _, line := range []string{"Account: A-0001", "Connection: C-0001", "Service statement: S-0001", "receivable: " + oldAR} {

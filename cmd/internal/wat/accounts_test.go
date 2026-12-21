@@ -42,7 +42,7 @@ func TestPostingAccountShape(t *testing.T) {
 
 func addAccountDeclarations(t *testing.T, books *Books, text string) {
 	t.Helper()
-	path := filepath.Join(books.Config.root, "books", "accounts.journal")
+	path := books.Config.Journal
 	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+text), 0600))
 }
 

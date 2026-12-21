@@ -213,7 +213,7 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 		return "", fmt.Errorf("declare the Journal payee before applying a billing cutoff")
 	}
 	data := snapshot.proposedText(text)
-	backup, _, err := saveSingleFile(snapshot.target, snapshot.files[snapshot.target], data, snapshot.unchanged, func() error {
+	backup, _, err := snapshot.saveJournal(data, func() error {
 		return snapshot.withProposedBooks(map[string][]byte{snapshot.target: data}, func(journal string) error {
 			if err := b.checkSyntax(journal); err != nil {
 				return err

@@ -877,19 +877,29 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	if !ok {
 		return fmt.Errorf("statement bank account is no longer configured: %s", statement.BankAccount)
 	}
-	journalLockPath := bank.Journal + ".wat-lock"
-	journalLock, err := os.OpenFile(journalLockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("acquire journal lock before Finish: %w", err)
+	// One statement can span two booking years. Protect every included
+	// journal for this bank, including prior years used by the opening balance.
+	if err := b.Config.checkYears(); err != nil {
+		return err
 	}
-	if err := journalLock.Close(); err != nil {
-		return errors.Join(err, os.Remove(journalLockPath))
-	}
-	defer func() {
-		if removeErr := os.Remove(journalLockPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			err = errors.Join(err, removeErr)
+	for _, path := range b.Config.writableJournals() {
+		if filepath.Base(path) != filepath.Base(bank.Journal) {
+			continue
 		}
-	}()
+		journalLockPath := path + ".wat-lock"
+		journalLock, err := os.OpenFile(journalLockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return fmt.Errorf("acquire journal lock before Finish: %w", err)
+		}
+		if err := journalLock.Close(); err != nil {
+			return errors.Join(err, os.Remove(journalLockPath))
+		}
+		defer func() {
+			if removeErr := os.Remove(journalLockPath); removeErr != nil && !os.IsNotExist(removeErr) {
+				err = errors.Join(err, removeErr)
+			}
+		}()
+	}
 	reconciliation, err := b.Reconciliation(statement)
 	if err != nil {
 		return err
@@ -988,6 +998,9 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("statement reconciliation is already finished")
 	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := b.Config.checkYears(); err != nil {
 		return err
 	}
 	if err := writePrivateJSON(path, checkpoint); err != nil {

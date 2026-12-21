@@ -147,6 +147,12 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 	if !paid {
 		return nil, fmt.Errorf("select an original bank payment with a credit to a configured bank account")
 	}
+	if b.Config.yearly() {
+		if !validServiceDate(source.Date) {
+			return nil, fmt.Errorf("invalid recognition payment date %q", source.Date)
+		}
+		d.target = b.Config.journalAt(b.Config.recognitionJournal(), source.Date)
+	}
 	digest, err := transactionDigest(*source)
 	if err != nil {
 		return nil, err
@@ -395,7 +401,7 @@ func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error)
 		}
 	}
 	data := d.proposedText(p.journal)
-	backup, _, err := saveSingleFile(d.target, d.files[d.target], data, d.unchanged, func() error {
+	backup, _, err := d.saveJournal(data, func() error {
 		return d.withProposedBooks(map[string][]byte{d.target: data}, func(journal string) error {
 			if err := d.books.checkSyntax(journal); err != nil {
 				return err

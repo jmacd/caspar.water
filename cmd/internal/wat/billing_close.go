@@ -12,42 +12,14 @@ import (
 )
 
 func verifyBillingWorkspace(cfg Config) error {
-	expected := map[string][]byte{cfg.Journal: generatedMaster(cfg), cfg.LocalAccounts: generatedAccounts(cfg)}
-	if cfg.AccountRegistry {
-		expected[cfg.AccountPayees] = generatedAccountPayees(cfg)
+	state, err := readNonsymlinkFileState(cfg.Journal, "billing workspace")
+	if err != nil {
+		return err
 	}
-	if cfg.PayeeRegistry {
-		expected[cfg.Payees] = generatedPayees(cfg)
-	}
-	for path, content := range expected {
-		state, err := readNonsymlinkFileState(path, "billing workspace")
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(state.data, content) {
-			continue
-		}
-		if path == cfg.LocalAccounts && sameAccountDeclarations(state.data, content) {
-			continue
-		}
-		return fmt.Errorf("%s is stale; open Wat normally to refresh the workspace before reviewing billing", path)
+	if !bytes.Equal(state.data, generatedMaster(cfg)) {
+		return fmt.Errorf("%s is stale; open Wat normally to refresh the workspace before reviewing billing", cfg.Journal)
 	}
 	return nil
-}
-
-// Moving an account between the two config lists can reorder declarations
-// without changing the books. Read-only billing must not rewrite them.
-func sameAccountDeclarations(actual, expected []byte) bool {
-	const prefix = generatedHeader + "commodity $\n"
-	a, okA := strings.CutPrefix(string(actual), prefix)
-	b, okB := strings.CutPrefix(string(expected), prefix)
-	if !okA || !okB {
-		return false
-	}
-	lines := func(text string) []string {
-		return slices.Sorted(strings.SplitAfterSeq(text, "\n"))
-	}
-	return slices.Equal(lines(a), lines(b))
 }
 
 type billingRollforward struct {

@@ -83,7 +83,7 @@ bank_accounts:
 	manualPayees, err := os.ReadFile(payeesPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(manualPayees), "Example Account")
-	accountPayees, err := os.ReadFile(filepath.Join(root, "books", "account-payees.journal"))
+	accountPayees, err := os.ReadFile(filepath.Join(root, "generated", "books.journal"))
 	require.NoError(t, err)
 	require.Contains(t, string(accountPayees), "payee Example Account\n")
 	for _, args := range [][]string{

@@ -116,10 +116,12 @@ func (b *Books) recognitionPaymentChange(id string, saved, current journalTransa
 	return fmt.Errorf("recognition payment source %s changed (%s)\n%s", id, strings.Join(changes, ", "), detail)
 }
 
-const sourceHeader = "; Expected payment sources for recognition. Evidence only: do not include in the books.\ninclude books/accounts.journal\n"
+const sourceNotice = "; Expected payment sources for recognition. Evidence only: do not include in the books.\n"
 
-// Parse with only the generated declarations; do not let an evidence journal
-// import the live payments and thereby compare a transaction with itself.
+// hledger inherits the Bank type tag onto payment postings. Keep the same
+// two-line preamble length so saved source locations remain exact.
+const sourceHeader = "commodity $  ; Recognition evidence only. Do not include in the books.\n" + bankDeclaration
+
 func (b *Books) recognitionEvidence() (map[string]journalTransaction, *fileState, error) {
 	path := filepath.Join(b.Config.root, recognitionSourcesFile)
 	state, err := readNonsymlinkFileState(path, "recognition evidence")
@@ -129,33 +131,50 @@ func (b *Books) recognitionEvidence() (map[string]journalTransaction, *fileState
 	if err != nil {
 		return nil, nil, err
 	}
-	listing, err := b.run(path, "files")
-	if err != nil {
-		return nil, nil, err
+	records, err := b.parseRecognitionSources(state.data)
+	return records, &state, err
+}
+
+// Replace the old declaration-only include in memory, preserving evidence
+// bytes and line numbers. Never include the master: it contains live payments.
+func (b *Books) parseRecognitionSources(data []byte) (map[string]journalTransaction, error) {
+	const oldHeader = sourceNotice + "include books/accounts.journal\n"
+	if rest, ok := bytes.CutPrefix(data, []byte(oldHeader)); ok {
+		data = append([]byte(sourceHeader), rest...)
 	}
-	files := strings.Split(strings.TrimSpace(listing), "\n")
-	if len(files) != 2 || !slices.Contains(files, b.Config.LocalAccounts) || !slices.Contains(files, path) {
-		return nil, nil, fmt.Errorf("%s must include only books/accounts.journal", recognitionSourcesFile)
-	}
-	txs, err := b.transactions(path)
+	listing, err := b.runInput("-", data, "files")
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("%s: %w", recognitionSourcesFile, err)
+	}
+	if strings.TrimSpace(listing) != "-" {
+		return nil, fmt.Errorf("%s must not include other journals", recognitionSourcesFile)
+	}
+	out, err := b.runInput("-", data, "print", "--output-format=json")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", recognitionSourcesFile, err)
+	}
+	txs, err := decodeTransactions(out)
+	if err != nil {
+		return nil, err
 	}
 	all := map[string]journalTransaction{}
 	for _, tx := range txs {
 		id, err := transactionID(tx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if b.transactionFile(tx) != path {
-			return nil, nil, fmt.Errorf("recognition evidence %s did not originate in %s", id, path)
+		if len(tx.Source) != 2 || tx.Source[0].Name != "-" || tx.Source[1].Name != "-" {
+			return nil, fmt.Errorf("recognition evidence %s did not originate in %s", id, recognitionSourcesFile)
+		}
+		for i := range tx.Source {
+			tx.Source[i].Name = filepath.Join(b.Config.root, recognitionSourcesFile)
 		}
 		if _, dup := all[id]; dup {
-			return nil, nil, fmt.Errorf("duplicate recognition evidence for %s", id)
+			return nil, fmt.Errorf("duplicate recognition evidence for %s", id)
 		}
 		all[id] = tx
 	}
-	return all, &state, nil
+	return all, nil
 }
 
 func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling bool) error {
@@ -217,9 +236,7 @@ func (p *recognitionPlan) preserveSource() error {
 	validate := func() error {
 		return d.withProposedBooks(nil, func(journal string) error {
 			staged := *b
-			// withProposedBooks stages the master at books/books.journal.
 			staged.Config.root = filepath.Dir(filepath.Dir(journal))
-			staged.Config.LocalAccounts = filepath.Join(filepath.Dir(journal), accountsJournal)
 			if err := createExclusiveFile(filepath.Join(staged.Config.root, recognitionSourcesFile), proposed); err != nil {
 				return err
 			}

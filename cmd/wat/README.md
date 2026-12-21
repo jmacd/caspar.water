@@ -83,9 +83,9 @@ or financial activity are fabricated.
 version: 3
 name: Caspar Water
 chart_defs: [reference/cpuc-u39w.yaml]
-manual_journal: books/manual-2022.journal
+manual_journal: books/*/manual.journal
 historical_journals:
-  - books/manual-2021.journal
+  - books/capitalized.journal
 ledger_accounts:
   - Asset:151.000:Admin-Supplies
   - Expense:615.000:Electricity
@@ -104,21 +104,18 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
 - `reference/cpuc-u39w.yaml` is the manually maintained CPUC reference chart.
 - additional reference YAML files may be added to `chart_defs`; account numbers
   must remain unique across the merged definitions.
-- `books/accounts.journal` is generated from `accounts`, `billable_expenses`, `bank_accounts`, and
-  the enabled registry's service accounts and class revenue accounts.
-- `books/payees.journal` is an ordinary hledger journal containing native
-  `payee NAME` directives. With `payee_registry: true`, it is generated from
-  canonical names and aliases in `payees.yaml`; otherwise it remains manually
-  maintained and may include other declaration journals.
-- `books/account-payees.journal`, when the account registry is enabled, is generated
-  from account names in `registry.yaml`. Do not edit it or duplicate those
-  names in `books/payees.journal`.
-- `books/books.journal` is the generated hledger include file.
-- `manual_journal` names the active writable journal that receives ordinary
-  entries; it defaults to `books/manual.journal`.
-- `historical_journals` names fixed, read-only journals included in every check
-  and report. At year rollover, move the previous `manual_journal` path into
-  this list and configure a new active yearly file.
+- `generated/books.journal` is the only generated ledger file. It declares
+  accounts from `wat.yaml` and service roles from `registry.yaml`, declares
+  customer names and the names and aliases in `payees.yaml`, and includes
+  the transaction journals via relative paths under `../books/`.
+- With `payee_registry: false`, Wat includes the manually maintained
+  `books/payees.journal` instead of generating vendor declarations from YAML.
+  Keep that file and any declaration journals it includes.
+- `manual_journal: books/*/manual.journal` enables [yearly journals](#yearly-journals).
+  A literal path retains single-file operation (default `books/manual.journal`).
+- `historical_journals` lists additional files you maintain yourself. Wat
+  includes them in checks and reports but never creates, appends to or
+  revises them. They need not be historical.
 - `wat check` runs hledger's native `payees` check, so every transaction payee
   must be declared with a `payee` directive. Descriptions use native hledger
   syntax: a pipe and memo are optional, and without a pipe the entire
@@ -126,15 +123,58 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
   `PAYEE | MEMO`. `Journal` and `Deposit` are ordinary declared payees; neither
   requires special metadata. Wat additionally requires `Deposit` to have a
   `Bank:` posting and no `Expense:` posting.
-- each bank account receives a derived all-years journal, such as
-  `books/bank-sbmc-0000.journal`.
+- Each bank account has a derived journal name, such as `bank-sbmc-0000.journal`.
 - `sources/statements` holds Wat-managed statement sources and caches.
 - `registry.yaml`, when enabled, holds account/connection/service metadata.
 - `payees.yaml`, when enabled, holds canonical counterparty names and explicit aliases.
 - `sources/account-statements` holds immutable issued closing statements.
 
-Generated files carry a do-not-edit header and are refreshed when Wat opens the
-workspace. The generated account declarations include `commodity $` and declare
+### Moving to one generated master
+
+Run `wat check` once after upgrading. Point direct hledger commands at
+`generated/books.journal`. Read-only commands expect a prepared workspace
+and do not create the file. The master contains private names; keep it private
+even though Wat can rebuild it.
+
+Wat does not delete files from `books/`. After verifying the new master,
+you can archive the old `books.journal`, `accounts.journal` and
+`account-payees.journal` **if they carry Wat's generated header**. The same
+applies to `payees.journal` only with `payee_registry: true` and a generated
+header. Do not remove manual declarations or transaction journals.
+
+### Yearly journals
+
+With `manual_journal: books/*/manual.journal`, Wat looks in four-digit year
+directories for these files only. It creates a missing directory or journal
+on the first save, never on preview. No annual configuration change is needed.
+
+| File under `books/YYYY/` | Which year? |
+| --- | --- |
+| `manual.journal` | Transaction date for ordinary entries |
+| `statements.journal` | Cutoff date for the entire billing batch, or move-out date for a binding final assessment |
+| `synthetic.journal` | Payment date for the entire insurance or property-tax schedule, even if coverage crosses New Year |
+| `bank-*.journal` | Each row's booking date, using the existing filename for that configured bank |
+
+A bank statement spanning December and January still has one reconciliation.
+Wat includes both years in `generated/books.journal`. Files such as
+`books/capitalized.journal` stay where they are, listed in `historical_journals`.
+
+**Switching by hand:** Stop Wat, back up the workspace and note balances.
+Move transactions rather than copying them. Keep each entry intact, including
+its ID, dates, comments and bank-row tags. Keep each cutoff marker and its
+expense evidence with the assessments. Do not split a recognition schedule
+or move `recognition-sources.journal`, statement sources or reconciliation
+checkpoints. Set `manual_journal` to the new pattern and list only extra
+read-only inputs in `historical_journals`. Wat refuses to silently omit
+nonempty journals from the old flat layout. Run `wat check` to rebuild the
+master and compare balances. No rebilling or regeneration of schedules is needed.
+
+The previous `books/manual-*.journal` pattern still uses flat files:
+`manual-YYYY.journal`, `synthetic-YYYY.journal`, one `statements.journal`
+and one journal per bank. Wat does not move files when the setting changes.
+
+The master carries a do-not-edit header and is refreshed when Wat opens the
+workspace. Its account declarations include `commodity $` and declare
 the `Bank` hierarchy as hledger Asset type. Writable journals are created when
 missing and remain ordinary plain-text hledger files. All workspace files and
 directories must be nonsymlink paths. Unknown configuration keys and additional
@@ -203,8 +243,8 @@ alias does not change the saved evidence or authorize a different transaction.
 
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
-canonical payee. Account names still come from `registry.yaml` and
-`books/account-payees.journal`; do not duplicate them in the payee registry. Aliases
+canonical payee. Customer names come from `registry.yaml`; do not duplicate
+them in the payee registry. Aliases
 cannot redirect an account name to a different canonical name.
 
 The journal browser and `wat history --search "POWER ONLINE"` show canonical
@@ -326,7 +366,7 @@ go run ./cmd/wat account --config wat/wat.yaml
 
 An **account** in the registry identifies the responsible party. Its name and billing address are
 maintained in `registry.yaml`; Wat generates native hledger payee declarations
-in `books/account-payees.journal` and includes that file automatically. Names are
+in `generated/books.journal`. Names are
 generated for all retained accounts, not just those with open service.
 A **connection** is the physical service point. A **service** links the two
 for an explicit date range. IDs are stable (`A-0001`, `C-0001`, `S-0001`);
@@ -418,11 +458,11 @@ issued statements. Update ID arguments in scripts, including
 billing policies. The old registry schema, CLI names and selectors are not aliases.
 
 Reopen with `wat account list`, `wat connection list` and `wat service list`
-to verify the links and refresh generated files. `wat accounts` (plural)
+to verify the links and refresh the generated master. `wat accounts` (plural)
 still lists *ledger posting accounts*. Run `wat check` and compare
 `wat service statement S-0001 --as-of YYYY-MM-DD` to the pre-edit balance
-at the same date. The new generated `books/account-payees.journal` replaces
-the old master include of `books/customers.journal`; do not rename a transaction
+at the same date. The master declares account names directly instead of
+including `books/customers.journal`; do not rename a transaction
 journal. Previously issued statements remain in their original directories.
 
 #### Connection billing classes
@@ -536,12 +576,12 @@ account after reviewing its history. Optional `--credit ACCOUNT` and
 CPUC `233`. These options do not choose a prepayment policy or post money.
 Distinct service accounts cannot own overlapping ledger account subtrees.
 Declarations are generated from configured accounts and the registry together;
-do not edit `books/accounts.journal`.
+do not edit `generated/books.journal`.
 
 In the TUI, choose **Accounts / services (a)** for setup, edits, and
 reports. Address inputs use semicolons to separate address lines. Each F2 saves
 one authoritative file immediately. Cancelling a later step does not undo an
-earlier registry save. Registry saves refresh the derived account and account
+earlier registry save. Registry saves refresh the master account and payee
 declarations without editing `books/payees.journal`. Missing or outdated
 generated declarations are also rebuilt when Wat opens the workspace;
 if that refresh fails, Wat reports that metadata was saved and blocks further
@@ -752,8 +792,9 @@ add `--output /private/path/2021-12.journal` to create a new file outside
 the workspace. To **book** the proposed charges, repeat the same command with
 `--apply TOKEN`, using the review token from the preview. Do not apply a
 hypothetical gross charge on top of one already billed. Apply writes the
-reviewed entries and a posting-free `Journal` transaction to the active manual
-journal in one save, with a recovery copy. The `Journal` payee must be declared.
+reviewed entries and a posting-free `Journal` transaction in one save with a
+recovery copy, to the cutoff year's `statements.journal` in the
+[year-directory layout](#yearly-journals).
 An externally generated journal deliberately included in the books also counts
 as applied; do not both include it and apply it.
 
@@ -1179,8 +1220,8 @@ test ! -e /private/restores/wat-0001 &&
 Verify the restored file inventory and contents against the stopped snapshot
 **before** starting Wat. Missing writable journals would otherwise be recreated
 empty. Use a new directory, retain the original, and never mix registry,
-journals or checkpoints from different snapshots. Only `books/accounts.journal`
-and `books/books.journal` are regenerated declarations; other files are not
+journals or checkpoints from different snapshots. Only `generated/books.journal`
+is regenerated from the workspace; other files are not
 reconstructed at startup.
 
 From the application checkout, open the copy explicitly:
@@ -1190,7 +1231,7 @@ go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml check
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml account list
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service settle S-0001 --as-of 2026-11-18
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service statement S-0001 --as-of 2026-11-18
-hledger --no-conf -f /private/restores/wat-0001/books/books.journal balance
+hledger --no-conf -f /private/restores/wat-0001/generated/books.journal balance
 ```
 
 Use the same account IDs and as-of dates as the pre-backup comparison. Confirm
@@ -1348,7 +1389,7 @@ listings and mapping choices.
 
 Local posting accounts in `wat.yaml` use
 `Category:xxx.yyy:LocalName[:MoreNames...]`. Wat materializes them as these
-declarations in generated `books/accounts.journal`:
+declarations in `generated/books.journal`:
 
 ```journal
 account Bank  ; type: A
@@ -1750,9 +1791,9 @@ wat spread TRANSACTION-ID --posting 2 --coverage 2023-11
 
 CLI preview is read-only; `--method` remains an explicit override. Existing
 schedules retain their recorded accounting method. Add `--apply REVIEW-TOKEN` to the same command,
-and `--acknowledge` only if you have reviewed warnings. Applying writes the
-linked schedule to the active manual journal in one save with a recovery
-copy. An already-applied schedule is displayed, not duplicated. Missing or
+and `--acknowledge` only if you have reviewed warnings. In the
+[year-directory layout](#yearly-journals), the target is the payment year's
+`synthetic.journal`. An already-applied schedule is displayed, not duplicated. Missing or
 changed entries in a partially present schedule require manual reconciliation.
 The source bank evidence, expense billing policy and prior bills are unchanged.
 
@@ -1774,10 +1815,9 @@ the filter. Up/Down selects a row, Enter revises it, and Esc or `q` returns
 to the menu. These key instructions appear once in the footer rather than on
 every transaction.
 
-The configured `manual_journal` and the derived bank journals are writable
-sections. Configured `historical_journals` are fixed and read-only.
-Transactions are revised in the same source journal: ordinary entries stay in
-the active manual journal, and statement-derived entries stay in their bank journal.
+Configured manual and bank journals are writable; `historical_journals`
+are read-only. Revisions replace the entry in its original source journal,
+even if you correct a date. They never move an entry between years.
 Entries in other included journals remain read-only.
 Existing books are not migrated or changed just by opening this screen.
 Deletion and period closing are not implemented. A transaction becomes
@@ -1914,8 +1954,8 @@ with the original customer. The ledger account paths and amounts are unchanged.
 The journals remain usable directly:
 
 ```sh
-hledger -f wat/books/books.journal
-hledger-ui -f wat/books/books.journal
+hledger -f wat/generated/books.journal
+hledger-ui -f wat/generated/books.journal
 ```
 
 The structured revision workflow handles supported working entries. For

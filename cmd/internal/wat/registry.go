@@ -451,6 +451,9 @@ func (b *Books) checkInputs() error {
 	if b.registryError != nil {
 		return b.registryError
 	}
+	if err := b.Config.checkYears(); err != nil {
+		return err
+	}
 	return unchangedInputs(b.inputStates(), b.Config.ChartDefs)
 }
 
@@ -605,10 +608,7 @@ func (d *RegistryDraft) Save() (string, error) {
 	cfg.registryAccounts = d.Registry.accounts()
 	cfg.registryPayees = d.Registry.payees()
 	validate := func() error {
-		return d.draft.withProposedBooks(map[string][]byte{
-			cfg.LocalAccounts: generatedAccounts(cfg),
-			cfg.AccountPayees: generatedAccountPayees(cfg),
-		}, func(journal string) error {
+		return d.draft.withProposedBooks(map[string][]byte{cfg.Journal: generatedMaster(cfg)}, func(journal string) error {
 			// Metadata saves retain structural checks, not unrelated historical-entry audits.
 			if err := b.checkSyntax(journal); err != nil {
 				return err
@@ -675,7 +675,7 @@ func (d *RegistryDraft) Save() (string, error) {
 	b.registry = candidate
 	b.Config.registryAccounts = cfg.registryAccounts
 	b.Config.registryPayees = cfg.registryPayees
-	if generationErr := writeGeneratedDeclarations(cfg); generationErr != nil {
+	if generationErr := writeMaster(cfg); generationErr != nil {
 		b.registryError = fmt.Errorf("registry saved, but declaration generation failed; restart Wat to regenerate before continuing: %w", generationErr)
 		err = errors.Join(err, b.registryError)
 	}

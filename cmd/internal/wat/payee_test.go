@@ -76,7 +76,7 @@ func TestDeclarePayeeInPlaceDoesNotPostUntilSecondSave(t *testing.T) {
 	frame := key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "UNSAVED")
 	require.Contains(t, frame.text, e.Payee)
-	require.Contains(t, read(t, b.Config.Payees), "payee New supplier")
+	require.Contains(t, read(t, b.Config.Journal), "payee New supplier")
 	require.Empty(t, read(t, d.target))
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved and validated")
 	require.Equal(t, 1, strings.Count(read(t, d.target), "; id: "+d.id))

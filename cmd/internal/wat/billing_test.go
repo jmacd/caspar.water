@@ -785,6 +785,76 @@ func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	}
 }
 
+func TestYearlyAssessmentJournal(t *testing.T) {
+	b := bindingFixture(t)
+	dir := b.Config.booksDir()
+	path := b.Config.configPath
+	// Existing assessments have already been moved by the operator.
+	statements := filepath.Join(dir, "statements.journal")
+	require.NoError(t, os.Rename(b.Config.ManualJournal, statements))
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"manual_journal: books/manual-*.journal\n"), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	d, _, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-07-01", "Journal", "Cycle expenses", []Posting{
+		{"Expense:615.000:Utility", "2562"}, {"Equity:218.000:Owner", "-2562"},
+	})
+	manual := filepath.Join(dir, "manual-2021.journal")
+	before := read(t, manual)
+	require.Contains(t, before, "Cycle expenses")
+	require.NotContains(t, before, "final-assessment")
+	p, err := b.previewBillingClose(BillingDates{Through: "2021-09-30"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	_, err = p.apply(p.token)
+	require.NoError(t, err)
+	require.Equal(t, before, read(t, manual))
+	require.Contains(t, read(t, statements), "; final-assessment: S-0001")
+	require.Contains(t, read(t, statements), "; billing-close: 2021-04-01..2021-09-30")
+	require.NoError(t, b.Check())
+}
+
+func TestYearDirectoryAssessmentsUsePostingYear(t *testing.T) {
+	b := bindingFixture(t)
+	dir, path := b.Config.booksDir(), b.Config.configPath
+	prior := filepath.Join(dir, "opening.journal")
+	require.NoError(t, os.Rename(b.Config.ManualJournal, prior))
+	original := read(t, prior)
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+`
+manual_journal: books/*/manual.journal
+historical_journals: [books/opening.journal]
+`), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	d, _, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(dir, "2021"))
+	_, err = d.Save()
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-07-01", "Journal", "Cycle expenses", []Posting{
+		{"Expense:615.000:Utility", "2562"}, {"Equity:218.000:Owner", "-2562"},
+	})
+	p, err := b.previewBillingClose(BillingDates{Through: "2022-03-31"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(dir, "2022"))
+	_, err = p.apply(p.token)
+	require.NoError(t, err)
+	require.Contains(t, read(t, filepath.Join(dir, "2021", "manual.journal")), "Cycle expenses")
+	require.Contains(t, read(t, filepath.Join(dir, "2021", "statements.journal")), "; final-assessment: S-0001")
+	cutoff := read(t, filepath.Join(dir, "2022", "statements.journal"))
+	require.Contains(t, cutoff, "; billing-close: 2021-04-01..2022-03-31")
+	require.Contains(t, cutoff, "; billing-period: 2021-04-01..2022-03-31")
+	require.Equal(t, original, read(t, prior))
+	require.NoFileExists(t, filepath.Join(dir, "statements.journal"))
+	require.NoError(t, b.Check())
+}
+
 func TestBindingMoveRequiresContinuousOccupancy(t *testing.T) {
 	end := "2024-02-29"
 	first := Service{ID: "S-0001", ServiceFrom: "2024-01-01", ServiceThrough: &end}

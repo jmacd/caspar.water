@@ -186,7 +186,7 @@ func TestConfig(t *testing.T) {
 			require.NoError(t, err)
 			directory, err := filepath.EvalSymlinks(filepath.Dir(path))
 			require.NoError(t, err)
-			require.Equal(t, filepath.Join(directory, "books", "books.journal"), cfg.Journal)
+			require.Equal(t, filepath.Join(directory, "generated", "books.journal"), cfg.Journal)
 			accountChart := tc.accountChart
 			if accountChart == "" {
 				accountChart = "books/chart.journal"
@@ -196,7 +196,6 @@ func TestConfig(t *testing.T) {
 				[]string{filepath.Join(directory, accountChart)},
 				cfg.ChartDefs,
 			)
-			require.Equal(t, filepath.Join(directory, "books", "accounts.journal"), cfg.LocalAccounts)
 			require.Equal(t, filepath.Join(directory, "books", "manual.journal"), cfg.ManualJournal)
 			require.Equal(t, filepath.Join(directory, "sources"), cfg.Sources)
 			require.Equal(
@@ -276,6 +275,21 @@ func TestManualJournalPathValidation(t *testing.T) {
 			yaml:    "manual_journal: books/accounts.journal\n",
 			message: "conflicts with a generated workspace journal",
 		},
+		{
+			name:    "year also listed as historical",
+			yaml:    "manual_journal: books/manual-*.journal\nhistorical_journals: [books/manual-2021.journal]\n",
+			message: "conflicts with another configured journal",
+		},
+		{
+			name:    "assessment output listed as historical",
+			yaml:    "manual_journal: books/manual-*.journal\nhistorical_journals: [books/statements.journal]\n",
+			message: "conflicts with another configured journal",
+		},
+		{
+			name:    "broad wildcard",
+			yaml:    "manual_journal: books/*.journal\n",
+			message: "only supported wildcard",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "wat.yaml")
@@ -319,8 +333,8 @@ historical_journals:
 	require.NoError(t, err)
 	books, err := Open(cfg)
 	require.NoError(t, err)
-	require.Contains(t, read(t, cfg.Journal), "include manual-2021.journal\n")
-	require.Contains(t, read(t, cfg.Journal), "include manual-2022.journal\n")
+	require.Contains(t, read(t, cfg.Journal), "include ../books/manual-2021.journal\n")
+	require.Contains(t, read(t, cfg.Journal), "include ../books/manual-2022.journal\n")
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
 	require.Equal(t, cfg.ManualJournal, draft.target)
@@ -328,26 +342,115 @@ historical_journals:
 	require.ErrorContains(t, err, "other included journals are read-only")
 }
 
+func TestWildcardJournalOwnershipAndRollover(t *testing.T) {
+	old, root := fixture(t, "")
+	dir := filepath.Join(root, "books")
+	special := filepath.Join(dir, "capitalized.journal")
+	const capitalized = `2020-01-01 Journal | Fixed
+    ; id: fixed
+    Expense:615.000:Utility  $5
+    Equity:218.000:Owner  $-5
+`
+	require.NoError(t, os.WriteFile(special, []byte(capitalized), 0400))
+	first := filepath.Join(dir, "manual-2021.journal")
+	require.NoError(t, os.WriteFile(first, []byte("; entered by hand\n"), 0600))
+	path := old.Config.configPath
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+`
+manual_journal: books/manual-*.journal
+historical_journals: [books/capitalized.journal]
+`), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err := Open(cfg)
+	require.NoError(t, err)
+	_, _, err = b.EditDraft("fixed")
+	require.ErrorContains(t, err, "read-only")
+	entry := testEntry()
+	d, err := b.NewDraft()
+	require.NoError(t, err)
+	text, err := d.Preview(entry)
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	require.Equal(t, "; entered by hand\n\n"+text, read(t, first))
+
+	d, err = b.NewDraft()
+	require.NoError(t, err)
+	entry.Date = "2022-01-01"
+	require.NoError(t, d.PreviewText(entry.journalText(d.id)))
+	second := filepath.Join(dir, "manual-2022.journal")
+	require.NoFileExists(t, second, "preview cannot create an empty year")
+	_, err = d.Save()
+	require.NoError(t, err)
+	require.Contains(t, read(t, second), "2022-01-01 Electric company")
+	require.Equal(t, 1, strings.Count(read(t, cfg.Journal), "include ../books/manual-2022.journal"))
+	require.NoError(t, b.Check())
+	stale, err := b.NewDraft()
+	require.NoError(t, err)
+	_, err = stale.Preview(entry)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "manual-2023.journal"), []byte("; new year\n"), 0600))
+	_, err = stale.Save()
+	require.ErrorContains(t, err, "yearly journals changed")
+	require.Equal(t, capitalized, read(t, special))
+	require.NoError(t, os.Symlink(special, filepath.Join(dir, "synthetic-2020.journal")))
+	_, err = LoadConfig(path)
+	require.ErrorContains(t, err, "nonsymlink")
+}
+
 func TestWorkspaceFilesAreGeneratedFromConfiguration(t *testing.T) {
 	books, _ := fixture(t, "")
-	require.Equal(t, string(generatedAccounts(books.Config)), read(t, books.Config.LocalAccounts))
 	require.Equal(t, string(generatedMaster(books.Config)), read(t, books.Config.Journal))
-	files, err := books.run(books.Config.Journal, "files")
+	files, err := books.snapshot()
 	require.NoError(t, err)
 	for _, chartDef := range books.Config.ChartDefs {
 		require.NotContains(t, files, chartDef)
 	}
-	require.Contains(t, files, books.Config.LocalAccounts)
+	require.Contains(t, files, books.Config.Payees)
 	require.Contains(t, files, books.Config.ManualJournal)
 	require.Contains(t, files, books.Config.BankAccounts[0].Journal)
 }
 
 func TestWorkspaceRejectsSymlinkedGeneratedFiles(t *testing.T) {
 	books, root := fixture(t, "")
-	require.NoError(t, os.Remove(books.Config.LocalAccounts))
-	require.NoError(t, os.Symlink(filepath.Join(root, "wat.yaml"), books.Config.LocalAccounts))
+	require.NoError(t, os.Remove(books.Config.Journal))
+	require.NoError(t, os.Symlink(filepath.Join(root, "wat.yaml"), books.Config.Journal))
 	_, err := Open(books.Config)
 	require.ErrorContains(t, err, "generated journal must be a nonsymlink regular file")
+}
+
+func TestSingleGeneratedMaster(t *testing.T) {
+	b := enableTestPayees(t, accountFixture(t))
+	cfg := b.Config
+	legacy := read(t, cfg.Payees)
+	_, _, err := b.AddPayeeAlias("Electric company", "POWER ONLINE")
+	require.NoError(t, err)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	_, err = d.AddAccount("Electric company", []string{"Example address"})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	master := read(t, cfg.Journal)
+	require.Contains(t, master, "account "+serviceAR+"\n")
+	require.Contains(t, master, "payee Example Account\n")
+	require.Contains(t, master, "payee POWER ONLINE\n")
+	require.Equal(t, 1, strings.Count(master, "payee Electric company\n"))
+	require.NotContains(t, master, "include ../books/payees.journal")
+	require.Equal(t, legacy, read(t, cfg.Payees))
+	require.NoError(t, os.Remove(cfg.Payees))
+	require.NoError(t, os.Remove(cfg.Journal))
+	require.NoError(t, os.Remove(filepath.Dir(cfg.Journal)), "no other generated files")
+	_, err = OpenPrepared(cfg)
+	require.Error(t, err)
+	require.NoDirExists(t, filepath.Dir(cfg.Journal))
+	reopened, err := Open(cfg)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Check())
+	require.Equal(t, master, read(t, cfg.Journal))
+	for _, name := range []string{"accounts.journal", "account-payees.journal", "payees.journal", "books.journal"} {
+		require.NoFileExists(t, filepath.Join(cfg.booksDir(), name))
+	}
 }
 
 func TestBankAccountConfiguration(t *testing.T) {
@@ -489,7 +592,7 @@ func TestSavePreservesBytesAndBackup(t *testing.T) {
 }
 
 func TestStaleDraftAndLock(t *testing.T) {
-	for _, changed := range []string{"books/manual.journal", "books/accounts.journal", "reference/cpuc-u39w.yaml", "include-set", "lock"} {
+	for _, changed := range []string{"books/manual.journal", "generated/books.journal", "reference/cpuc-u39w.yaml", "include-set", "lock"} {
 		t.Run(changed, func(t *testing.T) {
 			books, root := fixture(t, "; original\n")
 			draft, err := books.NewDraft()
@@ -499,7 +602,7 @@ func TestStaleDraftAndLock(t *testing.T) {
 			switch changed {
 			case "include-set":
 				require.NoError(t, os.WriteFile(filepath.Join(root, "books/extra.journal"), []byte("; new\n"), 0600))
-				require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\ninclude manual.journal\ninclude bank-checking.journal\ninclude extra.journal\n"), 0600))
+				require.NoError(t, os.WriteFile(books.Config.Journal, []byte(read(t, books.Config.Journal)+"include ../books/extra.journal\n"), 0600))
 			case "lock":
 				require.NoError(t, os.WriteFile(books.Config.ManualJournal+".wat-lock", []byte("other writer"), 0600))
 			default:
@@ -528,9 +631,9 @@ func TestAssertionFailureDoesNotChangeBooks(t *testing.T) {
 
 func TestUnsupportedIncludes(t *testing.T) {
 	t.Run("absolute", func(t *testing.T) {
-		books, root := fixture(t, "")
-		includes := "include accounts.journal\ninclude bank-checking.journal\ninclude " + books.Config.ManualJournal + "\n"
-		require.NoError(t, os.WriteFile(filepath.Join(root, "books/books.journal"), []byte(includes), 0600))
+		books, _ := fixture(t, "")
+		includes := strings.Replace(read(t, books.Config.Journal), "../books/manual.journal", books.Config.ManualJournal, 1)
+		require.NoError(t, os.WriteFile(books.Config.Journal, []byte(includes), 0600))
 		draft, err := books.NewDraft()
 		require.NoError(t, err)
 		_, err = draft.Preview(testEntry())
@@ -543,13 +646,13 @@ func TestUnsupportedIncludes(t *testing.T) {
 		books, root := fixture(t, "")
 		alias := filepath.Join(root, "books/alias.journal")
 		require.NoError(t, os.Symlink(books.Config.ManualJournal, alias))
-		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\ninclude alias.journal\n"), 0600))
+		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include ../books/alias.journal\n"), 0600))
 		_, err := books.NewDraft()
 		require.ErrorContains(t, err, "nonsymlink")
 	})
 	t.Run("write-not-included", func(t *testing.T) {
 		books, _ := fixture(t, "")
-		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\n"), 0600))
+		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("commodity $\n"), 0600))
 		_, err := books.NewDraft()
 		require.ErrorContains(t, err, "must exist and be included")
 	})

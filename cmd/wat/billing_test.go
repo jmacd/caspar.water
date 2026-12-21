@@ -51,12 +51,14 @@ func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, "No applied billing cutoff")
 	require.Contains(t, out, "2021-01-15 through 2021-12-31")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "books", "accounts.journal"), []byte("; wrong accounts\n"), 0600))
+	master := filepath.Join(dir, "generated", "books.journal")
+	original, err := os.ReadFile(master)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(master, append(original, []byte("account Expense:615.000:Wrong\n")...), 0600))
 	_, err = run("billing", "review", "2021-12")
 	require.ErrorContains(t, err, "is stale")
 	_, err = run("payee", "add", "Another Payee")
 	require.NoError(t, err)
-	master := filepath.Join(dir, "books", "books.journal")
 	require.NoError(t, os.WriteFile(master, []byte("; stale master\n"), 0600))
 	_, err = run("billing", "close", "2021-12", "--policy", "rates.yaml", "--margin-percent", "5")
 	require.ErrorContains(t, err, "is stale")
@@ -201,7 +203,7 @@ ledger_accounts:
     Equity:218.000:Owner  $-37
 `
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
-	declarations := filepath.Join(root, "books", "accounts.journal")
+	declarations := filepath.Join(root, "generated", "books.journal")
 	original, err := os.ReadFile(declarations)
 	require.NoError(t, err)
 	split := strings.Replace(mode, "  - Expense:615.000:Power\n", "", 1) + "billable_expenses: [Expense:615.000:Power]\n"
@@ -346,7 +348,7 @@ services: []
 	} {
 		require.Contains(t, out, "Asset:141.000:Accounts:"+id+"  $20.00\n    "+income+"  $-20.00")
 	}
-	decls, err := os.ReadFile(filepath.Join(root, "books", "accounts.journal"))
+	decls, err := os.ReadFile(filepath.Join(root, "generated", "books.journal"))
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
 	token := billingReviewToken(t, out)

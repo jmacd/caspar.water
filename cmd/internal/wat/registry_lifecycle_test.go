@@ -447,8 +447,6 @@ func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
 	copyAccountTestWorkspace(t, backup, restoredRoot)
 	config, err := LoadConfig(filepath.Join(restoredRoot, "wat.yaml"))
 	require.NoError(t, err)
-	require.NoError(t, os.Remove(config.LocalAccounts))
-	require.NoError(t, os.Remove(config.AccountPayees))
 	require.NoError(t, os.Remove(config.Journal))
 	restored, err := Open(config)
 	require.NoError(t, err, "restoring must not depend on original absolute paths or saved generated declarations")

@@ -98,7 +98,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 			ui.message(" Schedule not confirmed ", err.Error(), afterSave)
 			return
 		}
-		ui.message(" Schedule applied ", "Monthly entries saved to the manual journal.\nRecovery copy: "+backup, afterSave)
+		ui.message(" Schedule applied ", "Monthly entries saved to "+plan.snapshot.target+".\nRecovery copy: "+backup, afterSave)
 	})
 	apply := form.GetButton(1)
 	ack.SetChangedFunc(func(yes bool) { apply.SetDisabled(!yes) })

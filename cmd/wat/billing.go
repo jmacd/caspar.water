@@ -88,7 +88,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	f.StringVar(&opt.Policy, "policy", "", policyHelp)
 	f.StringVar(&opt.MarginPercent, "margin-percent", "", "markup on billable costs, e.g. 5.25 for 5.25%")
 	f.StringVarP(&opt.Output, "output", "o", "", "new .journal outside the workspace (default: preview on stdout)")
-	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the manual journal)")
+	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the assessment journal)")
 	var kd wat.BillingDates
 	var ai, details bool
 	checks := &cobra.Command{Use: "checks [YYYY-MM]", Short: "Inspect readiness for any period, including an already posted bill", Args: cobra.MaximumNArgs(1),

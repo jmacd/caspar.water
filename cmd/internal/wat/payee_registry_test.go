@@ -130,7 +130,7 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	_, _, err = books.AddPayeeAlias("Journal", "POWER ONLINE")
 	require.ErrorContains(t, err, "ambiguous")
 	require.Equal(t, registry, read(t, books.Config.PayeeRegistryFile))
-	require.NoError(t, os.Remove(books.Config.Payees))
+	require.NoError(t, os.Remove(books.Config.Journal))
 	reopened, err := Open(books.Config)
 	require.NoError(t, err)
 	require.NoError(t, reopened.Check(), "native declarations can be regenerated from YAML")

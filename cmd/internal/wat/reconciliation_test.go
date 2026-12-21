@@ -293,6 +293,54 @@ func TestFinishReconciliationHonorsWriterLock(t *testing.T) {
 	require.NoError(t, books.FinishReconciliation(statement))
 }
 
+func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
+	old, root := fixture(t, "")
+	path := old.Config.configPath
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"manual_journal: books/*/manual.journal\nevidence_version: 2\n"), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err := Open(cfg)
+	require.NoError(t, err)
+	pdf, extraction := filepath.Join(root, "year-end.pdf"), filepath.Join(root, "year-end.json")
+	data := strings.NewReplacer("2021-04-", "2021-12-", "2021-05-", "2022-01-").Replace(statementJSON)
+	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nyear end\n"), 0600))
+	require.NoError(t, os.WriteFile(extraction, []byte(data), 0600))
+	s, err := b.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
+	require.NoError(t, err)
+	first := filepath.Join(cfg.booksDir(), "2021", "bank-checking.journal")
+	second := filepath.Join(cfg.booksDir(), "2022", "bank-checking.journal")
+	d, entry, err := b.StatementDraft(s, 2)
+	require.NoError(t, err)
+	entry.Payee = "Electric company"
+	entry.Postings[1].Account = "Expense:615.000:Utility"
+	_, err = d.Preview(entry)
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Dir(second))
+	recordStatement(t, b, s)
+	require.Equal(t, 2, strings.Count(read(t, first), "; bank-row:"))
+	require.Contains(t, read(t, second), s.key(2))
+	require.NotContains(t, read(t, first), s.key(2))
+	require.Empty(t, read(t, old.Config.BankAccounts[0].Journal))
+
+	cfg, err = LoadConfig(path)
+	require.NoError(t, err)
+	b, err = OpenPrepared(cfg)
+	require.NoError(t, err)
+	revision, _, err := b.EditStatementDraft(s, 2)
+	require.NoError(t, err)
+	require.Equal(t, second, revision.target)
+	require.NoError(t, os.WriteFile(second+".wat-lock", []byte("busy"), 0600))
+	require.ErrorContains(t, b.FinishReconciliation(s), "acquire journal lock")
+	require.NoFileExists(t, first+".wat-lock")
+	require.NoError(t, os.Remove(second+".wat-lock"))
+	require.NoError(t, b.FinishReconciliation(s))
+	for _, i := range []int{0, 2} {
+		_, _, err = b.EditStatementDraft(s, i)
+		require.ErrorContains(t, err, "locked by finished")
+	}
+	require.NoError(t, b.verifyReconciliations())
+}
+
 func TestReadableReconciliationRenameAndRecovery(t *testing.T) {
 	b, s, _ := statementFixture(t)
 	config := b.Config.configPath
