@@ -222,7 +222,7 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 			if err != nil {
 				return err
 			}
-			spans, err := appliedBillingSpans(txs, b.Config.EvidenceVersion)
+			spans, _, err := b.billingRecords(txs)
 			if err != nil {
 				return err
 			}

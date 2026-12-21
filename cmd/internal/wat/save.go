@@ -277,6 +277,10 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 			if err := d.books.validateReadableRecords(transactions, false); err != nil {
 				return err
 			}
+		} else if hasFinalAssessment(transactions) {
+			if _, _, err := d.books.billingRecords(transactions); err != nil {
+				return err
+			}
 		}
 		var selected []journalTransaction
 		ids := 0

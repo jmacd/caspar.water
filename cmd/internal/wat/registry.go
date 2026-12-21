@@ -576,9 +576,14 @@ func (d *RegistryDraft) Save() (string, error) {
 			return "", fmt.Errorf("cannot remove account %s", prior.ID)
 		}
 	}
+	checkFinals := !reflect.DeepEqual(b.registry.BillingClasses, d.Registry.BillingClasses)
 	for _, prior := range b.registry.Connections {
-		if current, err := d.Registry.Connection(prior.ID); err != nil || current.ID != prior.ID {
+		current, err := d.Registry.Connection(prior.ID)
+		if err != nil || current.ID != prior.ID {
 			return "", fmt.Errorf("cannot remove connection %s", prior.ID)
+		}
+		if current.BillingStart != prior.BillingStart || current.BillingClass != prior.BillingClass {
+			checkFinals = true
 		}
 	}
 	for _, prior := range b.registry.Services {
@@ -619,12 +624,19 @@ func (d *RegistryDraft) Save() (string, error) {
 			if err := b.checkSyntax(journal); err != nil {
 				return err
 			}
-			if len(changedServices) == 0 {
+			if len(changedServices) == 0 && !checkFinals {
 				return nil
 			}
 			transactions, err := b.transactions(journal)
 			if err != nil {
 				return err
+			}
+			if checkFinals && hasFinalAssessment(transactions) {
+				proposed := *b
+				proposed.registry = candidate
+				if _, _, err := proposed.billingRecords(transactions); err != nil {
+					return err
+				}
 			}
 			var affected []journalTransaction
 			for _, tx := range transactions {

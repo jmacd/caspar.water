@@ -755,10 +755,10 @@ eligible connections leaves the entire pool unbilled and produces a warning.
 There are no per-close weights, recipient selections or divisor overrides.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,
 even if the review spans the start of billing. At a move, use the outgoing
-service's last day as the cutoff. Continuing accounts accumulate charges on
-their existing receivables; the next occupant gets a different service account.
-Wat does not prorate one pool across two occupants: if responsibility changes
-within the connection's eligible interval, split the close at that boundary.
+service's last day as the cutoff unless you have recorded a
+[binding final assessment](#binding-final-assessment-at-move-out).
+Continuing accounts accumulate charges on their existing receivables;
+the next occupant gets a different service account.
 
 Each nonzero assessment is dated at the cutoff, debits the responsible
 service's `141` receivable and credits the selected revenue account (reversed
@@ -806,7 +806,8 @@ of the start of actual service responsibility, correct only the verified
 opening records with Wat stopped, then inspect the private diff. There is
 no CLI command to edit an existing service start. Keep service IDs, later
 move-ins and ownership changes intact. If responsibility really changed
-within this interval, split the billing period rather than backdating anyone.
+within this interval, split the billing period or record a documented
+binding final assessment rather than backdating anyone.
 
 **Preview in the terminal.** Open Wat normally, then press **b — Billing
 close**. Enter `2021-01-15` for **From**, `2022-03-31` for **Through**, `0`
@@ -1020,6 +1021,37 @@ transactions, not the contents of externally referenced source documents.
 Settlement is derived only when service has ended, confirmation is valid as of
 the requested date, and **each** configured receivable/credit/deposit balance is
 zero. Opposite balances in different roles are not silently netted.
+
+### Binding final assessment at move-out
+
+Use this only when the **charge is final** under the closing agreement,
+not for an estimate subject to adjustment, a prepayment or a security deposit.
+Close the outgoing service first. In its service menu choose **m — Binding
+final assessment at move-out**, or preview:
+
+```sh
+wat service final-assessment S-0001 --amount 150.00 --reference "Closing invoice 42"
+# Review coverage, date and both postings. Repeat with --save to record it once.
+```
+
+Enter **only the new service charge**. With $100 already due and a $250
+settlement, enter $150. Wat debits the service receivable and credits the
+configured water revenue account on the last inclusive service day. Coverage
+starts after the previous cutoff, no earlier than `billing.bill_from`,
+connection enrollment or the service start. Record the $250 bank receipt
+separately against that receivable. Neither the receipt nor `service adjust`
+substitutes for a binding assessment. Confirmation and settlement remain separate.
+
+At regular close the connection receives its usual share of the pool **once**.
+Wat divides that amount by inclusive days of responsibility, assigning any
+odd cent by largest remainder (earlier service wins a tie). The outgoing
+portion is for comparison only: **variance = final already posted minus normal
+portion**. There is no variance posting, refund or extra charge. Only the
+successor's portion is posted, never the remainder after subtracting the
+closing invoice. The cutoff links to the final assessment but does not count
+it as a new posting. If the cutoff is the move-out day, there is no new
+charge for that connection. Otherwise one successor must start the following
+day and cover the rest of the interval; gaps or further moves block the close.
 
 ### Apply liabilities and allocate an actual refund
 

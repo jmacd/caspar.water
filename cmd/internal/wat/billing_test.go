@@ -443,7 +443,7 @@ func TestBillingAllocationEligibilityAndCents(t *testing.T) {
 			{ID: "S-0005", Connection: "C-0005", ServiceFrom: "2021-01-01"},
 		}}
 	m := billingSpan{first: "2021-12-01", last: "2021-12-31"}
-	shares, err := billingShares(&r, m)
+	shares, err := billingShares(&r, m, nil)
 	require.NoError(t, err)
 	require.Len(t, shares, 6)
 	require.Equal(t, "No active service", shares[2].skip)
@@ -460,7 +460,7 @@ func TestBillingAllocationEligibilityAndCents(t *testing.T) {
 			require.Equal(t, tc.want[i], share.cents, share.key)
 		}
 	}
-	next, err := billingShares(&r, billingSpan{"2022-01-01", "2022-01-31"})
+	next, err := billingShares(&r, billingSpan{"2022-01-01", "2022-01-31"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "S-0005", next[4].service.ID)
 	for _, n := range []int64{-10, 10} {
@@ -487,13 +487,13 @@ func TestBillingDatedConnectionShares(t *testing.T) {
 		{"2022-03-31", 1}, {"2022-09-30", 1}, {"2023-03-30", 1},
 		{"2023-03-31", 2}, {"2023-09-30", 2}, {"2024-03-31", 1},
 	} {
-		shares, err := billingShares(&r, billingSpan{"2021-10-01", tc.cutoff})
+		shares, err := billingShares(&r, billingSpan{"2021-10-01", tc.cutoff}, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.units, shares[0].units, tc.cutoff)
 		require.Equal(t, 7+tc.units, billedShareCount(shares), tc.cutoff)
 		require.Equal(t, 7-tc.units, shares[8].units, tc.cutoff)
 	}
-	shares, err := billingShares(&r, billingSpan{"2022-10-01", "2023-03-31"})
+	shares, err := billingShares(&r, billingSpan{"2022-10-01", "2023-03-31"}, nil)
 	require.NoError(t, err)
 	for _, sign := range []int64{1, -1} {
 		distributeBilling(sign*412908, shares)
@@ -515,10 +515,10 @@ func TestBillingFixedShareLimit(t *testing.T) {
 		r.Connections = append(r.Connections, Connection{ID: id, BillingStart: span.last})
 		r.Services = append(r.Services, Service{ID: fmt.Sprintf("S-%04d", i), Connection: id, ServiceFrom: span.first})
 	}
-	_, err := billingShares(&r, span)
+	_, err := billingShares(&r, span, nil)
 	require.ErrorContains(t, err, "15 billed shares exceed the fixed 14")
 	r.Connections = r.Connections[:14]
-	shares, err := billingShares(&r, span)
+	shares, err := billingShares(&r, span, nil)
 	require.NoError(t, err)
 	require.Len(t, shares, 14)
 	distributeBilling(14000, shares)
@@ -526,7 +526,7 @@ func TestBillingFixedShareLimit(t *testing.T) {
 		require.Equal(t, int64(1000), s.cents)
 	}
 	r.Connections[0].BillingShares = map[string]ShareCount{span.last: 2}
-	_, err = billingShares(&r, span)
+	_, err = billingShares(&r, span, nil)
 	require.ErrorContains(t, err, "15 billed shares exceed the fixed 14")
 }
 
@@ -655,7 +655,7 @@ func TestBillingCutoffAtMove(t *testing.T) {
 			{ID: "S-0003", Connection: "C-0001", ServiceFrom: "2022-01-16"},
 		},
 	}
-	_, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"})
+	_, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"}, nil)
 	require.ErrorContains(t, err, "--through 2022-01-15")
 	for _, tc := range []struct {
 		period billingSpan
@@ -664,14 +664,139 @@ func TestBillingCutoffAtMove(t *testing.T) {
 		{billingSpan{"2021-10-01", move}, "S-0001"},
 		{billingSpan{"2022-01-16", "2022-03-31"}, "S-0003"},
 	} {
-		shares, err := billingShares(&r, tc.period)
+		shares, err := billingShares(&r, tc.period, nil)
 		require.NoError(t, err)
 		require.Len(t, shares, 3)
 		require.Equal(t, tc.first, shares[0].service.ID)
 		require.Equal(t, "S-0002", shares[1].service.ID)
 	}
 	r.Connections[0].BillingStart = "2022-01-16"
-	shares, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"})
+	shares, err := billingShares(&r, billingSpan{"2021-10-01", "2022-01-31"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "S-0003", shares[0].service.ID, "a move before enrollment does not charge the previous occupant")
+}
+
+func bindingFixture(t *testing.T) *Books {
+	t.Helper()
+	b := accountFixture(t)
+	r, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	r.Registry.BillingClasses = map[string]string{"normal": serviceIncome}
+	r.Registry.Connections[0].BillingClass = "normal"
+	require.NoError(t, r.CloseService("S-0001", "2021-08-10"))
+	account, err := r.AddAccount("New resident", []string{"Example address"})
+	require.NoError(t, err)
+	_, err = r.OpenService(Service{Account: account, Connection: "C-0001", ServiceFrom: "2021-08-11"})
+	require.NoError(t, err)
+	_, err = r.Save()
+	require.NoError(t, err)
+	path := b.Config.configPath
+	config := strings.Replace(read(t, path), "  - Expense:615.000:Utility\n", "", 1) + `
+evidence_version: 2
+billable_expenses: [Expense:615.000:Utility]
+billing: {bill_from: "2021-01"}
+`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-02-01", "Journal", "Previous costs", []Posting{
+		{"Expense:615.000:Utility", "1400"}, {"Equity:218.000:Owner", "-1400"},
+	})
+	p, err := b.previewBillingClose(BillingDates{From: "2021-01-01", Through: "2021-03-31"}, BillingOptions{MarginPercent: "0"})
+	require.NoError(t, err)
+	_, err = p.apply(p.token)
+	require.NoError(t, err)
+	return b
+}
+
+func TestBindingFinalAndRegularCutoff(t *testing.T) {
+	b := bindingFixture(t)
+	before := read(t, b.Config.ManualJournal)
+	_, _, err := b.ServiceFinalDraft("S-0002", "150", "Closing invoice")
+	require.ErrorContains(t, err, "close service")
+	_, _, err = b.ServiceFinalDraft("S-0001", "150", "")
+	require.ErrorContains(t, err, "reference")
+	final, text, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
+	require.NoError(t, err)
+	require.Contains(t, text, "2021-08-10 Example Account")
+	require.Contains(t, text, "service-from: 2021-04-01")
+	require.Contains(t, text, serviceIncome+"  $-150.00")
+	require.Equal(t, before, read(t, b.Config.ManualJournal))
+	_, err = final.Save()
+	require.NoError(t, err)
+	_, _, err = b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
+	require.ErrorContains(t, err, "already has")
+	_, _, err = b.EditDraft(final.id)
+	require.ErrorContains(t, err, "read-only")
+	change, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	change.Registry.Connections[0].BillingStart = "2021-05-01"
+	_, err = change.Save()
+	require.ErrorContains(t, err, "invalid binding assessment evidence")
+	saveAccountEntry(t, b, "2021-09-01", "Deposit", "Combined receipt", []Posting{
+		{serviceBank, "270"}, {serviceAR, "-250"}, {"Equity:218.000:Owner", "-20"},
+	})
+	r, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	require.NoError(t, r.ConfirmServiceBilling("S-0001", "2021-08-10", "2021-09-01", "Reviewed final invoice and payment"))
+	_, err = r.Save()
+	require.NoError(t, err)
+	saveAccountEntry(t, b, "2021-07-01", "Journal", "Cycle expenses", []Posting{
+		{"Expense:615.000:Utility", "2562"}, {"Equity:218.000:Owner", "-2562"},
+	})
+	opt := BillingOptions{MarginPercent: "0"}
+	_, err = b.previewBillingClose(BillingDates{Through: "2021-07-31"}, opt)
+	require.ErrorContains(t, err, "entire binding")
+	sameDay, err := b.previewBillingClose(BillingDates{Through: "2021-08-10"}, opt)
+	require.NoError(t, err)
+	require.Zero(t, sameDay.count, "a cutoff at closure must not bill the same service again")
+	plan, err := b.previewBillingClose(BillingDates{Through: "2021-09-30"}, opt)
+	require.NoError(t, err)
+	require.Contains(t, plan.journal, "132/183 days | Normal $132.00 | Final posted $150.00 | Variance $18.00")
+	require.Contains(t, plan.journal, "51/183 days | New charge $51.00")
+	require.Contains(t, plan.journal, "2021-08-11..2021-09-30 S-0002")
+	require.NotContains(t, plan.journal, "billing-2021-04-01..2021-09-30-S-0001")
+	require.Contains(t, plan.journal, "billing-count: 1")
+	require.Equal(t, int64(5100), plan.assessed)
+	require.Equal(t, int64(237900), plan.pool-plan.assessed-plan.replaced)
+	_, err = plan.apply(plan.token)
+	require.NoError(t, err)
+	reopened, err := OpenPrepared(b.Config)
+	require.NoError(t, err)
+	status, err := reopened.ServiceSettlement("S-0001", "2021-09-30")
+	require.NoError(t, err)
+	require.True(t, status.Settled, status.Reason)
+	incoming, err := reopened.ServiceSettlement("S-0002", "2021-09-30")
+	require.NoError(t, err)
+	require.Equal(t, int64(5100), incoming.Balances[0].Cents)
+
+	journal := read(t, b.Config.ManualJournal)
+	for _, bad := range []string{
+		strings.Replace(journal, "Closing invoice", "Different source", 1),
+		strings.Replace(journal, text, strings.ReplaceAll(text, "150.00", "151.00"), 1),
+		strings.Replace(journal, text, "", 1),
+		strings.Replace(journal, "applied-final-S-0001:", "removed:", 1),
+	} {
+		require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(bad), 0600))
+		require.ErrorContains(t, b.Check(), "binding final assessment")
+	}
+}
+
+func TestBindingMoveRequiresContinuousOccupancy(t *testing.T) {
+	end := "2024-02-29"
+	first := Service{ID: "S-0001", ServiceFrom: "2024-01-01", ServiceThrough: &end}
+	next := Service{ID: "S-0002", ServiceFrom: "2024-03-02"}
+	finals := map[string]finalAssessment{first.ID: {service: first, span: billingSpan{"2024-02-28", end}, cents: 50}}
+	period := billingSpan{"2024-02-28", "2024-03-02"}
+	var share billShare
+	require.ErrorContains(t, share.assignServices([]Service{first, next}, period, finals), "one successor")
+	next.ServiceFrom = "2024-03-01"
+	require.NoError(t, share.assignServices([]Service{next, first}, period, finals))
+	require.NoError(t, share.move.prorate(103))
+	require.Equal(t, int64(52), share.move.normal, "odd cent goes to the earlier service")
+	require.Equal(t, int64(-2), share.move.variance)
+	require.NoError(t, share.move.prorate(-103))
+	require.Equal(t, int64(-52), share.move.normal)
 }

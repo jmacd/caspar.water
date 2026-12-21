@@ -75,7 +75,8 @@ func (ui *terminal) accountDetails(kind, id string) {
 		list.AddItem("Close service (no money moves)", "", 'c', func() { ui.serviceLifecycleForm(id, "close") }).
 			AddItem("Confirm final billing (separate registry save)", "", 'b', func() { ui.serviceLifecycleForm(id, "confirm-billing") }).
 			AddItem("Review settlement", "", 'r', func() { ui.accountReportForm("settlement", id) }).
-			AddItem("Reviewed final charge / credit", "", 'a', func() { ui.serviceTransactionForm(id, "adjust") }).
+			AddItem("Binding final assessment at move-out", "", 'm', func() { ui.serviceTransactionForm(id, "final-assessment") }).
+			AddItem("Reviewed adjustment / credit", "", 'a', func() { ui.serviceTransactionForm(id, "adjust") }).
 			AddItem("Apply approved deposit / credit", "", 'd', func() { ui.serviceTransactionForm(id, "apply") }).
 			AddItem("Allocate actual recorded refund", "", 'f', func() { ui.serviceTransactionForm(id, "refund") })
 	}
@@ -375,6 +376,9 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 	form := themedForm()
 	if action == "refund" {
 		form.AddInputField("Existing disbursement transaction ID", "", 40, nil, func(text string) { transaction = text })
+	} else if action == "final-assessment" {
+		form.AddInputField("Final charge only (no prior balance) USD", "", 16, nil, func(text string) { amount = text }).
+			AddInputField("Binding agreement / closing reference", "", 60, nil, func(text string) { reference = text })
 	} else {
 		form.AddInputField("Posting date", date, 12, nil, func(text string) { date = text }).
 			AddInputField("USD amount (adjust: negative = credit)", "", 16, nil, func(text string) { amount = text }).
@@ -383,7 +387,7 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 	if action == "adjust" {
 		form.AddInputField("Service covered through (inclusive)", "", 12, nil, func(text string) { through = text }).
 			AddInputField("Approved nonbank counteraccount", "", 65, nil, func(text string) { account = text })
-	} else {
+	} else if action != "final-assessment" {
 		roles := []string{"deposit", "credit"}
 		if action == "refund" {
 			roles = append(roles, "receivable")
@@ -392,7 +396,11 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 	}
 	var show func()
 	show = func() {
-		ui.screen(action+" "+id, form, "Tab Choose field or button | Esc Back\nPreview before saving. No automatic tariff or refund.")
+		help := "Preview before saving. No automatic tariff or refund."
+		if action == "final-assessment" {
+			help = "Replaces regular billing through move-out. No later true-up or payment is posted."
+		}
+		ui.screen(action+" "+id, form, "Tab Choose field or button | Esc Back\n"+help)
 		ui.app.SetFocus(form)
 	}
 	back := func() { ui.accountDetails("service", id) }
@@ -401,6 +409,8 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 		var text string
 		var err error
 		switch action {
+		case "final-assessment":
+			draft, text, err = ui.books.ServiceFinalDraft(id, amount, reference)
 		case "adjust":
 			draft, text, err = ui.books.ServiceAdjustmentDraft(id, date, through, amount, account, reference)
 		case "apply":

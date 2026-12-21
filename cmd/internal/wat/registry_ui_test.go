@@ -94,6 +94,24 @@ func TestServiceAdjustmentFormRequiresPreviewBeforeSave(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(data), "; id:"))
 }
 
+func TestBindingFinalForm(t *testing.T) {
+	b := bindingFixture(t)
+	before := read(t, b.Config.ManualJournal)
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.accountDetails("service", "S-0001") })
+	key(tcell.KeyRune, 'm')
+	for _, field := range []string{"125", "Closing invoice"} {
+		for _, r := range field {
+			key(tcell.KeyRune, r)
+		}
+		key(tcell.KeyTab, 0)
+	}
+	frame := key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Preview - NOT SAVED")
+	require.Contains(t, frame.text, "Binding final assessment S-0001 2021-04-01..2021-08-10")
+	require.Equal(t, before, read(t, b.Config.ManualJournal))
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Transaction saved and validated")
+}
+
 func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	books := accountFixture(t)
 	_, key := registryTestTerminal(t, books, func(ui *terminal) { ui.registryMenu() })

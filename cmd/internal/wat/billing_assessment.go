@@ -164,6 +164,7 @@ type billShare struct {
 	key, name, class, start, skip string
 	service                       Service
 	units, cents                  int64
+	move                          *moveAllocation
 }
 
 type billingClosePlan struct {
@@ -172,6 +173,7 @@ type billingClosePlan struct {
 	journal, token               string
 	shares                       []billShare
 	cost, markup, pool, assessed int64
+	replaced                     int64
 	marginBPS, earlyCost         int64
 	earlyThrough                 string
 	count                        int
@@ -237,7 +239,7 @@ func (c Connection) sharesAt(cutoff string) int64 {
 	return units
 }
 
-func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, error) {
+func billingShares(registry *AccountRegistry, period billingSpan, finals map[string]finalAssessment) ([]billShare, error) {
 	var result []billShare
 	for _, c := range registry.Connections {
 		share := billShare{key: c.ID, name: c.Name, class: c.BillingClass, start: c.BillingStart}
@@ -247,26 +249,21 @@ func billingShares(registry *AccountRegistry, period billingSpan) ([]billShare, 
 		case c.BillingStart > period.last:
 			share.skip = "Starts after cutoff"
 		default:
-			// Shares are not prorated. Check responsibility only from
-			// enrollment onward; an earlier occupant does not owe this charge.
 			first := max(period.first, c.BillingStart)
+			var occupants []Service
 			for _, s := range registry.Services {
 				if s.Connection != c.ID || s.ServiceFrom > period.last || (s.ServiceThrough != nil && *s.ServiceThrough < first) {
 					continue
 				}
-				if s.ServiceFrom > first || (s.ServiceThrough != nil && *s.ServiceThrough < period.last) {
-					date := billingDay(s.ServiceFrom, -1)
-					if s.ServiceFrom <= first {
-						date = *s.ServiceThrough
-					}
-					return nil, fmt.Errorf("%s changes service within this interval; split at the move (try --through %s), rather than billing the wrong occupant", c.ID, date)
-				}
-				share.service = s
-				share.units = c.sharesAt(period.last)
-				break // validated registry service periods do not overlap
+				occupants = append(occupants, s)
 			}
-			if share.service.ID == "" {
+			if len(occupants) == 0 {
 				share.skip = "No active service"
+				break
+			}
+			share.units = c.sharesAt(period.last)
+			if err := share.assignServices(occupants, billingSpan{first, period.last}, finals); err != nil {
+				return nil, err
 			}
 		}
 		result = append(result, share)
@@ -297,6 +294,10 @@ func billingMarkup(cost, basisPoints int64) (int64, error) {
 }
 
 func distributeBilling(total int64, shares []billShare) {
+	distributeWeighted(total, shares, billingShareCount)
+}
+
+func distributeWeighted(total int64, shares []billShare, denominator int64) {
 	magnitude := new(big.Int).Abs(big.NewInt(total))
 	type remainder struct {
 		index int
@@ -307,14 +308,14 @@ func distributeBilling(total int64, shares []billShare) {
 	for i, s := range shares {
 		product := new(big.Int).Mul(magnitude, big.NewInt(s.units))
 		rem := new(big.Int)
-		product.QuoRem(product, big.NewInt(billingShareCount), rem)
+		product.QuoRem(product, big.NewInt(denominator), rem)
 		shares[i].cents = product.Int64()
 		left -= shares[i].cents
 		if rem.Sign() > 0 {
 			remainders = append(remainders, remainder{i, rem.Int64()})
 		}
 	}
-	// Shares arrive in ID order, so equal remainders have a stable tiebreaker.
+	// Ties follow connection ID order, or service date order within a connection.
 	slices.SortStableFunc(remainders, func(a, b remainder) int {
 		return cmp.Compare(b.value, a.value)
 	})
@@ -331,7 +332,7 @@ func distributeBilling(total int64, shares []billShare) {
 func billedShareCount(shares []billShare) int64 {
 	var n int64
 	for _, s := range shares {
-		if s.service.ID != "" {
+		if s.service.ID != "" || s.move != nil {
 			n += s.units
 		}
 	}
@@ -349,7 +350,7 @@ func (p billingPolicy) cost(expenses map[string]billingRollforward) (int64, erro
 	return cost, nil
 }
 
-func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy billingPolicy, opt BillingOptions, reviewBasis io.Writer) (string, error) {
+func (plan *billingClosePlan) buildJournal(txs []journalTransaction, finals map[string]finalAssessment, policy billingPolicy, opt BillingOptions, reviewBasis io.Writer) (string, error) {
 	b, s := plan.snapshot.books, plan.span
 	bps, err := ParseCents(opt.MarginPercent) // percent with two decimal places = basis points
 	if err != nil || bps < 0 {
@@ -377,6 +378,14 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		}
 	}
 	billFrom := policy.BillFrom + "-01"
+	for _, f := range finals {
+		if f.span.last < s.first || f.span.first > s.last {
+			continue
+		}
+		if f.span.first < max(s.first, billFrom) || f.span.last > s.last {
+			return "", fmt.Errorf("%s: cutoff must include the entire binding final assessment %s", f.service.ID, f.span.key())
+		}
+	}
 	var basis string
 	if b.Config.EvidenceVersion == 2 {
 		basis, err = renderExpenseEvidence(m)
@@ -423,7 +432,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 	if err != nil {
 		return "", err
 	}
-	shares, err := billingShares(b.registry, m.billingSpan)
+	shares, err := billingShares(b.registry, m.billingSpan, finals)
 	if err != nil {
 		return "", err
 	}
@@ -436,6 +445,17 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		return "", err
 	}
 	distributeBilling(total, shares)
+	for i := range shares {
+		share := &shares[i]
+		if move := share.move; move != nil {
+			if err := move.prorate(share.cents); err != nil {
+				return "", err
+			}
+			share.cents -= move.normal
+			plan.replaced += move.normal
+			basis += fmt.Sprintf("    ; applied-final-%s: %s\n", move.final.service.ID, move.final.evidence())
+		}
+	}
 	plan.shares = shares
 	if billedShareCount(shares) == 0 {
 		plan.warnings += "; WARNING: No eligible connections. Check billing start dates and services before recording this cutoff.\n"
@@ -455,12 +475,7 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		if s.ID == "" || share.cents == 0 {
 			continue
 		}
-		income := policy.Revenue
-		if b.registry.BillingClasses != nil {
-			income = b.registry.BillingClasses[share.class]
-		} else if override, ok := policy.ConnectionIncome[s.Connection]; ok {
-			income = override
-		}
+		income := policy.revenueFor(b.registry, share.key, share.class)
 		if !slices.Contains(accounts, income) {
 			decls[income] = true
 			accounts = append(accounts, income)
@@ -472,6 +487,10 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, policy bill
 		entry := Entry{Date: m.last, Payee: account.Payee, Description: "Water service assessment " + m.key() + " " + s.ID,
 			comments: []string{"billing-period: " + coverageKey, "service-through: " + m.last},
 			Postings: []Posting{{s.ReceivableAccount, formatCents(share.cents)}, {income, formatCents(-share.cents)}}}
+		if share.move != nil {
+			entry.Description = "Water service assessment " + s.ServiceFrom + ".." + m.last + " " + s.ID
+			entry.comments = append(entry.comments, "service-from: "+s.ServiceFrom)
+		}
 		if share.units > 1 {
 			entry.Description += fmt.Sprintf(" (%d shares)", share.units)
 		}
@@ -499,14 +518,27 @@ func (p *billingClosePlan) assessmentSummary() string {
 		return fmt.Sprintf("Before billing began. No charges allocated.\nSelected expenses left unbilled: %s", closeUSD(p.earlyCost))
 	}
 	n := billedShareCount(p.shares)
+	label := fmt.Sprintf("Billed (%d)", n)
+	if p.hasMoves() {
+		label = "New assessments"
+	}
 	row := func(label string, amount int64, allocation string, value int64) string {
 		return fmt.Sprintf("  %-17s %12s      %-18s %12s", label, closeUSD(amount), allocation, closeUSD(value))
 	}
 	lines := []string{
 		fmt.Sprintf("%-38sAllocation (%d shares)", "Cost to share", billingShareCount),
-		row("Billable expenses", p.cost, fmt.Sprintf("Billed (%d)", n), p.assessed),
-		row("Markup ("+formatCents(p.marginBPS)+"%)", p.markup, fmt.Sprintf("Unbilled (%d)", billingShareCount-n), p.pool-p.assessed),
+		row("Billable expenses", p.cost, label, p.assessed),
+		row("Markup ("+formatCents(p.marginBPS)+"%)", p.markup, fmt.Sprintf("Unbilled (%d)", billingShareCount-n), p.pool-p.assessed-p.replaced),
 		row("Total", p.pool, "Approx. per share", p.roundedShare()),
+	}
+	for _, share := range p.shares {
+		if m := share.move; m != nil {
+			lines = append(lines, fmt.Sprintf("%s %s: %d/%d days | Normal %s | Final posted %s | Variance %s",
+				share.key, m.final.service.ID, m.days, m.total, closeUSD(m.normal), closeUSD(m.final.cents), closeUSD(m.variance)))
+			if share.service.ID != "" {
+				lines = append(lines, fmt.Sprintf("%s %s: %d/%d days | New charge %s", share.key, share.service.ID, m.total-m.days, m.total, closeUSD(share.cents)))
+			}
+		}
 	}
 	if p.earlyThrough != "" {
 		lines = append(lines, "", fmt.Sprintf("Before billing began: %s through %s, not carried forward.", closeUSD(p.earlyCost), p.earlyThrough))
@@ -577,13 +609,17 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 	}
 	snapshot := Draft{books: b, files: files, inputs: b.inputStates(), target: b.Config.ManualJournal}
 	snapshot.inputs[source.path] = source.state
-	s, _, txs, err := b.billingInputs(d, true)
+	s, spans, txs, err := b.billingInputs(d, true)
+	if err != nil {
+		return nil, err
+	}
+	finals, err := b.readFinals(txs, spans)
 	if err != nil {
 		return nil, err
 	}
 	plan := &billingClosePlan{snapshot: snapshot, span: s, dates: d, options: opt}
 	reviewBasis := sha256.New()
-	entries, err := plan.buildJournal(txs, source.policy, opt, reviewBasis)
+	entries, err := plan.buildJournal(txs, finals, source.policy, opt, reviewBasis)
 	if err != nil {
 		return nil, err
 	}

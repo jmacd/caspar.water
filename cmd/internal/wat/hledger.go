@@ -267,6 +267,10 @@ func (b *Books) checkJournal(journal string, accounts []string) error {
 		if err := b.validateReadableRecords(transactions, true); err != nil {
 			return err
 		}
+	} else if hasFinalAssessment(transactions) {
+		if _, _, err := b.billingRecords(transactions); err != nil {
+			return err
+		}
 	}
 	if err := checkPostingAccounts(transactions, accounts); err != nil {
 		return err

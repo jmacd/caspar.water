@@ -129,6 +129,11 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 		switch {
 		case share.skip != "":
 			allocation = share.skip
+		case share.move != nil && service == "":
+			allocation = "Final already posted"
+			service = share.move.final.service.ID
+		case share.move != nil:
+			allocation = "Prorated from " + share.service.ServiceFrom
 		case service == "":
 			allocation = "Left unbilled"
 		case share.cents == 0:

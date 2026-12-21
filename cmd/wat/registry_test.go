@@ -168,6 +168,8 @@ bank_accounts:
 
 	_, err = run("service", "close", "S-0001", "--through", "2021-01-31")
 	require.NoError(t, err)
+	_, err = run("service", "final-assessment", "S-0001", "--amount", "25", "--reference", "Closing invoice")
+	require.ErrorContains(t, err, "billing settings in wat.yaml", "the final charge takes no posting date, account or liability role")
 	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "NOT SETTLED")

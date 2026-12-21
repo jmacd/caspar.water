@@ -159,7 +159,7 @@ func (b *Books) recognitionEvidence() (map[string]journalTransaction, *fileState
 }
 
 func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling bool) error {
-	if _, err := appliedBillingSpans(txs, readableEvidenceVersion); err != nil {
+	if _, _, err := b.billingRecords(txs); err != nil {
 		return err
 	}
 	sources, _, err := b.recognitionEvidence()

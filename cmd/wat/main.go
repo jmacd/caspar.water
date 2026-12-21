@@ -50,7 +50,7 @@ func command() *cobra.Command {
 				return nil
 			}
 			accountHistory := cmd.Name() == "history" && cmd.Parent() != nil && cmd.Parent().Name() == "account"
-			if accountHistory || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
 				books, err = wat.OpenPrepared(cfg)
 			} else {
 				books, err = wat.Open(cfg)
