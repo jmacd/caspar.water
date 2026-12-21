@@ -237,7 +237,8 @@ func TestCutoverIndependentReviewCopy(t *testing.T) {
 	require.NotContains(t, converted, "recognition-digest:")
 	require.NotContains(t, converted, "billing-expenses:")
 	require.Contains(t, converted, "billing-evidence-version: 2")
-	require.Contains(t, read(t, filepath.Join(copy, recognitionSourcesFile)), "; id: test-tax")
+	require.NoFileExists(t, filepath.Join(copy, recognitionSourcesFile))
+	require.Contains(t, read(t, filepath.Join(copy, "books", "bank-checking.journal")), "; recognition-lock-3: 2022-H1 accrual ")
 	require.Equal(t, original, read(t, b.Config.ManualJournal))
 	_, err = b.ReviewEvidenceCopy(copy, true)
 	require.ErrorContains(t, err, "already exists")
@@ -264,11 +265,41 @@ func TestCutoverIndependentReviewCopy(t *testing.T) {
 	require.ErrorContains(t, err, "recognition source fingerprint")
 }
 
-func TestReadableRecognitionRecordsNewSources(t *testing.T) {
+func TestYearDirectoryRecognitionUsesPaymentYear(t *testing.T) {
 	b, bank := recognitionFixture(t)
 	source := read(t, bank)
+	dir, path := b.Config.booksDir(), b.Config.configPath
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"manual_journal: books/*/manual.journal\n"), 0600))
+	_, err := LoadConfig(path)
+	require.ErrorContains(t, err, "would be omitted")
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"historical_journals: [books/bank-checking.journal]\n"), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	_, _, err = b.EditDraft("test-insurance")
+	require.ErrorContains(t, err, "read-only")
+	s, err := b.recognitionSource("test-insurance")
+	require.NoError(t, err)
+	p, err := s.plan(2, "2023-11", "")
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(dir, "2023"))
+	_, err = p.apply(p.token, true)
+	require.NoError(t, err)
+	schedule := read(t, filepath.Join(dir, "2023", "synthetic.journal"))
+	require.Equal(t, 12, strings.Count(schedule, "recognition-source: test-insurance"))
+	require.Contains(t, schedule, "2024-10-31 Journal")
+	require.NoDirExists(t, filepath.Join(dir, "2024"))
+	require.Equal(t, source, read(t, bank))
+	require.NoError(t, b.Check())
+}
+
+func markedRecognitionFixture(t *testing.T) (*Books, string) {
+	t.Helper()
+	b, bank := recognitionFixture(t)
 	path := b.Config.configPath
 	cfgText := read(t, path) + `
+manual_journal: books/manual-*.journal
 evidence_version: 2
 recognition_rules:
   - kind: insurance
@@ -283,6 +314,14 @@ recognition_rules:
 	require.NoError(t, err)
 	b, err = Open(cfg)
 	require.NoError(t, err)
+	return b, bank
+}
+
+func TestReadableRecognitionRecordsNewSources(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	source := read(t, bank)
+	path := b.Config.configPath
+	want := source
 	for _, tc := range []struct {
 		id       string
 		number   int
@@ -292,25 +331,72 @@ recognition_rules:
 		require.NoError(t, err)
 		p, err := s.plan(tc.number, tc.coverage, "")
 		require.NoError(t, err)
+		require.NoFileExists(t, p.snapshot.target, "preview must not create a yearly journal")
+		require.Equal(t, want, read(t, bank), "preview must not annotate the payment")
+		require.Contains(t, p.preview, p.marker.comment())
 		require.Contains(t, p.journal, "recognition-evidence-version: 2")
 		require.NotContains(t, p.journal, "recognition-digest:")
 		_, err = p.apply(p.token, true)
 		require.NoError(t, err)
+		anchor := "; id: " + tc.id + "\n"
+		want = strings.Replace(want, anchor, anchor+p.marker.comment()+"\n", 1)
+		require.Equal(t, want, read(t, bank), "only the new marker should be inserted")
 	}
 	require.NoError(t, b.Check())
-	require.Equal(t, source, read(t, bank))
+	dir := filepath.Dir(bank)
+	require.Equal(t, 7, strings.Count(read(t, filepath.Join(dir, "synthetic-2022.journal")), "recognition-source: test-tax"))
+	insurance := filepath.Join(dir, "synthetic-2023.journal")
+	require.Equal(t, 12, strings.Count(read(t, insurance), "recognition-source: test-insurance"))
+	require.Contains(t, read(t, insurance), "2024-10-31 Journal")
+	require.NoFileExists(t, filepath.Join(dir, "synthetic-2024.journal"))
+	require.NoFileExists(t, filepath.Join(dir, "manual-2023.journal"))
 	evidencePath := filepath.Join(b.Config.root, recognitionSourcesFile)
-	original := read(t, evidencePath)
-	require.Equal(t, 1, strings.Count(original, "; id: test-tax"))
-	require.Equal(t, 1, strings.Count(original, "; id: test-insurance"))
+	require.NoFileExists(t, evidencePath)
+	_, err := b.parseRecognitionSources([]byte("include generated/books.journal\n"))
+	require.ErrorContains(t, err, "must not include other journals")
+	// Reconstruct an older workspace: the schedules stay exactly as posted.
+	original := sourceNotice + "include books/accounts.journal\n\n" + source
+	require.NoError(t, os.WriteFile(bank, []byte(source), 0600))
+	require.NoError(t, os.WriteFile(evidencePath, []byte(original), 0600))
+	require.NoError(t, os.Remove(b.Config.Journal))
+	b, err = Open(b.Config)
+	require.NoError(t, err)
+	report, err := b.RecognitionMarkers()
+	require.NoError(t, err)
+	require.Contains(t, report, "2 missing recognition marker(s)")
+	require.Contains(t, report, "books/bank-checking.journal:2")
+	require.Equal(t, source, read(t, bank))
+	require.Equal(t, original, read(t, evidencePath))
+	for line := range strings.Lines(want) {
+		if strings.Contains(line, "; recognition-lock-") {
+			require.Contains(t, report, line)
+		}
+	}
+	first, _, ok := strings.Cut(want, "2023-10-25")
+	require.True(t, ok)
+	_, last, ok := strings.Cut(source, "2023-10-25")
+	require.True(t, ok)
+	require.NoError(t, os.WriteFile(bank, []byte(first+"2023-10-25"+last), 0600))
+	report, err = b.RecognitionMarkers()
+	require.NoError(t, err)
+	require.Contains(t, report, "1 missing recognition marker(s)")
+	require.NotContains(t, report, "test-tax")
+	require.NoError(t, os.WriteFile(bank, []byte(want), 0600))
+	report, err = b.RecognitionMarkers()
+	require.NoError(t, err)
+	require.Contains(t, report, "No missing recognition markers")
+	require.NoError(t, os.Remove(evidencePath))
+	require.NoError(t, b.Check(), "the markers alone must verify the existing schedules")
+	require.NoError(t, os.WriteFile(evidencePath, []byte(original), 0600))
+	require.NoError(t, os.WriteFile(bank, []byte(source), 0600))
 	// Renaming a configured path is not a change of amount or custody.
 	rename := func(text string) string {
 		return strings.ReplaceAll(text, testInsuranceAsset, "Asset:174.001:Prepaid:Policy")
 	}
-	for _, file := range []string{bank, path, b.Config.ManualJournal, evidencePath} {
+	for _, file := range []string{bank, path, insurance, evidencePath} {
 		require.NoError(t, os.WriteFile(file, []byte(rename(read(t, file))), 0600))
 	}
-	cfg, err = LoadConfig(path)
+	cfg, err := LoadConfig(path)
 	require.NoError(t, err)
 	b, err = Open(cfg)
 	require.NoError(t, err)
@@ -333,6 +419,86 @@ recognition_rules:
 	require.NoError(t, os.WriteFile(evidencePath, []byte(strings.Replace(rename(original), "Insurance premium", "Changed memo", 1)), 0600))
 	_, err = OpenPrepared(cfg)
 	require.ErrorContains(t, err, "recognition payment source test-insurance changed (payee or memo)")
+}
+
+func TestRecognitionMarkerLocksFinancialFactsNotDescriptions(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	s, err := b.recognitionSource("test-tax")
+	require.NoError(t, err)
+	p, err := s.plan(3, "2022-H1", "accrual")
+	require.NoError(t, err)
+	_, err = p.apply(p.token, true)
+	require.NoError(t, err)
+	d, entry, err := b.EditDraft("test-tax")
+	require.NoError(t, err)
+	entry.Payee, entry.Description = "Electric company", "Corrected memo"
+	_, err = d.Preview(entry)
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	payment := read(t, bank)
+	require.Contains(t, payment, p.marker.comment())
+	require.Contains(t, payment, "Electric company | Corrected memo")
+	schedule := read(t, p.snapshot.target)
+	for _, tc := range []struct{ name, path, data, message string }{
+		{"other split", bank, strings.NewReplacer("$-150.03", "$-151.03", "$30.00", "$31.00").Replace(payment), "checksum mismatch"},
+		{"other account", bank, strings.Replace(payment, "Expense:615.000:Utility", "Equity:218.000:Owner", 1), "checksum mismatch"},
+		{"payment date", bank, strings.Replace(payment, "2022-03-04", "2022-03-05", 1), "recognition"},
+		{"missing marker", bank, strings.Replace(payment, p.marker.comment()+"\n", "", 1), "missing its recognition marker"},
+		{"wrong terms", bank, strings.Replace(payment, "2022-H1 accrual", "2022-H2 accrual", 1), "checksum mismatch"},
+		{"missing schedule", p.snapshot.target, "", "marker but no schedule"},
+		{"changed schedule", p.snapshot.target, strings.ReplaceAll(schedule, "20.01", "20.02"), "scheduled postings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := read(t, tc.path)
+			require.NotEqual(t, original, tc.data)
+			require.NoError(t, os.WriteFile(tc.path, []byte(tc.data), 0600))
+			t.Cleanup(func() { require.NoError(t, os.WriteFile(tc.path, []byte(original), 0600)) })
+			out, err := b.RecognitionMarkers()
+			require.ErrorContains(t, err, tc.message)
+			require.Empty(t, out, "do not supply replacement checksums for unverified entries")
+		})
+	}
+}
+
+func TestRecognitionMarkersSharePayment(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	text := strings.Replace(read(t, bank), "Expense:615.000:Utility", testInsuranceAsset, 1)
+	require.NoError(t, os.WriteFile(bank, []byte(text), 0600))
+	for _, tc := range []struct {
+		number   int
+		coverage string
+	}{{3, "2022-H1"}, {2, "2022-01"}} {
+		s, err := b.recognitionSource("test-tax")
+		require.NoError(t, err)
+		p, err := s.plan(tc.number, tc.coverage, "")
+		require.NoError(t, err)
+		_, err = p.apply(p.token, true)
+		require.NoError(t, err)
+	}
+	require.Equal(t, 2, strings.Count(read(t, bank), "; recognition-lock-"))
+	require.NoError(t, b.Check())
+	out, err := b.SpreadPosting("test-tax", 3, "", "", "", false)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+}
+
+func TestRecognitionInterruptedSaveReportsRecovery(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	original := read(t, bank)
+	s, err := b.recognitionSource("test-tax")
+	require.NoError(t, err)
+	p, err := s.plan(3, "2022-H1", "")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p.snapshot.target+".wat-lock", []byte("busy"), 0600))
+	backup, err := p.apply(p.token, true)
+	require.ErrorContains(t, err, "incomplete spread")
+	require.ErrorContains(t, err, backup)
+	require.Equal(t, original, read(t, backup))
+	require.Contains(t, read(t, bank), p.marker.comment())
+	require.Empty(t, read(t, p.snapshot.target))
+	require.ErrorContains(t, b.Check(), "marker but no schedule")
 }
 
 func TestRecognitionPaymentDiagnostics(t *testing.T) {

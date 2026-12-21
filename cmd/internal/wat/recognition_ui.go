@@ -55,7 +55,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		return
 	}
 	form := themedForm().SetItemPadding(0).SetCancelFunc(back)
-	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Recognition schedule - no change to the original payment ")
+	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Recognition schedule - no new bank payment ")
 	coverage := themedInputField().SetFieldWidth(10)
 	form.AddFormItem(coverage)
 	if r.months == 6 {
@@ -154,6 +154,10 @@ func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
 	}
 	fmt.Fprintf(&out, "%s  |  %s from the %s payment\nCoverage: %s to %s (%d months)\n",
 		expense, closeUSD(p.cents), p.source.Date, p.span.first, p.span.last, r.months)
+	if p.marker.number != 0 {
+		fmt.Fprintf(&out, "Apply adds %s to %s and posts the schedule. F4 shows the marker.\n",
+			p.marker.name(), p.snapshot.books.transactionLocation(p.source))
+	}
 	if p.warnings {
 		out.WriteString("\n" + p.warningText)
 	}

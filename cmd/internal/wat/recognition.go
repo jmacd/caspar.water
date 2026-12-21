@@ -174,6 +174,8 @@ func recognitionCents(tx journalTransaction, i int) (int64, error) {
 type recognitionPlan struct {
 	snapshot                *Draft
 	source                  journalTransaction
+	marker                  recognitionMarker
+	paymentEdit             evidenceEdit
 	journal, preview, token string
 	existing, warnings      bool
 	span                    billingSpan
@@ -198,7 +200,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if cents <= 0 || p.Date != nil || p.Date2 != nil {
 		return nil, fmt.Errorf("select a positive asset debit dated with the original payment")
 	}
-	key := fmt.Sprintf("spread-%x-%d", sha256.Sum256([]byte(s.id)), number)
+	key := spreadKey(s.id, number)
 	if method == "" {
 		method = "asset"
 		if r.liability != "" {
@@ -269,6 +271,21 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		plan.preview = "Already recorded; no new entries.\n" + out.String()
 		return plan, nil
 	}
+	if s.draft.books.Config.EvidenceVersion == readableEvidenceVersion {
+		if err := plan.checkPaymentWritable(); err != nil {
+			return nil, err
+		}
+		plan.marker, err = recognitionMarkerFor(s.tx, number, coverage, method, lines)
+		if err != nil {
+			return nil, err
+		}
+		data := s.draft.files[s.draft.books.transactionFile(s.tx)].data
+		plan.paymentEdit, err = markerInsertion(s.tx, data, []recognitionMarker{plan.marker})
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&out, "Annotate payment at %s after its id:\n%s\n", s.draft.books.transactionLocation(s.tx), plan.marker.comment())
+	}
 	payees, err := s.draft.books.declaredPayees()
 	if err != nil {
 		return nil, err
@@ -294,7 +311,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 }
 
 func matchesRecognition(tx journalTransaction, l recognitionLine) bool {
-	if tx.Date != l.date || len(tx.Postings) != 2 || tx.Postings[0].Account != l.debit || tx.Postings[1].Account != l.credit {
+	if tx.Date != l.date || tx.Date2 != nil || len(tx.Postings) != 2 || tx.Postings[0].Account != l.debit || tx.Postings[1].Account != l.credit {
 		return false
 	}
 	for i, want := range []int64{l.cents, -l.cents} {
@@ -391,30 +408,13 @@ func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error)
 	if p.warnings && !acknowledged {
 		return "", fmt.Errorf("review and explicitly acknowledge the schedule warnings before applying")
 	}
-	d := p.snapshot
-	if d.books.Config.EvidenceVersion == 2 {
-		if err := d.unchanged(); err != nil {
-			return "", err
-		}
-		if err := p.preserveSource(); err != nil {
-			return "", fmt.Errorf("recognition evidence (no schedule posted): %w", err)
-		}
+	if p.marker.number != 0 {
+		return p.applyMarked()
 	}
+	d := p.snapshot
 	data := d.proposedText(p.journal)
 	backup, _, err := d.saveJournal(data, func() error {
-		return d.withProposedBooks(map[string][]byte{d.target: data}, func(journal string) error {
-			if err := d.books.checkSyntax(journal); err != nil {
-				return err
-			}
-			if d.books.Config.EvidenceVersion != readableEvidenceVersion {
-				return nil
-			}
-			txs, err := d.books.transactions(journal)
-			if err != nil {
-				return err
-			}
-			return d.books.validateReadableRecords(txs, false)
-		})
+		return d.withProposedBooks(map[string][]byte{d.target: data}, d.books.checkSyntax)
 	})
 	return backup, err
 }

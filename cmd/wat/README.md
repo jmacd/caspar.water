@@ -142,6 +142,9 @@ you can archive the old `books.journal`, `accounts.journal` and
 `account-payees.journal` **if they carry Wat's generated header**. The same
 applies to `payees.journal` only with `payee_registry: true` and a generated
 header. Do not remove manual declarations or transaction journals.
+Keep `recognition-sources.journal` until you have [migrated its payment
+markers](#migrate-existing-recognition-schedules). Wat can read the old
+evidence header without the former `books/accounts.journal` file.
 
 ### Yearly journals
 
@@ -236,11 +239,11 @@ bank amounts, source rows, or reconciliation evidence. Existing entries are
 never rewritten merely by opening or searching them; editing an existing
 transaction starts with its recorded payee.
 
-For payments used in a recognition schedule, Wat compares the full saved
-transaction in `recognition-sources.journal` with the live payment. If
-`check` reports **payee only** after a rename, restore the saved spelling on
-that payment first. Then declare it as an alias of the preferred name. An
-alias does not change the saved evidence or authorize a different transaction.
+Recognition markers protect financial details, not payee spelling or memo
+text. A corrected payee must still be declared. While the old evidence file
+is present, Wat also checks its original payment text. Finish the
+[marker migration](#migrate-existing-recognition-schedules) before correcting
+that text. Finished bank reconciliations remain locked independently.
 
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
@@ -1751,9 +1754,10 @@ identities remain stable.
 
 On the revision form, focus the **account or amount of the asset debit** and
 press **F5**. Save and reopen any edited source first. Alternatively press
-**F5** on the saved transaction in journal history and choose its posting;
-this also works for historical or reconciled payments with a unique ID.
-Spreading never edits the payment or posts another bank movement.
+**F5** on the saved transaction in journal history and choose its posting.
+With `evidence_version: 2`, a new spread requires an unreconciled payment
+in a writable journal with a unique, standalone `; id:` line. Wat inserts
+one comment after that line. It never posts another bank movement.
 
 - Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
   `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
@@ -1797,6 +1801,40 @@ and `--acknowledge` only if you have reviewed warnings. In the
 `synthetic.journal`. An already-applied schedule is displayed, not duplicated. Missing or
 changed entries in a partially present schedule require manual reconciliation.
 The source bank evidence, expense billing policy and prior bills are unchanged.
+
+### Recognition markers
+
+The payment carries one `; recognition-lock-N: COVERAGE METHOD CHECKSUM`
+comment per spread posting, where `N` is its one-based position. The SHA-256
+checksum covers the payment ID, dates, bank-row link, **all** ordered accounts
+and amounts in cents, the selected posting, coverage and method, and the
+expected schedule IDs, dates, accounts and amounts. Wat verifies each linked
+entry and rejects a marker without its schedule. Moving a transaction between
+files does not affect its checksum. This detects inconsistent edits, not
+deliberate rewriting of both records; keep private version history.
+
+Review the proposed marker and schedule before applying. Wat validates both
+together. If they share a journal, Wat saves them together. Otherwise, Wat
+saves the payment marker first and the schedule second, with a recovery copy
+for each file. These two saves are **not atomic**. If Wat reports an incomplete
+spread, stop editing, inspect both files and the reported recovery copy,
+and restore the payment only after confirming the schedule was not written.
+Run `wat check` before previewing again.
+
+### Migrate existing recognition schedules
+
+For a workspace with `evidence_version: 2` and `recognition-sources.journal`,
+stop Wat, back up the books and keep the old evidence file in place:
+
+1. Run `wat recognition-markers`. This read-only report verifies the old
+   evidence and schedules, then prints the journal path, line, payment ID
+   and exact comment for each missing marker. It does not refresh the master.
+2. Insert each indented comment directly after the matching `; id:` line in
+   the **original payment**, before the postings. Use the ID rather than
+   relying on line numbers after edits. Leave the synthetic entries unchanged.
+3. Rerun `wat recognition-markers`. Only when it reports no missing markers,
+   archive `recognition-sources.journal` outside the workspace and run
+   `wat check`. Do not include the archive in the ledger or reapply the spreads.
 
 ## Revise working entries
 

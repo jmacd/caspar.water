@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -72,8 +71,21 @@ func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, 
 			problems = append(problems, fmt.Errorf("recognition payment source %s is missing: %s %q saved at %s",
 				id, expected.Date, expected.Description, b.transactionLocation(expected)))
 		case 1:
-			if !sameEvidenceTransaction(expected, matches[0]) {
-				problems = append(problems, b.recognitionPaymentChange(id, expected, matches[0]))
+			current := matches[0]
+			// During a manual migration the old copy and the new markers
+			// coexist. Compare the old evidence without the added lock lines.
+			if slices.ContainsFunc(current.Tags, isRecognitionLock) {
+				current.Tags = slices.DeleteFunc(slices.Clone(current.Tags), isRecognitionLock)
+				var comment strings.Builder
+				for line := range strings.Lines(current.Comment) {
+					if !strings.HasPrefix(strings.TrimSpace(line), recognitionLockPrefix) {
+						comment.WriteString(line)
+					}
+				}
+				current.Comment = comment.String()
+			}
+			if !sameEvidenceTransaction(expected, current) {
+				problems = append(problems, b.recognitionPaymentChange(id, expected, current))
 			}
 		default:
 			var locations []string
@@ -202,101 +214,5 @@ func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling 
 			return fmt.Errorf("billing evidence: %s", strings.TrimSpace(warn))
 		}
 	}
-	return nil
-}
-
-// Publish a source before the journal save. A failure between saves leaves
-// only a verified evidence record, never a booked schedule without its source.
-func (p *recognitionPlan) preserveSource() error {
-	d := p.snapshot
-	b := d.books
-	path := filepath.Join(b.Config.root, recognitionSourcesFile)
-	existing, state, err := b.recognitionEvidence()
-	if err != nil {
-		return err
-	}
-	id := transactionTag(p.source, "id")
-	if prior, ok := existing[id]; ok {
-		if !sameEvidenceTransaction(prior, p.source) {
-			return b.recognitionPaymentChange(id, prior, p.source)
-		}
-		d.inputs[path] = *state
-		return nil
-	}
-	data := d.files[b.transactionFile(p.source)].data
-	start, end, err := entryOffsets(p.source, data)
-	if err != nil {
-		return err
-	}
-	base := []byte(sourceHeader)
-	if state != nil {
-		base = state.data
-	}
-	proposed := bytes.Join([][]byte{base, data[start:end], nil}, []byte("\n"))
-	validate := func() error {
-		return d.withProposedBooks(nil, func(journal string) error {
-			staged := *b
-			staged.Config.root = filepath.Dir(filepath.Dir(journal))
-			if err := createExclusiveFile(filepath.Join(staged.Config.root, recognitionSourcesFile), proposed); err != nil {
-				return err
-			}
-			records, _, err := staged.recognitionEvidence()
-			if err != nil {
-				return err
-			}
-			if len(records) != len(existing)+1 || !sameEvidenceTransaction(records[id], p.source) {
-				return fmt.Errorf("recognition evidence for %s cannot be preserved", id)
-			}
-			for key, prior := range existing {
-				if !sameEvidenceTransaction(prior, records[key]) {
-					return fmt.Errorf("recognition evidence for %s would change", key)
-				}
-			}
-			return nil
-		})
-	}
-	if state == nil {
-		if err := validate(); err != nil {
-			return err
-		}
-		if err := d.unchanged(); err != nil {
-			return err
-		}
-		// Publish the complete file atomically; never overwrite a racing writer.
-		tmp, err := os.CreateTemp(b.Config.root, ".wat-recognition-")
-		if err != nil {
-			return err
-		}
-		name := tmp.Name()
-		err = tmp.Close()
-		if err == nil {
-			err = writeSynced(name, proposed, 0600)
-		}
-		if err == nil {
-			err = os.Link(name, path)
-		}
-		if err == nil {
-			err = syncDirectory(b.Config.root)
-		}
-		if err = errors.Join(err, os.Remove(name)); err != nil {
-			return err
-		}
-	} else {
-		if prior, ok := d.inputs[path]; ok && !bytes.Equal(prior.data, state.data) {
-			return fmt.Errorf("recognition evidence changed; reopen the spread preview")
-		}
-		d.inputs[path] = *state
-		if _, _, err := saveSingleFile(path, *state, proposed, d.unchanged, validate); err != nil {
-			return err
-		}
-	}
-	existing, state, err = b.recognitionEvidence()
-	if err != nil {
-		return err
-	}
-	if state == nil || !bytes.Equal(state.data, proposed) || !sameEvidenceTransaction(existing[id], p.source) {
-		return fmt.Errorf("recognition source %s did not round-trip; no schedule posted", id)
-	}
-	d.inputs[path] = *state
 	return nil
 }

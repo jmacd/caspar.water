@@ -50,7 +50,7 @@ func command() *cobra.Command {
 				return nil
 			}
 			accountHistory := cmd.Name() == "history" && cmd.Parent() != nil && cmd.Parent().Name() == "account"
-			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "recognition-markers" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
 				books, err = wat.OpenPrepared(cfg)
 			} else {
 				books, err = wat.Open(cfg)
@@ -317,6 +317,19 @@ func command() *cobra.Command {
 	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
 	mustRequireFlags(spread, "posting")
 	root.AddCommand(spread)
+	root.AddCommand(&cobra.Command{
+		Use:   "recognition-markers",
+		Short: "Print missing payment markers for verified recognition schedules without writing files",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			text, err := books.RecognitionMarkers()
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
+			return err
+		},
+	})
 	root.AddCommand(billingCommand(func() *wat.Books { return books }))
 	root.AddCommand(registryCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
 	return root
