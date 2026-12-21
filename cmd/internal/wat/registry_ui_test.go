@@ -146,6 +146,23 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
 }
 
+func TestAccountStatementKeepsAmountsBeforeLongDescriptions(t *testing.T) {
+	b := accountFixture(t)
+	saveAccountEntry(t, b, "2021-01-15", "Example Account", strings.Repeat("Long assessment description ", 6), []Posting{
+		{serviceAR, "75"}, {serviceIncome, "-75"},
+	})
+	saveAccountEntry(t, b, "2021-02-01", "Deposit", "Payment", []Posting{
+		{serviceBank, "80"}, {serviceAR, "-80"},
+	})
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.accountReportForm("account", "A-0001") })
+	key(tcell.KeyTab, 0)
+	key(tcell.KeyTab, 0)
+	frame := key(tcell.KeyEnter, 0)
+	require.Regexp(t, `2021-01-15 +\$75\.00 +\$75\.00 +Long assessment`, frame.text)
+	require.Regexp(t, `2021-02-01 +-\$80\.00 +-\$5\.00 +Deposit`, frame.text)
+	require.Contains(t, frame.text, "Closing balance: -$5.00")
+}
+
 func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
 	b := accountFixture(t)
 	d, err := b.NewRegistryDraft()

@@ -945,8 +945,9 @@ wat account show A-0001 --as-of 2026-11-16
 wat connection show C-0001 --as-of 2026-11-16
 ```
 
-Reports are read-only text, using hledger's opening balances, dated registers,
-and closing balances. The end date is inclusive; the default start is the
+Reports are read-only text. Each posting shows the date, signed change,
+running balance and description. A negative receivable is a customer credit.
+The end date is inclusive; the default start is the
 service start (or the as-of date for service not yet begun). Earlier postings
 remain in the opening balance. Account/connection reports keep each service
 account and liability separate, rather than silently transferring or netting

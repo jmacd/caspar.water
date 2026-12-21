@@ -493,11 +493,49 @@ func TestServicePaymentAllocationAndDatedStatement(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, report, "Opening balance: $150.00")
 	require.Contains(t, report, "Closing balance: $50.00")
-	require.Contains(t, report, "Account payment")
+	require.Contains(t, strings.Join(strings.Fields(report), " "), "2021-02-01 -$100.00 $50.00 Deposit | Account payment")
 	require.NotContains(t, report, "Later charge")
 	require.Contains(t, report, "liability")
 	require.Contains(t, report, "billing completeness")
 	require.NoError(t, books.Check())
+}
+
+func TestStatementRunningBalancesStayWithServiceAndRole(t *testing.T) {
+	b := accountFixture(t)
+	draft, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	conn, err := draft.AddConnection("Shop", []string{"Second Street"}, "", "")
+	require.NoError(t, err)
+	second, err := draft.OpenService(Service{Account: "A-0001", Connection: conn, ServiceFrom: "2021-01-01"})
+	require.NoError(t, err)
+	_, err = draft.Save()
+	require.NoError(t, err)
+	other, err := draft.Registry.Service(second)
+	require.NoError(t, err)
+	text := `2021-03-31 Example Account | Next assessment
+    ` + serviceAR + `  $30.00
+    ` + serviceIncome + `  $-30.00
+
+2021-01-31 Example Account | First assessment
+    ` + serviceAR + `  $80.000
+    ` + serviceIncome + `  $-80.000
+
+2021-02-01 Deposit | Combined payment
+    ` + serviceBank + `  $160.00
+    ` + serviceAR + `  $-100.00
+    ` + serviceDeposit + `  $-10.00
+    ` + other.ReceivableAccount + `  $-50.00
+`
+	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(text), 0600))
+	report, err := b.AccountReport("account", "A-0001", "", "2021-03-31")
+	require.NoError(t, err)
+	plain := strings.Join(strings.Fields(report), " ")
+	require.Contains(t, plain, "Date Change Balance Description 2021-01-31 $80.00 $80.00 First assessment "+
+		"2021-02-01 -$100.00 -$20.00 Deposit | Combined payment 2021-03-31 $30.00 $10.00 Next assessment Closing balance: $10.00")
+	require.Contains(t, plain, "2021-02-01 -$10.00 -$10.00 Deposit | Combined payment Closing balance: -$10.00")
+	require.Contains(t, plain, "2021-02-01 -$50.00 -$50.00 Deposit | Combined payment Closing balance: -$50.00")
+	require.NotContains(t, report, "$160.00")
+	require.Equal(t, text, read(t, b.Config.ManualJournal))
 }
 
 func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {

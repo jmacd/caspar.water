@@ -3,7 +3,6 @@ package wat
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 	"time"
 
@@ -112,8 +111,7 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	end, err := time.Parse("2006-01-02", asOf)
-	if err != nil || asOf == "9999-12-31" {
+	if _, err := time.Parse("2006-01-02", asOf); err != nil || asOf == "9999-12-31" {
 		return "", fmt.Errorf("as-of must be a valid YYYY-MM-DD date before 9999-12-31")
 	}
 	if from == "" {
@@ -136,6 +134,10 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	activity, err := b.accountActivity(registry, account, []Service{service}, from, asOf)
+	if err != nil {
+		return "", err
+	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s\nService statement: %s\nAccount: %s | %s\nBilling address: %s\nConnection: %s | %s\nService address: %s\n",
 		b.Config.Name, service.ID, account.ID, account.Payee, strings.Join(account.BillingAddress.Lines, ", "),
@@ -146,40 +148,29 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 	}
 	fmt.Fprintf(&out, "Service: %s through %s\nReport: %s through %s (inclusive)\n", service.ServiceFrom, through, from, asOf)
 	for _, role := range service.roles() {
-		query := "acct:^" + regexp.QuoteMeta(role.account) + "(:|$)"
-		balance := func(before string) (string, error) {
-			text, err := b.run(b.Config.Journal, "balance", query, "--end", before, "--depth=1", "--no-total", "--format=%(total)", "--strict")
-			if err != nil {
-				return "", err
+		fmt.Fprintf(&out, "\n%s: %s\nOpening balance: %s\n", role.name, role.account, closeUSD(activity.opening[role.name]))
+		const columns = "%-10s  %12s  %12s  %s\n"
+		hasRows := false
+		for _, row := range activity.rows {
+			if row.role != role.name {
+				continue
 			}
-			if strings.TrimSpace(text) == "" {
-				return "$0.00", nil
+			if !hasRows {
+				fmt.Fprintf(&out, columns, "Date", "Change", "Balance", "Description")
+				hasRows = true
 			}
-			return strings.TrimSpace(text), nil
+			description := strings.TrimPrefix(row.tx.Description, account.Payee+" | ")
+			if row.postingAccount != role.account {
+				description += "  [" + strings.TrimPrefix(row.postingAccount, role.account+":") + "]"
+			}
+			fmt.Fprintf(&out, columns, row.tx.Date, closeUSD(row.change), closeUSD(row.balance), description)
 		}
-		opening, err := balance(from)
-		if err != nil {
-			return "", err
-		}
-		exclusiveEnd := end.AddDate(0, 0, 1).Format("2006-01-02")
-		closing, err := balance(exclusiveEnd)
-		if err != nil {
-			return "", err
-		}
-		activity, err := b.run(b.Config.Journal, "register", query,
-			"--begin", from, "--end", exclusiveEnd, "--historical", "--width=140", "--strict")
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&out, "\n%s: %s\nOpening balance: %s\n", role.name, role.account, opening)
-		if strings.TrimSpace(activity) == "" {
+		if !hasRows {
 			out.WriteString("No activity in this report period.\n")
-		} else {
-			out.WriteString(activity)
 		}
-		fmt.Fprintf(&out, "Closing balance: %s\n", closing)
+		fmt.Fprintf(&out, "Closing balance: %s\n", closeUSD(activity.closing[role.name]))
 	}
-	out.WriteString("\nLedger signs: positive receivable = owed to utility; negative liability = owed to the account holder.\n")
+	out.WriteString("\nReceivable: positive = amount due; negative = credit. Negative liability = owed to the account holder.\n")
 	out.WriteString("A receivable credit requires review; it is not automatically income, a security deposit, or settlement.\n")
 	out.WriteString("Ledger activity alone does not establish billing completeness or final settlement.\n")
 	return out.String(), nil

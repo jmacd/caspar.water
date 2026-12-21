@@ -317,7 +317,7 @@ func (ui *terminal) accountReportForm(kind, id string) {
 			ui.message(" Report failed ", err.Error(), show)
 			return
 		}
-		view := tview.NewTextView().SetWrap(false).SetText(text)
+		view := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetText(text)
 		view.SetBorder(true).SetTitle(" Recorded activity / settlement review ")
 		view.SetDoneFunc(func(_ tcell.Key) { show() })
 		ui.screen("Account statement", view, "Arrows/PgUp/PgDn Scroll | Esc Back")
