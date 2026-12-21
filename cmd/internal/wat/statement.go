@@ -951,7 +951,7 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			}
 		}
 		choices := make(map[string]bool)
-		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && !genericStatementDeposit(b.canonicalDescription(row.Description))
+		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && statementAccountHasIdentity(b.canonicalDescription(row.Description))
 		for _, tx := range transactions {
 			for _, name := range []string{"bank-row", "bank-description"} {
 				count := 0

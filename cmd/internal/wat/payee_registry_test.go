@@ -126,8 +126,10 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(read(t, books.Config.ManualJournal), aliasJournal))
 
+	_, _, err = books.DeclarePayee("Other company")
+	require.NoError(t, err)
 	registry := read(t, books.Config.PayeeRegistryFile)
-	_, _, err = books.AddPayeeAlias("Journal", "POWER ONLINE")
+	_, _, err = books.AddPayeeAlias("Other company", "POWER ONLINE")
 	require.ErrorContains(t, err, "ambiguous")
 	require.Equal(t, registry, read(t, books.Config.PayeeRegistryFile))
 	require.NoError(t, os.Remove(books.Config.Journal))

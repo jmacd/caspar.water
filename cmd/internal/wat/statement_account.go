@@ -109,7 +109,8 @@ func (b *Books) statementAccountAIConfigured() bool {
 }
 
 func statementAccountHasIdentity(text string) bool {
-	return !genericStatementDeposit(text) && hasPayeeNameWords(text)
+	name, _, _ := strings.Cut(text, "|")
+	return !isTransactionLabel(strings.TrimSpace(name)) && !genericStatementDeposit(text) && hasPayeeNameWords(text)
 }
 
 // Ignore deposit labels and references, not named payers like "Deposit Supply".

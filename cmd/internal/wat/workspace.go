@@ -99,7 +99,7 @@ func generatedMaster(cfg Config) []byte {
 		fmt.Fprintf(&text, "account %s\n", bank.Account)
 	}
 	text.WriteByte('\n')
-	names := slices.Concat(cfg.payeeDeclarations, cfg.registryPayees)
+	names := slices.Concat(transactionLabels, cfg.payeeDeclarations, cfg.registryPayees)
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
 		fmt.Fprintf(&text, "payee %s\n", name)

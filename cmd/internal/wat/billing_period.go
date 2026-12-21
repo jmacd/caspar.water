@@ -210,7 +210,7 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 		return "", err
 	}
 	if !slices.Contains(payees, "Journal") {
-		return "", fmt.Errorf("declare the Journal payee before applying a billing cutoff")
+		return "", fmt.Errorf("generated master is missing the built-in Journal label; restart Wat")
 	}
 	data := snapshot.proposedText(text)
 	backup, _, err := snapshot.saveJournal(data, func() error {

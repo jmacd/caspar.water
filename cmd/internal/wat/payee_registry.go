@@ -59,6 +59,11 @@ func (r *PayeeRegistry) validate(accounts []string) error {
 			return fmt.Errorf("payee alias conflicts with account name %q", account)
 		}
 	}
+	for _, label := range transactionLabels {
+		if canonical, ok := r.names[payeeKey(label)]; ok && canonical != label {
+			return fmt.Errorf("payee name or alias conflicts with built-in transaction label %q", label)
+		}
+	}
 	return nil
 }
 
@@ -129,7 +134,7 @@ func InitPayeeRegistry(cfg Config) (string, error) {
 	}
 	registry := PayeeRegistry{Version: 1, Payees: []PayeeRecord{}}
 	for _, name := range strings.Split(strings.TrimSpace(text), "\n") {
-		if name != "" {
+		if name != "" && !isTransactionLabel(name) {
 			registry.Payees = append(registry.Payees, PayeeRecord{Name: name})
 		}
 	}
@@ -222,6 +227,7 @@ func (b *Books) preferredPayees() ([]string, error) {
 	for i := range names {
 		names[i] = b.canonicalPayee(names[i])
 	}
+	names = slices.DeleteFunc(names, isTransactionLabel)
 	slices.Sort(names)
 	return slices.Compact(names), nil
 }

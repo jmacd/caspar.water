@@ -446,7 +446,7 @@ payee Journal
 		Model:              "ollama/test",
 		CreatedAt:          "2025-01-02T03:04:05Z",
 		Candidates:         []int{2},
-		DeclaredPayees:     []string{"Deposit", "Electric company", "Feiner Fixings", "Journal"},
+		DeclaredPayees:     []string{"Electric company", "Feiner Fixings"},
 		DeclaredAccounts:   declaredAccounts,
 		TransactionPrompts: transactionPrompts,
 		Payees: []statementCheckPayee{{
@@ -489,7 +489,7 @@ fi
 	require.Contains(t, progress.String(), "http://invalid.test:11434")
 	var request statementCheckPayeeRequest
 	require.NoError(t, json.Unmarshal([]byte(read(t, requestPath)), &request))
-	require.Equal(t, []string{"Deposit", "Electric company", "Feiner Fixings", "Journal"}, request.DeclaredPayees)
+	require.Equal(t, []string{"Electric company", "Feiner Fixings"}, request.DeclaredPayees)
 	require.Equal(t, declaredAccounts, request.DeclaredAccounts)
 	require.Equal(t, transactionPrompts, request.TransactionPrompts)
 	cache := filepath.Join(root, filepath.Dir(statement.Source), statementCheckPayeesFile)
@@ -585,7 +585,7 @@ func TestEnsureStatementCheckPayeesEnrichesOlderCache(t *testing.T) {
 		Model:            "ollama/test",
 		CreatedAt:        "2025-01-02T03:04:05Z",
 		Candidates:       []int{2},
-		DeclaredPayees:   []string{"Deposit", "Electric company", "Journal"},
+		DeclaredPayees:   []string{"Electric company"},
 		DeclaredAccounts: declaredAccounts,
 		Payees: []statementCheckPayee{{
 			Row: 2, Payee: "Feiner Fixings", Confidence: 0.97,

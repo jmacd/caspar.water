@@ -10,6 +10,13 @@ import (
 	"text/tabwriter"
 )
 
+// hledger checks the description prefix as a payee even for unnamed transactions.
+var transactionLabels = []string{"Deposit", "Journal"}
+
+func isTransactionLabel(name string) bool {
+	return slices.Contains(transactionLabels, name)
+}
+
 // Both displays use the exact spellings checked by hledger, not canonical
 // suggestions. Keep the original diagnostic available without parsing stderr.
 type payeeCheckError struct {

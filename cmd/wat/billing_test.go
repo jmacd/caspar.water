@@ -42,7 +42,7 @@ func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
 	_, err = run("billing", "review", "2021-12")
 	require.ErrorContains(t, err, "billing workspace")
 	require.NoDirExists(t, filepath.Join(dir, "books"), "review must not initialize missing source journals")
-	_, err = run("payee", "add", "Journal")
+	_, err = run("check")
 	require.NoError(t, err)
 	out, err := run("billing", "review", "2021-12")
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ ledger_accounts:
 		err := c.Execute()
 		return out.String(), err
 	}
-	_, err = run("payee", "add", "Journal")
+	_, err = run("check")
 	require.NoError(t, err)
 	const journal = `2021-11-30 Journal | Prepay insurance
     Asset:174.001:Prepaid:Insurance  $120
@@ -188,7 +188,6 @@ ledger_accounts:
 	mode := base + "account_registry: true\n"
 	require.NoError(t, os.WriteFile(config, []byte(mode), 0600))
 	for _, args := range [][]string{
-		{"payee", "add", "Journal"},
 		{"account", "add", "--payee", "Example", "--address", "Test house"},
 		{"connection", "add", "--name", "House", "--address", "Test house"},
 		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},

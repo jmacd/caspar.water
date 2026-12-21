@@ -161,7 +161,7 @@ func TestCheckAcceptsBankDeposit(t *testing.T) {
     Equity:218.000:Owner  $-100.00
 `
 	books, _ := fixture(t, journal)
-	configurePayees(t, books, "Deposit")
+	configurePayees(t, books)
 	require.NoError(t, books.Check())
 }
 
@@ -171,8 +171,32 @@ func TestCheckAcceptsJournalExpenseWithoutMetadata(t *testing.T) {
     Equity:218.000:Owner  $-12.34
 `
 	books, _ := fixture(t, journal)
-	configurePayees(t, books, "Journal")
+	configurePayees(t, books)
 	require.NoError(t, books.Check())
+}
+
+func TestBuiltInLabelsWithoutRegisteredPayees(t *testing.T) {
+	books, _ := fixture(t, "")
+	books = enableTestPayees(t, books)
+	payees, err := books.Payees()
+	require.NoError(t, err)
+	require.Equal(t, []string{"Electric company"}, payees.declarations(), "import skips built-in labels")
+	for _, label := range []string{"Deposit", "Journal"} {
+		_, _, err := books.DeclarePayee(label)
+		require.ErrorContains(t, err, "built-in transaction label")
+		_, _, err = books.AddPayeeAlias("Electric company", label)
+		require.ErrorContains(t, err, "built-in transaction label")
+		saveAccountEntry(t, books, "2021-04-05", label, "Example", []Posting{
+			{serviceBank, "10.00"}, {"Equity:218.000:Owner", "-10.00"},
+		})
+	}
+	require.NoError(t, books.Check())
+	draft, err := books.NewDraft()
+	require.NoError(t, err)
+	entry := testEntry()
+	entry.Payee = "Deposit Supply"
+	_, err = draft.Preview(entry)
+	require.ErrorContains(t, err, "not declared")
 }
 
 func TestCheckAcceptsNativeDescriptionSyntax(t *testing.T) {

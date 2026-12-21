@@ -334,7 +334,7 @@ func TestGenericDepositIsNotAccountEvidence(t *testing.T) {
     Bank:131.200:Checking  $5.00
     Expense:615.000:Utility  $-5.00
 `), 0600))
-	for _, description := range []string{"Deposit", "MOBILE DEPOSIT 04/01/21", "DEPOSIT | Customer checks"} {
+	for _, description := range []string{"Deposit", "MOBILE DEPOSIT 04/01/21", "DEPOSIT | Customer checks", "Journal | Customer checks"} {
 		statement.Rows[0].Description = description
 		status, err := books.StatementStatuses(statement)
 		require.NoError(t, err)

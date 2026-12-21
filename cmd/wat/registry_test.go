@@ -67,7 +67,6 @@ bank_accounts:
 	require.Error(t, err)
 	require.NoDirExists(t, filepath.Join(root, "books"), "the report must not initialize missing books")
 	for _, args := range [][]string{
-		{"payee", "add", "Deposit"},
 		{"account", "add", "--payee", "Example Account", "--address", "100 Example Street", "--address", "Exampletown, CA"},
 		{"connection", "add", "--name", "House", "--address", "100 Example Street"},
 		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},

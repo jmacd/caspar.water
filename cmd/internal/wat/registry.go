@@ -683,6 +683,9 @@ func (d *RegistryDraft) Save() (string, error) {
 }
 
 func (b *Books) DeclarePayee(payee string) (backup string, saved bool, err error) {
+	if isTransactionLabel(payee) {
+		return "", false, fmt.Errorf("%q is a built-in transaction label; no payee declaration is needed", payee)
+	}
 	if !validPayeeName(payee) {
 		return "", false, fmt.Errorf("payee must be nonempty single-line text without ';' or '|'")
 	}

@@ -120,8 +120,9 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
   must be declared with a `payee` directive. Descriptions use native hledger
   syntax: a pipe and memo are optional, and without a pipe the entire
   description is the payee. Existing entries do not need to be rewritten as
-  `PAYEE | MEMO`. `Journal` and `Deposit` are ordinary declared payees; neither
-  requires special metadata. Wat additionally requires `Deposit` to have a
+  `PAYEE | MEMO`. `Journal` and `Deposit` are built-in transaction labels.
+  Wat declares both in the generated master for hledger's strict check.
+  Do not add them to `payees.yaml`. Wat still requires `Deposit` to have a
   `Bank:` posting and no `Expense:` posting.
 - Each bank account has a derived journal name, such as `bank-sbmc-0000.journal`.
 - `sources/statements` holds Wat-managed statement sources and caches.
@@ -284,8 +285,8 @@ aliases and descriptions that include the payment amount without changing the
 original bank evidence. Listing statements does not make these requests, and
 workspaces without a configured statement model remain manual.
 
-`Deposit` is a valid journal payee, but not a payer identity. Wat does not
-learn an account from that label or use earlier generic deposits as examples.
+Neither `Deposit` nor `Journal` identifies a payer. Wat does not learn
+accounts from these labels or use generic deposits as examples.
 Without an independent match, choose the counteraccount yourself; for customer
 payments, open the row and press **F6** to split the deposit by payer.
 
@@ -1769,7 +1770,7 @@ Spreading never edits the payment or posts another bank movement.
   payment month. Wat debits `Expense:684.000:Insurance:General` and credits
   `Asset:174.001:Prepaid:Insurance` at twelve consecutive month ends.
 
-The required posting accounts and `Journal` payee must be declared. The
+The required posting accounts must be declared. The
 amount is divided in whole cents, with extra cents going to the earliest
 months. F5 previews the automatic accounting method without a method selector.
 The preview shows one row per monthly expense. Any payment-day clearing of

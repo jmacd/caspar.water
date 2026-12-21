@@ -274,7 +274,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, err
 	}
 	if !slices.Contains(payees, "Journal") {
-		return nil, fmt.Errorf("declare the Journal payee before creating a recognition schedule")
+		return nil, fmt.Errorf("generated master is missing the built-in Journal label; restart Wat")
 	}
 	reviewHash := sha256.New()
 	io.WriteString(reviewHash, s.digest) // ephemeral: a fresh review is required if the source changes
