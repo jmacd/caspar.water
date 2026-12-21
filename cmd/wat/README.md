@@ -137,6 +137,17 @@ YAML documents are errors.
 
 ### Canonical payee names and aliases
 
+Quit the TUI and run `wat check` to keep the complete undeclared payee list
+in your terminal while you edit. Redirect stdout to a file in your private
+workspace to save the list. The check still exits nonzero until the errors are
+resolved. `wat check --details` lists every occurrence and includes the
+original hledger diagnostic on stderr.
+
+In **4 — Check books**, undeclared payees appear once per spelling, with
+the number of uses and the first journal location. **Enter** lists every
+date and location for the selected name. **D** shows the original hledger
+error. **Esc** returns without changing declarations or transactions.
+
 Import the existing manual payee declarations once, then enable their YAML
 source in the configuration:
 
@@ -178,6 +189,12 @@ retains its existing precedence. New drafts use canonical names without changing
 bank amounts, source rows, or reconciliation evidence. Existing entries are
 never rewritten merely by opening or searching them; editing an existing
 transaction starts with its recorded payee.
+
+For payments used in a recognition schedule, Wat compares the full saved
+transaction in `recognition-sources.journal` with the live payment. If
+`check` reports **payee only** after a rename, restore the saved spelling on
+that payment first. Then declare it as an alias of the preferred name. An
+alias does not change the saved evidence or authorize a different transaction.
 
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
@@ -1601,8 +1618,23 @@ alter extracted statement rows, reconciliation evidence, payee declarations,
 or journals. An exact QuickBooks
 payee takes precedence and suppresses a split for a different payee; a nonempty
 QuickBooks memo takes precedence, while a matched AI split remains editable.
-The progress screen identifies that page images are being sent to the
+The progress screen identifies when page images are being sent to the
 configured endpoint.
+
+A check-image reading is a suggestion, not a payee declaration. If the
+spelling is unknown, **Payee (undeclared)** flags it in the entry form.
+On Save, **Resolve payee** shows the check-image suggestion and confidence
+when available. Type to filter declared names and aliases, then press
+**Enter** to use the selected name for this transaction only. **Esc**
+returns to editing without accepting a name. Neither action changes the
+check-image cache or creates an alias.
+
+For a genuinely new payee, first verify or correct the spelling in the
+entry. On the resolution screen, **F2 Declare new** asks for confirmation
+before saving that name, not the filter text. The declaration is a
+separate save and remains even if you discard the transaction. Review the
+draft and press **F2** again to post it.
+
 Some statements present a dated zero-value beginning/ending balance as a row.
 `wat` omits such rows from the posting queue and shows an extraction notice;
 opening and closing balances remain part of mandatory arithmetic verification.
@@ -1755,8 +1787,11 @@ incorrect total. A balanced amount total alone does not mean the entry is valid.
 Enter the actual transaction date in `YYYY-MM-DD` form. Enter the payee,
 description/memo, reference, and source reference. The form renders new entries
 as `PAYEE | MEMO`; `wat check` also accepts native descriptions without a memo.
-The payee must be declared in the books, either manually in `books/payees.journal`
-or automatically from the account registry in `books/account-payees.journal`.
+The payee must be declared in the books, through `payees.yaml` when enabled,
+through manual `books/payees.journal` declarations otherwise, or through
+the account registry. Both the structured form and ledger-text editor check
+the proposed transaction's payee, not unrelated historical entries. Use
+`wat check` to audit the whole journal.
 Every saved entry also receives a stable random `id` tag. Reference/source tags cannot contain
 commas; fields cannot contain control characters. Payee/description cannot
 contain journal delimiters `;` or `|`.

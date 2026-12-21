@@ -16,6 +16,7 @@ func TestRevisionReplacesOnlySelectedEntry(t *testing.T) {
 	last := entry.journalText("last")
 	original := "; opening notes\n" + first + "\n; keep preceding comment\n" + middle + "\n" + last + "\n; closing notes\n"
 	books, _ := fixture(t, original)
+	declareTestPayees(t, books, "Corrected utility")
 	draft, revised, err := books.EditDraft("middle")
 	require.NoError(t, err)
 	require.Equal(t, "middle", draft.id)
@@ -199,6 +200,7 @@ func TestRevisionSourceOffsets(t *testing.T) {
 				text = strings.ReplaceAll(text, "\n", ending) + ending
 			}
 			books, _ := fixture(t, text)
+			declareTestPayees(t, books, "Changed")
 			draft, revised, err := books.EditDraft("last")
 			require.NoError(t, err)
 			revised.Payee = "Changed"
@@ -248,6 +250,7 @@ func TestRevisionOffersMissingCheckReferenceWithoutOverwritingSavedValue(t *test
 
 func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO", "Corrected power payee")
 	draft, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Expense:615.000:Utility"

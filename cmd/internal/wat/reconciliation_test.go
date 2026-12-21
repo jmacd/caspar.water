@@ -11,6 +11,7 @@ import (
 
 func recordStatement(t *testing.T, books *Books, statement *Statement) {
 	t.Helper()
+	declareTestPayees(t, books, "OPENING DEPOSIT", "POWER CO")
 	for index := range statement.Rows {
 		draft, entry, err := books.StatementDraft(statement, index)
 		require.NoError(t, err)
@@ -24,6 +25,7 @@ func recordStatement(t *testing.T, books *Books, statement *Statement) {
 
 func saveBankEntry(t *testing.T, books *Books, date, description, amount string) string {
 	t.Helper()
+	declareTestPayees(t, books, description)
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
 	entry := Entry{

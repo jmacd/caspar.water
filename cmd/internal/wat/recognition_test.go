@@ -318,9 +318,40 @@ recognition_rules:
 	require.NoError(t, err)
 	require.Contains(t, out, "Already recorded")
 	require.NoError(t, b.Check())
+	// Editing the payee does not make the payment disappear. Show both
+	// spellings and locations without accepting the revised transaction.
+	renamed := rename(source)
+	changed := strings.Replace(renamed, "Journal | Test tax payment", "Tax office | Test tax payment", 1)
+	require.NoError(t, os.WriteFile(bank, []byte(changed), 0600))
+	_, err = OpenPrepared(cfg)
+	require.ErrorContains(t, err, "recognition payment source test-tax changed (payee only)")
+	require.ErrorContains(t, err, `Saved:   2022-03-04 "Journal | Test tax payment"  (recognition-sources.journal:4)`)
+	require.ErrorContains(t, err, `Current: 2022-03-04 "Tax office | Test tax payment"  (books/`+filepath.Base(bank)+`:1)`)
+	require.Equal(t, rename(original), read(t, evidencePath))
+	require.Equal(t, changed, read(t, bank))
+	require.NoError(t, os.WriteFile(bank, []byte(renamed), 0600))
 	require.NoError(t, os.WriteFile(evidencePath, []byte(strings.Replace(rename(original), "Insurance premium", "Changed memo", 1)), 0600))
 	_, err = OpenPrepared(cfg)
-	require.ErrorContains(t, err, "recognition payment source test-insurance changed")
+	require.ErrorContains(t, err, "recognition payment source test-insurance changed (payee or memo)")
+}
+
+func TestRecognitionPaymentDiagnostics(t *testing.T) {
+	b := &Books{Config: Config{PayeeRegistry: true}}
+	saved := journalTransaction{Date: "2022-03-04", Description: "Old name"}
+	current := saved
+	current.Description = "New name"
+	sources := map[string]journalTransaction{"payment": saved}
+	verify := func(matches ...journalTransaction) error {
+		return b.checkRecognitionPayments(sources, map[string][]journalTransaction{"payment": matches})
+	}
+	require.ErrorContains(t, verify(), "payment is missing")
+	require.ErrorContains(t, verify(saved, saved), "payment is ambiguous")
+	require.ErrorContains(t, verify(current), "alias in payees.yaml")
+	current.Comment = "Updated reference"
+	err := verify(current)
+	require.ErrorContains(t, err, "transaction metadata")
+	require.NotContains(t, err.Error(), "payee only")
+	require.NotContains(t, err.Error(), "alias")
 }
 
 func TestRecognitionPreviewContrast(t *testing.T) {

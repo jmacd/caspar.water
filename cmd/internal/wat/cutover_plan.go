@@ -213,10 +213,8 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 		k := scheduleKey{transactionTag(tx, "recognition-source"), n}
 		groups[k] = append(groups[k], tx)
 	}
-	for id, expected := range sources {
-		if len(ids[id]) != 1 || !sameEvidenceTransaction(ids[id][0], expected) {
-			return fmt.Errorf("recognition payment source %s changed or is missing", id)
-		}
+	if err := b.checkRecognitionPayments(sources, ids); err != nil {
+		return err
 	}
 	for k, entries := range groups {
 		if len(ids[k.source]) != 1 {

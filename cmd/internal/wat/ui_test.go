@@ -84,6 +84,76 @@ func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
 	require.Empty(t, read(t, b.Config.ManualJournal))
 }
 
+func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
+	const journal = `2021-03-02 Missing vendor | Later
+    ; bank-description: abcdef1234567890
+    Expense:615.000:Utility  $8
+    Bank:131.200:Checking  $-8
+
+2021-03-01 Missing vendor|Earlier
+    Expense:615.000:Utility  $12
+    Bank:131.200:Checking  $-12
+
+2021-03-03 Another name
+    Expense:615.000:Utility  $7
+    Bank:131.200:Checking  $-7
+
+2021-03-04 POWER ONLINE | Known alias
+    Expense:615.000:Utility  $7
+    Bank:131.200:Checking  $-7
+`
+	b, _ := fixture(t, journal)
+	b = enableTestPayees(t, b)
+	_, _, err := b.AddPayeeAlias("Electric company", "POWER ONLINE")
+	require.NoError(t, err)
+	before, err := b.snapshot()
+	require.NoError(t, err)
+	var app *tview.Application
+	_, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.menu()
+	})
+	frame := key(tcell.KeyRune, '4')
+	require.Contains(t, frame.text, "Undeclared payees (2)")
+	require.Contains(t, frame.text, "payees.yaml")
+	require.Contains(t, frame.text, "Another name")
+	require.Contains(t, frame.text, "D hledger error")
+	require.NotContains(t, frame.text, "bank-description")
+	require.NotContains(t, frame.text, "POWER ONLINE")
+	table := app.GetFocus().(*tview.Table)
+	require.Equal(t, "Missing vendor", table.GetCell(2, 0).Text)
+	require.Equal(t, "2", table.GetCell(2, 1).Text)
+	require.Equal(t, "2021-03-01  books/manual.journal:6", table.GetCell(2, 2).Text)
+	key(tcell.KeyDown, 0)
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "2021-03-01  books/manual.journal:6")
+	require.Contains(t, frame.text, "2021-03-02  books/manual.journal:1")
+	key(tcell.KeyEscape, 0)
+	frame = key(tcell.KeyRune, 'd')
+	require.Contains(t, frame.text, "hledger check --strict payees")
+	require.Contains(t, frame.text, "has not been declared")
+	key(tcell.KeyEscape, 0)
+	row, _ := table.GetSelection()
+	require.Equal(t, 2, row)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statements")
+	after, err := b.snapshot()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestCheckBooksOtherFailureScrolls(t *testing.T) {
+	b, _ := fixture(t, "2021-01-01 Deposit | Invalid\n    Expense:615.000:Utility  $1\n    Bank:131.200:Checking  $-1\n")
+	var app *tview.Application
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.checkBooks()
+	})
+	require.IsType(t, (*tview.TextView)(nil), app.GetFocus())
+	require.Contains(t, frame.text, "Deposit transaction must not contain Expense postings")
+	require.Contains(t, frame.text, "PgUp/PgDn Scroll")
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statements")
+}
+
 func TestProgressScreenFramesStatusBetweenBannerAndControls(t *testing.T) {
 	styles := tview.Styles
 	applyTUITheme()
@@ -474,6 +544,8 @@ func TestEntryGridCompletionAndNavigation(t *testing.T) {
 	savings := "Asset:131.300:Savings"
 	payee := "City [red] Water"
 	draft := &Draft{
+		books:    &Books{},
+		payees:   []string{payee},
 		accounts: []string{bank, savings, "Expense:615.000:Utility"},
 		history:  completionHistory{payees: []string{payee}, descriptions: []string{"Power bill"}},
 	}

@@ -76,6 +76,7 @@ func TestBankStatementsMenuResumesRecordedRows(t *testing.T) {
 	applyTUITheme()
 	t.Cleanup(func() { tview.Styles = styles })
 	books, statement, pdf := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT")
 	draft, entry, err := books.StatementDraft(statement, 0)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Equity:218.000:Owner"
@@ -232,6 +233,7 @@ func TestBankStatementsListsExtractedBeforeReadyStatements(t *testing.T) {
 
 func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT", "POWER CO")
 	for index := range statement.Rows {
 		draft, entry, err := books.StatementDraft(statement, index)
 		require.NoError(t, err)
@@ -413,6 +415,7 @@ func TestStatementReviewOpensRowsAndOnlyChecksReconciliationOnRequest(t *testing
 
 func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO")
 	app := tview.NewApplication()
 	screen := tcell.NewSimulationScreen("UTF-8")
 	app.SetScreen(screen)
@@ -721,6 +724,7 @@ func TestStatementTerminalAIAccountPreservesExistingDefault(t *testing.T) {
 
 func TestStatementBatchAdvanceRequiresRecordedRows(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT", "POWER CO")
 	queue := &statementQueue{position: 1, total: 2, path: "2021-01.pdf"}
 	ui := &terminal{app: tview.NewApplication(), books: books, statement: statement, queue: queue}
 	ui.statementList()

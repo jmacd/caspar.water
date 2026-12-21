@@ -75,6 +75,7 @@ func TestCompletionHistory(t *testing.T) {
     Bank:131.200:Checking  $-1.00
     Expense:615.000:Utility  $1.00
 `)
+	declareTestPayees(t, books, "New supplier")
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
 	require.Equal(t, []string{"Electric company", "Old supplier", "Payee only"}, draft.history.payees)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +61,59 @@ func (cfg Config) recognitionRule(asset string) (recognitionRule, bool) {
 func sameEvidenceTransaction(a, b journalTransaction) bool {
 	a.Source, b.Source = nil, nil
 	return reflect.DeepEqual(a, b)
+}
+
+func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, ids map[string][]journalTransaction) error {
+	var problems []error
+	for _, id := range slices.Sorted(maps.Keys(sources)) {
+		expected := sources[id]
+		switch matches := ids[id]; len(matches) {
+		case 0:
+			problems = append(problems, fmt.Errorf("recognition payment source %s is missing: %s %q saved at %s",
+				id, expected.Date, expected.Description, b.transactionLocation(expected)))
+		case 1:
+			if !sameEvidenceTransaction(expected, matches[0]) {
+				problems = append(problems, b.recognitionPaymentChange(id, expected, matches[0]))
+			}
+		default:
+			var locations []string
+			for _, match := range matches {
+				locations = append(locations, b.transactionLocation(match))
+			}
+			problems = append(problems, fmt.Errorf("recognition payment source %s is ambiguous: %s", id, strings.Join(locations, ", ")))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (b *Books) recognitionPaymentChange(id string, saved, current journalTransaction) error {
+	changes := []string{}
+	if saved.Date != current.Date {
+		changes = append(changes, "date")
+	}
+	if saved.Description != current.Description {
+		changes = append(changes, "payee or memo")
+	}
+	if !reflect.DeepEqual(saved.Postings, current.Postings) {
+		changes = append(changes, "postings")
+	}
+	detail := fmt.Sprintf("  Saved:   %s %q  (%s)\n  Current: %s %q  (%s)",
+		saved.Date, saved.Description, b.transactionLocation(saved),
+		current.Date, current.Description, b.transactionLocation(current))
+	// Compare copies only to explain the mismatch, never to accept a revised payment.
+	other := current
+	other.Date, other.Description, other.Postings = saved.Date, saved.Description, saved.Postings
+	if !sameEvidenceTransaction(saved, other) {
+		changes = append(changes, "transaction metadata")
+	}
+	if len(changes) == 1 && saved.payee() != current.payee() &&
+		strings.TrimPrefix(saved.Description, saved.payee()) == strings.TrimPrefix(current.Description, current.payee()) {
+		changes[0] = "payee only"
+		if b.Config.PayeeRegistry {
+			detail += "\nFor a name correction, restore the saved payee in the live journal and declare the old spelling as an alias in payees.yaml."
+		}
+	}
+	return fmt.Errorf("recognition payment source %s changed (%s)\n%s", id, strings.Join(changes, ", "), detail)
 }
 
 const sourceHeader = "; Expected payment sources for recognition. Evidence only: do not include in the books.\ninclude books/accounts.journal\n"
@@ -145,7 +199,7 @@ func (p *recognitionPlan) preserveSource() error {
 	id := transactionTag(p.source, "id")
 	if prior, ok := existing[id]; ok {
 		if !sameEvidenceTransaction(prior, p.source) {
-			return fmt.Errorf("saved recognition source %s changed", id)
+			return b.recognitionPaymentChange(id, prior, p.source)
 		}
 		d.inputs[path] = *state
 		return nil

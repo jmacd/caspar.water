@@ -19,6 +19,7 @@ type Draft struct {
 	files         map[string]fileState
 	inputs        map[string]fileState
 	accounts      []string
+	payees        []string
 	accountSearch map[string]string
 	history       completionHistory
 	id            string
@@ -119,13 +120,17 @@ func (b *Books) newDraft(target string) (*Draft, error) {
 	if err != nil {
 		return nil, err
 	}
+	payees, err := b.declaredPayees()
+	if err != nil {
+		return nil, err
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 	return &Draft{
 		books: b, files: files, accounts: accounts, accountSearch: accountSearch,
-		history: history, id: id, target: target, inputs: b.inputStates(),
+		history: history, payees: payees, id: id, target: target, inputs: b.inputStates(),
 	}, nil
 }
 
@@ -145,6 +150,8 @@ func (d *Draft) Preview(entry Entry) (string, error) {
 		if err := d.PreviewText(text); err != nil {
 			return "", err
 		}
+	} else if err := d.requirePayee(strings.TrimSpace(entry.Payee)); err != nil {
+		return "", err
 	}
 	d.text = text
 	return text, nil
@@ -285,6 +292,9 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 			return fmt.Errorf("proposed books must contain exactly one entry with ID %q; found %d", d.id, ids)
 		}
 		if err := d.checkStatement(selected[0]); err != nil {
+			return err
+		}
+		if err := d.requirePayee(selected[0].payee()); err != nil {
 			return err
 		}
 		if err := checkServiceTransactions(d.books.registry, selected); err != nil {

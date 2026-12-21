@@ -164,18 +164,21 @@ func command() *cobra.Command {
 			return nil
 		},
 	})
-	root.AddCommand(&cobra.Command{
+	var checkDetails bool
+	check := &cobra.Command{
 		Use:   "check",
 		Short: "Validate books, declared payees, and posting account depth",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := books.Check(); err != nil {
+			if err := books.CheckReport(cmd.OutOrStdout(), checkDetails); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks (not a reconciliation or completeness check).")
 			return nil
 		},
-	}, &cobra.Command{
+	}
+	check.Flags().BoolVar(&checkDetails, "details", false, "show every undeclared payee location and the original hledger diagnostic")
+	root.AddCommand(check, &cobra.Command{
 		Use:   "accounts",
 		Short: "List local posting accounts and CPUC titles",
 		Args:  cobra.NoArgs,

@@ -53,6 +53,17 @@ func (b *Books) transactionFile(tx journalTransaction) string {
 	return filepath.Clean(path)
 }
 
+func (b *Books) transactionLocation(tx journalTransaction) string {
+	path := b.transactionFile(tx)
+	if path == "" {
+		return "Source unavailable"
+	}
+	if rel, err := filepath.Rel(b.Config.root, path); err == nil && filepath.IsLocal(rel) {
+		path = rel
+	}
+	return fmt.Sprintf("%s:%d", filepath.ToSlash(path), tx.Source[0].Line)
+}
+
 func (b *Books) JournalEntries() ([]JournalEntry, error) {
 	if err := b.checkInputs(); err != nil {
 		return nil, err

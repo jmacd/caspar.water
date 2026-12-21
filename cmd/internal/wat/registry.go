@@ -712,7 +712,7 @@ func (b *Books) DeclarePayee(payee string) (backup string, saved bool, err error
 	if !ok {
 		return "", false, fmt.Errorf("payee journal is not included in the books")
 	}
-	data := append(append([]byte(nil), state.data...), []byte("\npayee "+payee+"\n")...)
+	data := withPayeeDeclaration(state.data, payee)
 	return saveSingleFile(draft.target, state, data, draft.unchanged, func() error {
 		return draft.withProposedBooks(map[string][]byte{draft.target: data}, b.checkSyntax)
 	})

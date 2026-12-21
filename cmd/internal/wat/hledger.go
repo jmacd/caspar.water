@@ -278,7 +278,10 @@ func (b *Books) checkJournal(journal string, accounts []string) error {
 		return err
 	}
 	_, err = b.run(journal, "check", "--strict", "payees")
-	return err
+	if err != nil {
+		return b.payeeFailure(err, transactions)
+	}
+	return nil
 }
 
 func (b *Books) checkSyntax(journal string) error {

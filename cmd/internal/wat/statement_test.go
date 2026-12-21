@@ -147,6 +147,7 @@ func TestStatementIgnoresZeroAmountBalanceMarkers(t *testing.T) {
 
 func TestStatementAccountIdentifierRoutesToUniqueBankJournal(t *testing.T) {
 	books, root := fixture(t, "")
+	declareTestPayees(t, books, "Power company")
 	savings := addBankAccount(t, books, "Bank:131.200:Savings")
 	extraction := strings.ReplaceAll(statementJSON, `"account_id":"Checking"`, `"account_id":"0000-Savings"`)
 	pdf := filepath.Join(root, "savings.pdf")
@@ -283,6 +284,7 @@ func TestCachedStatementsRejectInvalidCache(t *testing.T) {
 
 func TestStatementRecordingLearningAndProvenance(t *testing.T) {
 	books, s, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO")
 	draft, entry, err := books.StatementDraft(s, 1)
 	require.NoError(t, err)
 	require.Equal(t, "Bank:131.200:Checking", entry.Postings[0].Account)
@@ -341,6 +343,7 @@ func TestStatementRecordingLearningAndProvenance(t *testing.T) {
 
 func TestStatementSplitAndChangedRecordedRow(t *testing.T) {
 	books, s, _ := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT")
 	draft, entry, err := books.StatementDraft(s, 0)
 	require.NoError(t, err)
 	entry.Postings[1] = Posting{"Equity:218.000:Owner", "-60.00"}
@@ -361,6 +364,7 @@ func TestStatementSplitAndChangedRecordedRow(t *testing.T) {
 
 func TestChangedRecordedRowReportsExpectedAndActualDate(t *testing.T) {
 	books, s, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO")
 	draft, entry, err := books.StatementDraft(s, 1)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Expense:615.000:Utility"
