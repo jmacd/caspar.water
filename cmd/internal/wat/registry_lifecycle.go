@@ -92,6 +92,35 @@ func (s Service) touches(tx journalTransaction) bool {
 	return false
 }
 
+// A deposit can include unrelated credits, such as owner contributions. Only
+// exempt a mixed receipt if the bank debit alone funds every credit.
+func isSimpleBankReceipt(tx journalTransaction) bool {
+	var net int64
+	hasBank := false
+	for _, p := range tx.Postings {
+		if p.Date != nil || p.Date2 != nil || len(p.Amounts) != 1 {
+			return false
+		}
+		cents, err := billingPostingCents(p.Type, p.Amounts)
+		if err != nil {
+			return false
+		}
+		if strings.HasPrefix(p.Account, "Bank:") {
+			if hasBank || cents <= 0 {
+				return false
+			}
+			hasBank = true
+		} else if cents >= 0 {
+			return false
+		}
+		net, err = addBillingCents(net, cents)
+		if err != nil {
+			return false
+		}
+	}
+	return hasBank && net == 0
+}
+
 func checkServiceTransactions(registry *AccountRegistry, transactions []journalTransaction) error {
 	if registry == nil {
 		return nil
@@ -127,7 +156,7 @@ func checkServiceTransactions(registry *AccountRegistry, transactions []journalT
 					onlyServices = onlyServices && servicePosting
 				}
 			}
-			if hasBank && onlyServices {
+			if hasBank && (onlyServices || isSimpleBankReceipt(tx)) {
 				noncash = false
 			}
 			through := ""

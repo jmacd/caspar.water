@@ -988,7 +988,11 @@ Later-posted noncash charges/adjustments require a transaction-level
 adds it; the ordinary ledger editor can also supply it. Unsupported postclosure
 charges are rejected, including when attempting to close an account with such
 entries already present. Later receipts, actual refunds, and applications
-between that service account's own roles remain possible. Account postings
+between that service account's own roles remain possible. For a deposit
+combining a former customer's payment and an owner contribution, use the
+transaction editor to debit the bank once and credit each account separately.
+No `service-through` tag is needed when the bank debit funds all the credits.
+Only the customer's portion reduces that service's receivable. Account postings
 must use exact USD regular postings without commodity costs or separate posting
 dates.
 

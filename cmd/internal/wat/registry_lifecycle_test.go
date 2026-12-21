@@ -335,7 +335,8 @@ func TestServiceEvidenceRequiresUniqueIDsAndExactUSD(t *testing.T) {
 	require.Equal(t, "-92233720368547758.08", formatCents(math.MinInt64))
 }
 
-func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
+func closedServiceStatementFixture(t *testing.T) (*Books, *Statement) {
+	t.Helper()
 	books, statement, _ := statementFixture(t)
 	books = enableTestAccounts(t, books)
 	registry, err := books.NewRegistryDraft()
@@ -351,6 +352,43 @@ func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
 	_, err = registry.Save()
 	require.NoError(t, err)
 	closeTestService(t, books)
+	return books, statement
+}
+
+func TestClosedServiceMixedStatementReceipt(t *testing.T) {
+	books, statement := closedServiceStatementFixture(t)
+	confirmTestBilling(t, books, "2021-01-31")
+	draft, entry, err := books.StatementDraft(statement, 0)
+	require.NoError(t, err)
+	entry.Payee = "Deposit"
+	bank := entry.Postings[0]
+	for _, postings := range [][]Posting{
+		{bank, {serviceAR, "10"}, {serviceIncome, "-110"}},
+		{bank, {serviceAR, "-110"}, {serviceIncome, "10"}},
+	} {
+		entry.Postings = postings
+		_, err = draft.Preview(entry)
+		require.ErrorContains(t, err, "service-through", "a bank posting must not hide an adjustment")
+	}
+	require.Empty(t, read(t, bankJournal(t, books, statement.BankAccount)))
+
+	entry.Postings = []Posting{bank, {serviceAR, "-80.25"}, {"Equity:218.000:Owner", "-19.75"}}
+	_, err = draft.Preview(entry)
+	require.NoError(t, err)
+	_, err = draft.Save()
+	require.NoError(t, err)
+	rows, err := books.StatementStatuses(statement)
+	require.NoError(t, err)
+	require.True(t, rows[0].Recorded)
+	status, err := books.ServiceSettlement("S-0001", entry.Date)
+	require.NoError(t, err)
+	require.Equal(t, int64(-8025), status.Balances[0].Cents)
+	require.Contains(t, status.Reason, "stale")
+	require.False(t, status.Settled)
+}
+
+func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
+	books, statement := closedServiceStatementFixture(t)
 	var refundID string
 	for index := range statement.Rows {
 		draft, entry, err := books.StatementDraft(statement, index)
