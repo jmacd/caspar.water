@@ -116,8 +116,11 @@ ledger_accounts:
     Expense:684.001:Nonutility  $5
     Equity:218.000:Owner  $-30
 `
-	manual := filepath.Join(dir, "books", "manual.journal")
+	manual := filepath.Join(dir, "books", "2021", "manual.journal")
+	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	require.NoError(t, os.WriteFile(manual, []byte(journal), 0600))
+	_, err = run("check")
+	require.NoError(t, err)
 	policy := filepath.Join(dir, "policy.yaml")
 	const rates = `version: 1
 bill_from: 2021-12
@@ -195,13 +198,16 @@ ledger_accounts:
 		_, err := run(args...)
 		require.NoError(t, err)
 	}
-	manual := filepath.Join(root, "books", "manual.journal")
+	manual := filepath.Join(root, "books", "2021", "manual.journal")
+	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	const ledger = `2021-12-07 Journal | Two costs
     Expense:615.000:Power  $30
     Expense:615.001:Other  $7
     Equity:218.000:Owner  $-37
 `
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
+	_, err = run("check")
+	require.NoError(t, err)
 	declarations := filepath.Join(root, "generated", "books.journal")
 	original, err := os.ReadFile(declarations)
 	require.NoError(t, err)
@@ -335,9 +341,12 @@ services: []
 		_, err = run("service", "open", "--account", "A-0001", "--connection", row.name, "--from", "2021-12-01")
 		require.NoError(t, err)
 	}
-	manual := filepath.Join(root, "books", "manual.journal")
+	manual := filepath.Join(root, "books", "2021", "manual.journal")
+	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $280\n    Equity:218.000:Owner  $-280\n"
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
+	_, err = run("check")
+	require.NoError(t, err)
 	closeArgs := []string{"billing", "close", "2021-12", "--margin-percent", "0"}
 	out, err := run(closeArgs...)
 	require.NoError(t, err)

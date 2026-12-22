@@ -21,8 +21,8 @@ go run ./cmd/wat --config wat/wat.yaml
 ```
 
 Use `--config /absolute/path/to/wat.yaml` for a workspace elsewhere. Startup
-regenerates account/include declarations and creates missing writable journals
-as empty files; it does not reconstruct missing history. Before opening a
+regenerates account/include declarations from the existing yearly journals;
+it does not reconstruct missing history. Before opening a
 restored workspace, verify that all authoritative files were restored.
 Edit configuration or reference charts only while Wat is stopped.
 
@@ -83,9 +83,6 @@ or financial activity are fabricated.
 version: 3
 name: Caspar Water
 chart_defs: [reference/cpuc-u39w.yaml]
-manual_journal: books/*/manual.journal
-historical_journals:
-  - books/capitalized.journal
 ledger_accounts:
   - Asset:151.000:Admin-Supplies
   - Expense:615.000:Electricity
@@ -111,11 +108,8 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
 - With `payee_registry: false`, Wat includes the manually maintained
   `books/payees.journal` instead of generating vendor declarations from YAML.
   Keep that file and any declaration journals it includes.
-- `manual_journal: books/*/manual.journal` enables [yearly journals](#yearly-journals).
-  A literal path retains single-file operation (default `books/manual.journal`).
-- `historical_journals` lists additional files you maintain yourself. Wat
-  includes them in checks and reports but never creates, appends to or
-  revises them. They need not be historical.
+- Wat discovers [yearly journals](#yearly-journals) under `books/YYYY/`.
+  No journal paths or wildcard patterns belong in `wat.yaml`.
 - `wat check` runs hledger's native `payees` check, so every transaction payee
   must be declared with a `payee` directive. Descriptions use native hledger
   syntax: a pipe and memo are optional, and without a pipe the entire
@@ -148,39 +142,38 @@ evidence header without the former `books/accounts.journal` file.
 
 ### Yearly journals
 
-With `manual_journal: books/*/manual.journal`, Wat looks in four-digit year
-directories for these files only. It creates a missing directory or journal
-on the first save, never on preview. No annual configuration change is needed.
+Wat reads these files from four-digit year directories. Each file is
+optional. Wat creates a writable file and its directory on the first save,
+never on preview. It never creates or writes `capital.journal`.
 
 | File under `books/YYYY/` | Which year? |
 | --- | --- |
+| `capital.journal` | Year of the company purchase or other hand-entered capital activity |
 | `manual.journal` | Transaction date for ordinary entries |
 | `statements.journal` | Cutoff date for the entire billing batch, or move-out date for a binding final assessment |
-| `synthetic.journal` | Payment date for the entire insurance or property-tax schedule, even if coverage crosses New Year |
+| `synthetic.journal` | Source entry date for the entire insurance or property-tax schedule, even if coverage crosses New Year |
 | `bank-*.journal` | Each row's booking date, using the existing filename for that configured bank |
 
 A bank statement spanning December and January still has one reconciliation.
-Wat includes both years in `generated/books.journal`. Files such as
-`books/capitalized.journal` stay where they are, listed in `historical_journals`.
+Wat includes all years in `generated/books.journal`. Capital entries count
+in balances and financial reports but are read-only in Wat. No depreciation
+is calculated or posted automatically.
 
 **Switching by hand:** Stop Wat, back up the workspace and note balances.
+Remove `manual_journal` and the entire `historical_journals` list from
+`wat.yaml`. Move `books/capitalized.journal` to `books/YYYY/capital.journal`
+using the purchase year.
 Move transactions rather than copying them. Keep each entry intact, including
 its ID, dates, comments and bank-row tags. Keep each cutoff marker and its
 expense evidence with the assessments. Do not split a recognition schedule
 or move `recognition-sources.journal`, statement sources or reconciliation
-checkpoints. Set `manual_journal` to the new pattern and list only extra
-read-only inputs in `historical_journals`. Wat refuses to silently omit
-nonempty journals from the old flat layout. Run `wat check` to rebuild the
+checkpoints. Wat reports unrecognized yearly journal names and nonempty
+transaction journals left in the old flat layout. Run `wat check` to rebuild the
 master and compare balances. No rebilling or regeneration of schedules is needed.
-
-The previous `books/manual-*.journal` pattern still uses flat files:
-`manual-YYYY.journal`, `synthetic-YYYY.journal`, one `statements.journal`
-and one journal per bank. Wat does not move files when the setting changes.
 
 The master carries a do-not-edit header and is refreshed when Wat opens the
 workspace. Its account declarations include `commodity $` and declare
-the `Bank` hierarchy as hledger Asset type. Writable journals are created when
-missing and remain ordinary plain-text hledger files. All workspace files and
+the `Bank` hierarchy as hledger Asset type. All workspace files and
 directories must be nonsymlink paths. Unknown configuration keys and additional
 YAML documents are errors.
 
@@ -1197,7 +1190,7 @@ A closed account with debt, an unapplied deposit, or a stale billing
 confirmation is a valid intermediate state; preserve it rather than changing
 money to make a checkpoint look complete. Back up the **whole workspace**:
 configuration, every configured chart, native payee declarations and includes,
-all manual/historical/bank journals, the registry, mappings/review artifacts,
+all year directories including capital journals, the registry, mappings/review artifacts,
 and the complete `sources/` tree. Bank PDFs, extractions and reconciliation
 checkpoints are needed together. Issued statements are historical artifacts;
 do not discard them as regenerable reports.
@@ -1222,8 +1215,8 @@ test ! -e /private/restores/wat-0001 &&
 ```
 
 Verify the restored file inventory and contents against the stopped snapshot
-**before** starting Wat. Missing writable journals would otherwise be recreated
-empty. Use a new directory, retain the original, and never mix registry,
+**before** starting Wat. A missing journal may look like a year with no activity.
+Use a new directory, retain the original, and never mix registry,
 journals or checkpoints from different snapshots. Only `generated/books.journal`
 is regenerated from the workspace; other files are not
 reconstructed at startup.
@@ -1854,8 +1847,8 @@ the filter. Up/Down selects a row, Enter revises it, and Esc or `q` returns
 to the menu. These key instructions appear once in the footer rather than on
 every transaction.
 
-Configured manual and bank journals are writable; `historical_journals`
-are read-only. Revisions replace the entry in its original source journal,
+Manual and bank journals are writable; `capital.journal` is read-only.
+Revisions replace the entry in its original source journal,
 even if you correct a date. They never move an entry between years.
 Entries in other included journals remain read-only.
 Existing books are not migrated or changed just by opening this screen.

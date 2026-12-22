@@ -882,8 +882,9 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	if err := b.Config.checkYears(); err != nil {
 		return err
 	}
-	for _, path := range b.Config.writableJournals() {
-		if filepath.Base(path) != filepath.Base(bank.Journal) {
+	bankName := bankJournalFilename(bank.Account)
+	for _, path := range b.Config.yearJournals {
+		if filepath.Base(path) != bankName {
 			continue
 		}
 		journalLockPath := path + ".wat-lock"

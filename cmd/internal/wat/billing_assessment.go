@@ -627,7 +627,7 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 	if err != nil {
 		return nil, err
 	}
-	snapshot.target = b.Config.journalAt(b.Config.assessmentJournal(), s.last)
+	snapshot.target = b.Config.journalAt(statementsJournal, s.last)
 	finals, err := b.readFinals(txs, spans)
 	if err != nil {
 		return nil, err

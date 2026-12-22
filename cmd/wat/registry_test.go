@@ -74,10 +74,8 @@ bank_accounts:
 		output, err := run(args...)
 		require.NoError(t, err, "%v: %s", args, output)
 	}
-	manual := filepath.Join(root, "books", "manual.journal")
-	data, err = os.ReadFile(manual)
-	require.NoError(t, err)
-	require.Empty(t, data, "setup must not fabricate money")
+	manual := filepath.Join(root, "books", "2021", "manual.journal")
+	require.NoFileExists(t, manual, "setup must not fabricate money")
 	payeesPath := filepath.Join(root, "books", "payees.journal")
 	manualPayees, err := os.ReadFile(payeesPath)
 	require.NoError(t, err)
@@ -106,6 +104,7 @@ bank_accounts:
     Bank:131.200:Checking  $100.00
     Equity:218.000:Owner  $-100.00
 `
+	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	require.NoError(t, os.WriteFile(manual, []byte(original), 0600))
 	output, err = run("service", "allocate", "receipt-1", "--to", "S-0001=100")
 	require.NoError(t, err)

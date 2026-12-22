@@ -142,7 +142,7 @@ func (b *Books) ServiceFinalDraft(id, amount, reference string) (*Draft, string,
 		return nil, "", err
 	}
 	draft.id = "final-assessment-" + id
-	draft.target = b.Config.journalAt(b.Config.assessmentJournal(), f.span.last)
+	draft.target = b.Config.journalAt(statementsJournal, f.span.last)
 	return previewServiceDraft(draft, Entry{
 		Date: f.span.last, Payee: holder.Payee, Reference: reference,
 		Description: "Binding final assessment " + id + " " + f.span.key(),

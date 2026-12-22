@@ -87,7 +87,7 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	require.Len(t, FilterJournalEntries(entries, "Electric company"), 1)
 	require.Len(t, FilterJournalEntries(entries, "power online"), 1)
 	require.Len(t, FilterJournalEntries(entries, " power  online "), 1)
-	require.Equal(t, aliasJournal, read(t, books.Config.ManualJournal))
+	require.Equal(t, aliasJournal, read(t, books.Config.fixtureManual()))
 	raw, err := books.Report("journal")
 	require.NoError(t, err)
 	require.Contains(t, raw, "POWER ONLINE", "raw hledger reports remain an audit view")
@@ -98,7 +98,7 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	text, err := revision.Preview(value)
 	require.NoError(t, err)
 	require.Contains(t, text, "POWER ONLINE | Original bill")
-	require.Equal(t, aliasJournal, read(t, books.Config.ManualJournal))
+	require.Equal(t, aliasJournal, read(t, books.Config.fixtureManual()))
 
 	stale, err := books.NewDraft()
 	require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	require.Contains(t, text, "Electric company | Power bill")
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(read(t, books.Config.ManualJournal), aliasJournal))
+	require.True(t, strings.HasPrefix(read(t, books.Config.fixtureManual()), aliasJournal))
 
 	_, _, err = books.DeclarePayee("Other company")
 	require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestPayeeRegistryDoesNotDuplicateOrRedirectAccounts(t *testing.T) {
 func TestPayeeAliasesMatchHistoryWithoutGuessingAccounts(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	history := strings.Replace(aliasJournal, "2021-04-05", "2021-03-05", 1)
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(history), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(history), 0600))
 	books = enableTestPayees(t, books)
 	for _, alias := range []string{"POWER ONLINE", "POWER CO"} {
 		_, _, err := books.AddPayeeAlias("Electric company", alias)
@@ -199,7 +199,7 @@ func TestPayeeAliasesMatchHistoryWithoutGuessingAccounts(t *testing.T) {
     Equity:218.000:Owner  $5
     Bank:131.200:Checking  $-5
 `
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(history), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(history), 0600))
 	statuses, err = books.StatementStatuses(statement)
 	require.NoError(t, err)
 	require.Empty(t, statuses[1].Suggestion, "alias matching must retain the conflicting-account safeguard")
@@ -224,5 +224,5 @@ func TestPayeeAliasHistorySearchInTerminal(t *testing.T) {
 	require.NotContains(t, frame.text, "Electric company")
 	frame = key(tcell.KeyEscape, 0)
 	require.Contains(t, frame.text, "Electric company")
-	require.Equal(t, aliasJournal, read(t, books.Config.ManualJournal))
+	require.Equal(t, aliasJournal, read(t, books.Config.fixtureManual()))
 }

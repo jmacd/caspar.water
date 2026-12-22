@@ -296,7 +296,7 @@ func TestFinishReconciliationHonorsWriterLock(t *testing.T) {
 func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
 	old, root := fixture(t, "")
 	path := old.Config.configPath
-	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"manual_journal: books/*/manual.journal\nevidence_version: 2\n"), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"evidence_version: 2\n"), 0600))
 	cfg, err := LoadConfig(path)
 	require.NoError(t, err)
 	b, err := Open(cfg)
@@ -320,7 +320,7 @@ func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
 	require.Equal(t, 2, strings.Count(read(t, first), "; bank-row:"))
 	require.Contains(t, read(t, second), s.key(2))
 	require.NotContains(t, read(t, first), s.key(2))
-	require.Empty(t, read(t, old.Config.BankAccounts[0].Journal))
+	require.NoFileExists(t, filepath.Join(cfg.booksDir(), "bank-checking.journal"))
 
 	cfg, err = LoadConfig(path)
 	require.NoError(t, err)
@@ -372,7 +372,7 @@ func TestReadableReconciliationRenameAndRecovery(t *testing.T) {
 		return strings.ReplaceAll(text, "Equity:218.000:Owner", "Equity:218.000:Capital")
 	}
 	bank := bankJournal(t, b, s.BankAccount)
-	for _, f := range []string{config, bank, b.Config.ManualJournal} {
+	for _, f := range []string{config, bank, b.Config.fixtureManual()} {
 		require.NoError(t, os.WriteFile(f, []byte(rename(read(t, f))), 0600))
 	}
 	cfg, err = LoadConfig(config)

@@ -292,7 +292,7 @@ func TestBankStatementsMenuEmptyAndInvalidCache(t *testing.T) {
 	})
 	t.Run("invalid", func(t *testing.T) {
 		books, _, _ := statementFixture(t)
-		books.Config.Sources = books.Config.ManualJournal
+		books.Config.Sources = books.Config.fixtureManual()
 		ui := &terminal{app: tview.NewApplication(), books: books}
 		ui.bankStatements()
 		button, ok := ui.app.GetFocus().(*tview.Button)

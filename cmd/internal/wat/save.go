@@ -69,23 +69,23 @@ func (b *Books) snapshot() (map[string]fileState, error) {
 		}
 		files[path] = fileState{data: data, mode: info.Mode().Perm()}
 	}
-	for _, target := range b.Config.writableJournals() {
+	for _, target := range b.Config.yearJournals {
 		if _, ok := files[target]; !ok {
-			return nil, fmt.Errorf("writable journal must exist and be included in journal: %s", target)
+			return nil, fmt.Errorf("yearly journal must exist and be included in journal: %s", target)
 		}
 	}
 	return files, nil
 }
 
 func (b *Books) NewDraft() (*Draft, error) {
-	return b.newDraft(b.Config.ManualJournal)
+	return b.newDraft("") // Manual entries acquire a target once the date is known.
 }
 
 func (b *Books) newDraft(target string) (*Draft, error) {
 	if err := b.checkInputs(); err != nil {
 		return nil, err
 	}
-	if target != b.Config.ManualJournal && !b.Config.writableJournal(target) && !b.Config.isYearJournal(target) {
+	if target != "" && !b.Config.writableJournal(target) {
 		return nil, fmt.Errorf("draft target is not a configured writable journal: %s", target)
 	}
 	files, err := b.snapshot()
@@ -166,11 +166,8 @@ func (d *Draft) Preview(entry Entry) (string, error) {
 // Both preview paths have validated the transaction date. Revisions always
 // replace their original byte range, never append to a different file.
 func (d *Draft) routeManual(date string) {
-	cfg := d.books.Config
-	name := filepath.Base(d.target)
-	if cfg.yearly() && d.revision == nil && d.statement == nil &&
-		(name == manualJournal || strings.HasPrefix(name, "manual-")) {
-		d.target = cfg.journalAt(cfg.ManualJournal, date)
+	if d.revision == nil && d.statement == nil && (d.target == "" || filepath.Base(d.target) == manualJournal) {
+		d.target = d.books.Config.journalAt(manualJournal, date)
 	}
 }
 
@@ -232,7 +229,7 @@ func (d *Draft) withProposedBooks(proposed map[string][]byte, check func(string)
 		if _, ok := files[path]; ok {
 			continue
 		}
-		if path != d.target || !d.books.Config.isYearJournal(path) {
+		if path != d.target || !d.books.Config.writableJournal(path) {
 			return fmt.Errorf("proposed journal is not included in the books: %s", path)
 		}
 		// Stage a first posting for a year without creating a live file.
@@ -368,10 +365,10 @@ func (d *Draft) Save() (backup string, err error) {
 }
 
 func (d *Draft) saveJournal(data []byte, validate func() error) (string, bool, error) {
+	if !d.books.Config.writableJournal(d.target) {
+		return "", false, fmt.Errorf("not a writable journal: %s", d.target)
+	}
 	if _, exists := d.files[d.target]; !exists {
-		if !d.books.Config.isYearJournal(d.target) {
-			return "", false, fmt.Errorf("not a configured journal: %s", d.target)
-		}
 		if err := d.unchanged(); err != nil {
 			return "", false, err
 		}
@@ -395,13 +392,11 @@ func (d *Draft) includeNewYear() error {
 	if err := d.unchanged(); err != nil {
 		return err
 	}
-	if cfg.yearDirectories() {
-		if err := ensureDirectory(filepath.Dir(d.target)); err != nil {
-			return fmt.Errorf("prepare journal year: %w", err)
-		}
-		if err := syncDirectory(cfg.booksDir()); err != nil {
-			return fmt.Errorf("sync books directory: %w", err)
-		}
+	if err := ensureDirectory(filepath.Dir(d.target)); err != nil {
+		return fmt.Errorf("prepare journal year: %w", err)
+	}
+	if err := syncDirectory(cfg.booksDir()); err != nil {
+		return fmt.Errorf("sync books directory: %w", err)
 	}
 	if err := createExclusiveFile(d.target, nil); err != nil {
 		return err

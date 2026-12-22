@@ -43,7 +43,7 @@ func TestStatementCacheAndValidation(t *testing.T) {
 	require.Equal(t, s, again, "cached extraction must not need Python or Ollama settings")
 	_, err = books.LoadStatement(pdf, StatementOptions{Extraction: filepath.Join(books.Config.root, "extraction.json")}, nil)
 	require.ErrorContains(t, err, "already cached")
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 
 	for _, test := range []struct{ old, replacement, message string }{
 		{`"67.66"`, `"67.65"`, "do not match"},
@@ -169,9 +169,9 @@ func TestStatementAccountIdentifierRoutesToUniqueBankJournal(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.Contains(t, read(t, savings.Journal), savings.Account)
-	require.Empty(t, read(t, books.Config.BankAccounts[0].Journal))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Contains(t, read(t, bankJournal(t, books, savings.Account)), savings.Account)
+	require.Empty(t, read(t, bankJournal(t, books, books.Config.BankAccounts[0].Account)))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 }
 
 func TestStatementPeriodValidation(t *testing.T) {
@@ -219,7 +219,7 @@ func TestCachedStatementsResumeWithoutInputFiles(t *testing.T) {
 	statements, err := books.CachedStatements()
 	require.NoError(t, err)
 	require.Equal(t, []*Statement{first, later}, statements, "sort by extracted activity dates, not PDF fingerprints")
-	require.Empty(t, read(t, books.Config.ManualJournal), "browsing must not post anything")
+	require.Empty(t, read(t, books.Config.fixtureManual()), "browsing must not post anything")
 }
 
 func TestCachedStatementsEmptyWorkspace(t *testing.T) {
@@ -277,7 +277,7 @@ func TestCachedStatementsRejectInvalidCache(t *testing.T) {
 			test.change(t, books, dir)
 			_, err := books.CachedStatements()
 			require.ErrorContains(t, err, test.message)
-			require.Empty(t, read(t, books.Config.ManualJournal))
+			require.Empty(t, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -359,7 +359,7 @@ func TestStatementSplitAndChangedRecordedRow(t *testing.T) {
 	require.ErrorContains(t, err, "statement row: 2021-04-01 | DIFFERENT SOURCE ROW | 100.00 USD")
 	require.ErrorContains(t, err, "journal entry: 2021-04-01 | OPENING DEPOSIT | 100.00 USD")
 	require.ErrorContains(t, err, "mismatched evidence: original bank description link")
-	require.ErrorContains(t, err, "books/bank-checking.journal:")
+	require.ErrorContains(t, err, "books/2021/bank-checking.journal:")
 }
 
 func TestChangedRecordedRowReportsExpectedAndActualDate(t *testing.T) {
@@ -504,7 +504,7 @@ fi
 		{Account: "Expense:615.000:Utility", Amount: "5.00"},
 		{Account: "Income:421.000:Misc", Amount: "7.34"},
 	}, entry.Postings)
-	require.Empty(t, read(t, books.Config.ManualJournal), "AI defaults must not write journals")
+	require.Empty(t, read(t, books.Config.fixtureManual()), "AI defaults must not write journals")
 	statuses, err := books.StatementStatuses(statement)
 	require.NoError(t, err)
 	require.Equal(t, "Feiner Fixings (97%)", statuses[1].CheckPayeeEvidence)
@@ -639,7 +639,7 @@ func TestStatementPreservesVerifiedRowsWhenCheckReaderFails(t *testing.T) {
 			require.Equal(t, int64(-1234), statement.Rows[1].Cents)
 			require.False(t, statement.checkPayeesLoaded)
 			require.NoFileExists(t, filepath.Join(root, filepath.Dir(statement.Source), statementCheckPayeesFile))
-			require.Empty(t, read(t, b.Config.ManualJournal))
+			require.Empty(t, read(t, b.Config.fixtureManual()))
 		})
 	}
 }
@@ -901,7 +901,7 @@ func TestStatementInboxRejectsSymlinksAndNonregularPDFs(t *testing.T) {
 	linkedInbox := filepath.Join(root, "linked-inbox")
 	require.NoError(t, os.Symlink(inbox, linkedInbox))
 	require.ErrorContains(t, books.ImportStatementInbox(linkedInbox, nil), "not a regular directory")
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 }
 
 func TestStatementCacheRejectsSymlinksAndPartialData(t *testing.T) {

@@ -68,12 +68,12 @@ func TestExternalEditor(t *testing.T) {
 	require.Contains(t, text, "Edited power")
 	require.Contains(t, text, "$-15.00")
 	require.NotContains(t, text, editorHelpPrefix)
-	require.Equal(t, "; original\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, "; original\n", read(t, books.Config.fixtureManual()))
 	require.NoError(t, draft.PreviewText(text))
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.Contains(t, read(t, books.Config.ManualJournal), text)
-	require.NotContains(t, read(t, books.Config.ManualJournal), editorHelpPrefix)
+	require.Contains(t, read(t, books.Config.fixtureManual()), text)
+	require.NotContains(t, read(t, books.Config.fixtureManual()), editorHelpPrefix)
 }
 
 func TestEditorErrorsKeepEditedTextWithoutSaving(t *testing.T) {
@@ -89,7 +89,7 @@ func TestEditorErrorsKeepEditedTextWithoutSaving(t *testing.T) {
 	require.ErrorContains(t, err, "editor exited unsuccessfully")
 	require.Contains(t, text, "Edited power")
 	require.NotContains(t, text, editorHelpPrefix)
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	t.Setenv("EDITOR", "unterminated 'quote")
 	text, err = books.editText(initial)
 	require.ErrorContains(t, err, "invalid editor command")
@@ -132,10 +132,10 @@ func TestEditedTextUsesHledgerWithoutReformatting(t *testing.T) {
 	text = "; manually written evidence note\n" + text + "    ; custom-note: preserve this\n"
 	require.NoError(t, draft.PreviewText(text))
 	require.Equal(t, text, draft.text)
-	require.Equal(t, "; existing\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, "; existing\n", read(t, books.Config.fixtureManual()))
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.True(t, strings.HasSuffix(read(t, books.Config.ManualJournal), text))
+	require.True(t, strings.HasSuffix(read(t, books.Config.fixtureManual()), text))
 	require.ErrorContains(t, draft.PreviewText(text), "already been saved")
 }
 
@@ -181,7 +181,7 @@ func TestInvalidEditedTextCannotBeSaved(t *testing.T) {
 			require.Error(t, draft.PreviewText(tc.change(text, draft.id)))
 			_, err = draft.Save()
 			require.ErrorContains(t, err, "preview")
-			require.Empty(t, read(t, books.Config.ManualJournal))
+			require.Empty(t, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -199,5 +199,5 @@ func TestIncompleteFormCanSeedEditor(t *testing.T) {
 	text = strings.Replace(text, "Expense:615.000:Utility\n", "Expense:615.000:Utility  $12.34\n", 1)
 	text = strings.Replace(text, "Bank:131.200:Checking\n", "Bank:131.200:Checking  $-12.34\n", 1)
 	require.NoError(t, draft.PreviewText(text))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 }

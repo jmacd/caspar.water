@@ -95,8 +95,7 @@ func (b *Books) QueryFinances(pond, query string, allowed []string) (out []byte,
 	if err := os.Mkdir(filepath.Join(root, "entries"), 0700); err != nil {
 		return nil, err
 	}
-	paths := slices.Concat(b.Config.HistoricalJournals, b.Config.writableJournals())
-	for i, path := range paths {
+	for i, path := range b.Config.yearJournals {
 		file, ok := files[path]
 		if !ok {
 			return nil, fmt.Errorf("configured transaction journal missing from snapshot")

@@ -48,7 +48,7 @@ func TestBillingCutoverPreview(t *testing.T) {
     ; billing-count: 0
     ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(activity), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(activity), 0600))
 	b, err := OpenPrepared(b.Config)
 	require.NoError(t, err)
 	before, err := b.snapshot()
@@ -86,11 +86,11 @@ func TestBillingCutoverPreview(t *testing.T) {
 		{"month without evidence", activity + "\n2024-07-31 Journal | Old month\n    ; billing-month: 2024-07\n", "no expense fingerprint"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(tc.change), 0600))
+			require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(tc.change), 0600))
 			out, err := b.PreviewBillingEvidenceCutover()
 			require.ErrorContains(t, err, tc.want)
 			require.Empty(t, out, "no partial baseline when any included cutoff fails")
-			require.Equal(t, tc.change, read(t, b.Config.ManualJournal))
+			require.Equal(t, tc.change, read(t, b.Config.fixtureManual()))
 		})
 	}
 }
@@ -113,7 +113,7 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
     Expense:615.000:Utility  $7
     Equity:218.000:Owner  $-14
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	p, err := b.previewBillingClose(BillingDates{From: "2021-01-01", Through: "2021-02-28"}, BillingOptions{MarginPercent: "0"})
 	require.NoError(t, err)
 	require.Contains(t, p.journal, "billing-expense-0001: 2021-01-31")
@@ -122,9 +122,9 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b.Check())
 	// Change one posting first. Check must explain the difference without rebilling.
-	old := read(t, b.Config.ManualJournal)
+	old := read(t, b.Config.fixtureManual())
 	changed := strings.Replace(strings.Replace(old, "  $7\n", "  $6.99\n", 1), "  $-14\n", "  $-13.99\n", 1)
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(changed), 0600))
 	err = b.Check()
 	require.ErrorContains(t, err, "missing: 2021-02-28  Expense:615.000:Utility  7.00 (1 posting")
 	require.ErrorContains(t, err, "unexpected: 2021-02-28  Expense:615.000:Utility  6.99")
@@ -132,7 +132,9 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 		return strings.ReplaceAll(text, "Expense:615.000:Utility", "Expense:615.000:Power")
 	}
 	require.NoError(t, os.WriteFile(path, []byte(rename(config)), 0600))
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(rename(old)), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(rename(old)), 0600))
+	renamedStatements := rename(read(t, p.snapshot.target))
+	require.NoError(t, os.WriteFile(p.snapshot.target, []byte(renamedStatements), 0600))
 	cfg, err = LoadConfig(path)
 	require.NoError(t, err)
 	b, err = Open(cfg)
@@ -142,8 +144,8 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2021-03-01", s.first)
 	// Mixed-format evidence cannot be opened as a valid v2 workspace.
-	mixed := strings.Replace(rename(old), "billing-evidence-version: 2", "billing-expenses: "+strings.Repeat("0", 64), 1)
-	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(mixed), 0600))
+	mixed := strings.Replace(renamedStatements, "billing-evidence-version: 2", "billing-expenses: "+strings.Repeat("0", 64), 1)
+	require.NoError(t, os.WriteFile(p.snapshot.target, []byte(mixed), 0600))
 	_, err = OpenPrepared(cfg)
 	require.ErrorContains(t, err, "expected billing-evidence-version: 2")
 }
@@ -177,14 +179,14 @@ billing: {bill_from: "2021-01", revenue_account: Income:460.100:Service}
     Expense:615.000:Utility  $100
     Equity:218.000:Owner  $-100
 `
-	require.NoError(t, os.WriteFile(cfg.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(cfg.fixtureManual(), []byte(journal), 0600))
 	_, err = b.BillingCosts([]string{"615"})
 	require.ErrorContains(t, err, "no closed billing periods")
 	plan, err := b.previewBillingClose(BillingDates{From: "2021-01-15", Through: "2021-03-31"}, BillingOptions{MarginPercent: "5"})
 	require.NoError(t, err)
 	_, err = plan.apply(plan.token)
 	require.NoError(t, err)
-	b, err = OpenPrepared(cfg)
+	b, err = OpenPrepared(b.Config)
 	require.NoError(t, err)
 	before, err := b.snapshot()
 	require.NoError(t, err)
@@ -364,7 +366,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
     Liability:241.000:Accrued  $35
     Bank:131.200:Checking  $-35
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	policyPath := filepath.Join(b.Config.root, "policy.yaml")
 	require.NoError(t, os.WriteFile(policyPath, []byte(sampleRatePolicy+"review_accounts: ["+liability+"]\n"), 0600))
 	opt := BillingOptions{Policy: policyPath, MarginPercent: "5"}
@@ -422,9 +424,9 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	_, err = b.BillingClose("2021-12", opt)
 	require.ErrorContains(t, err, "outside the live workspace")
 	require.NoFileExists(t, opt.Output)
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 	// Simulate an operator explicitly including a reviewed journal later.
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal+"\n"+preview), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal+"\n"+preview), 0600))
 	_, err = b.BillingClose("2021-12", opt)
 	require.ErrorContains(t, err, "already appear")
 }
@@ -568,7 +570,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
     Expense:615.000:Utility  $3
     Equity:218.000:Owner  $-3
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(before), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(before), 0600))
 	path := filepath.Join(b.Config.root, "policy.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(sampleRatePolicy), 0600))
 	options := BillingOptions{Policy: path, MarginPercent: "0"}
@@ -592,16 +594,18 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.71")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $9.29")
 	require.Contains(t, preview, "billing-count: 1")
+	statements := b.Config.journalAt(statementsJournal, d.Through)
+	require.NoFileExists(t, statements)
 	options.Apply = tokenFrom(preview)
 	options.MarginPercent = "5"
 	_, err = b.BillingClosePeriod(d, options)
 	require.ErrorContains(t, err, "review token does not match")
-	require.Equal(t, before, read(t, b.Config.ManualJournal))
+	require.Equal(t, before, read(t, b.Config.fixtureManual()))
 	options.MarginPercent = "0"
 	result, err := b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, result, "Next unbilled day: 2021-12-16")
-	require.Contains(t, read(t, b.Config.ManualJournal), preview)
+	require.Contains(t, read(t, statements), preview)
 	_, err = b.BillingClosePeriod(d, options)
 	require.ErrorContains(t, err, "must start 2021-12-16")
 	options.Apply = ""
@@ -613,8 +617,8 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.Contains(t, review, "2021-12-16 through 2021-12-31")
 	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  0.71 / 0.00 / 0.71")
 	require.NotContains(t, review, "WARNING")
-	original := read(t, b.Config.ManualJournal)
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(original+`
+	original := read(t, b.Config.fixtureManual())
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(original+`
 2021-12-05 Journal | Late expense
     Expense:615.000:Utility  $1
     Equity:218.000:Owner  $-1
@@ -640,7 +644,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, review, "Next unbilled day: 2022-01-08")
 	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  0.92 / 0.00 / 0.92")
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(strings.Replace(original, "billing-count: 1", "billing-count: 0", 1)), 0600))
+	require.NoError(t, os.WriteFile(statements, []byte(strings.Replace(read(t, statements), "billing-count: 1", "billing-count: 0", 1)), 0600))
 	_, err = b.BillingReview(d, "", false)
 	require.ErrorContains(t, err, "expects 0 assessments, found 1")
 }
@@ -714,7 +718,8 @@ billing: {bill_from: "2021-01"}
 
 func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	b := bindingFixture(t)
-	before := read(t, b.Config.ManualJournal)
+	statements := b.Config.journalAt(statementsJournal, "2021-08-10")
+	before := read(t, statements)
 	_, _, err := b.ServiceFinalDraft("S-0002", "150", "Closing invoice")
 	require.ErrorContains(t, err, "close service")
 	_, _, err = b.ServiceFinalDraft("S-0001", "150", "")
@@ -724,7 +729,7 @@ func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	require.Contains(t, text, "2021-08-10 Example Account")
 	require.Contains(t, text, "service-from: 2021-04-01")
 	require.Contains(t, text, serviceIncome+"  $-150.00")
-	require.Equal(t, before, read(t, b.Config.ManualJournal))
+	require.Equal(t, before, read(t, statements))
 	_, err = final.Save()
 	require.NoError(t, err)
 	_, _, err = b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
@@ -773,30 +778,21 @@ func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(5100), incoming.Balances[0].Cents)
 
-	journal := read(t, b.Config.ManualJournal)
+	journal := read(t, statements)
 	for _, bad := range []string{
 		strings.Replace(journal, "Closing invoice", "Different source", 1),
 		strings.Replace(journal, text, strings.ReplaceAll(text, "150.00", "151.00"), 1),
 		strings.Replace(journal, text, "", 1),
 		strings.Replace(journal, "applied-final-S-0001:", "removed:", 1),
 	} {
-		require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(bad), 0600))
+		require.NoError(t, os.WriteFile(statements, []byte(bad), 0600))
 		require.ErrorContains(t, b.Check(), "binding final assessment")
 	}
 }
 
 func TestYearlyAssessmentJournal(t *testing.T) {
 	b := bindingFixture(t)
-	dir := b.Config.booksDir()
-	path := b.Config.configPath
-	// Existing assessments have already been moved by the operator.
-	statements := filepath.Join(dir, "statements.journal")
-	require.NoError(t, os.Rename(b.Config.ManualJournal, statements))
-	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"manual_journal: books/manual-*.journal\n"), 0600))
-	cfg, err := LoadConfig(path)
-	require.NoError(t, err)
-	b, err = Open(cfg)
-	require.NoError(t, err)
+	statements := filepath.Join(b.Config.booksDir(), "2021", "statements.journal")
 	d, _, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
 	require.NoError(t, err)
 	_, err = d.Save()
@@ -804,7 +800,7 @@ func TestYearlyAssessmentJournal(t *testing.T) {
 	saveAccountEntry(t, b, "2021-07-01", "Journal", "Cycle expenses", []Posting{
 		{"Expense:615.000:Utility", "2562"}, {"Equity:218.000:Owner", "-2562"},
 	})
-	manual := filepath.Join(dir, "manual-2021.journal")
+	manual := b.Config.fixtureManual()
 	before := read(t, manual)
 	require.Contains(t, before, "Cycle expenses")
 	require.NotContains(t, before, "final-assessment")
@@ -820,23 +816,13 @@ func TestYearlyAssessmentJournal(t *testing.T) {
 
 func TestYearDirectoryAssessmentsUsePostingYear(t *testing.T) {
 	b := bindingFixture(t)
-	dir, path := b.Config.booksDir(), b.Config.configPath
-	prior := filepath.Join(dir, "opening.journal")
-	require.NoError(t, os.Rename(b.Config.ManualJournal, prior))
-	original := read(t, prior)
-	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+`
-manual_journal: books/*/manual.journal
-historical_journals: [books/opening.journal]
-`), 0600))
-	cfg, err := LoadConfig(path)
-	require.NoError(t, err)
-	b, err = Open(cfg)
-	require.NoError(t, err)
+	dir := b.Config.booksDir()
 	d, _, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
 	require.NoError(t, err)
-	require.NoDirExists(t, filepath.Join(dir, "2021"))
 	_, err = d.Save()
 	require.NoError(t, err)
+	prior := filepath.Join(dir, "2021", "statements.journal")
+	original := read(t, prior)
 	saveAccountEntry(t, b, "2021-07-01", "Journal", "Cycle expenses", []Posting{
 		{"Expense:615.000:Utility", "2562"}, {"Equity:218.000:Owner", "-2562"},
 	})

@@ -26,18 +26,6 @@ func prepareWorkspace(cfg Config) error {
 	if err := cfg.checkYears(); err != nil {
 		return err
 	}
-	for _, journal := range cfg.HistoricalJournals {
-		if _, err := readNonsymlinkFileState(journal, "historical journal"); err != nil {
-			return err
-		}
-	}
-	for _, journal := range cfg.writableJournals() {
-		if !cfg.isYearJournal(journal) {
-			if err := ensureJournal(journal); err != nil {
-				return err
-			}
-		}
-	}
 	if !cfg.PayeeRegistry {
 		if err := ensureJournal(cfg.Payees); err != nil {
 			return err
@@ -108,10 +96,7 @@ func generatedMaster(cfg Config) []byte {
 	if !cfg.PayeeRegistry {
 		fmt.Fprintf(&text, "include %s\n", journalIncludePath(cfg, cfg.Payees))
 	}
-	for _, journal := range cfg.HistoricalJournals {
-		fmt.Fprintf(&text, "include %s\n", journalIncludePath(cfg, journal))
-	}
-	for _, journal := range cfg.writableJournals() {
+	for _, journal := range cfg.yearJournals {
 		fmt.Fprintf(&text, "include %s\n", journalIncludePath(cfg, journal))
 	}
 	return []byte(text.String())

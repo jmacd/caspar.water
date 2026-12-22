@@ -215,7 +215,7 @@ func TestCheckAcceptsNativeDescriptionSyntax(t *testing.T) {
 			books, _ := fixture(t, journal)
 			configurePayees(t, books, "PG&E")
 			require.NoError(t, books.Check())
-			require.Equal(t, journal, read(t, books.Config.ManualJournal))
+			require.Equal(t, journal, read(t, books.Config.fixtureManual()))
 		})
 	}
 }

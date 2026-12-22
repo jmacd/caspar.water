@@ -30,7 +30,7 @@ func TestBillingCloseFromMenu(t *testing.T) {
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	const original = "2021-01-15 Journal | Power\n    Expense:615.000:Utility  $20\n    Expense:615.001:Outside  $8\n    Equity:218.000:Owner  $-28\n"
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(original), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(original), 0600))
 	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.menu() })
 	typeIn := func(s string) {
 		t.Helper()
@@ -69,17 +69,17 @@ func TestBillingCloseFromMenu(t *testing.T) {
 	require.Contains(t, key(tcell.KeyRune, '1').text, "C-0002")
 	require.Contains(t, key(tcell.KeyRune, 'p').text, "Post 1 assessment")
 	require.Contains(t, key(tcell.KeyEnter, 0).text, "NOT POSTED", "confirmation defaults to cancel")
-	require.Equal(t, original, read(t, b.Config.ManualJournal))
+	require.Equal(t, original, read(t, b.Config.fixtureManual()))
 
 	const changed = original + "; journal changed after preview\n"
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(changed), 0600))
 	post := func() terminalFrame {
 		key(tcell.KeyRune, 'p')
 		key(tcell.KeyTab, 0)
 		return key(tcell.KeyEnter, 0)
 	}
 	require.Contains(t, post().text, "journal changed")
-	require.Equal(t, changed, read(t, b.Config.ManualJournal))
+	require.Equal(t, changed, read(t, b.Config.fixtureManual()))
 	require.Contains(t, key(tcell.KeyEnter, 0).text, "Billing terms")
 	require.Contains(t, strings.Join(strings.Fields(key(tcell.KeyF2, 0).text), " "), "Billed (1) $1.43")
 
@@ -90,7 +90,7 @@ func TestBillingCloseFromMenu(t *testing.T) {
 	frame = post()
 	require.Contains(t, frame.text, "Billing posted")
 	require.Contains(t, frame.text, "2021-02-01")
-	require.True(t, strings.HasSuffix(read(t, b.Config.ManualJournal), want), "TUI posts the same batch the CLI previews")
+	require.True(t, strings.HasSuffix(read(t, b.Config.journalAt(statementsJournal, "2021-01-31")), want), "TUI posts the same batch the CLI previews")
 	key(tcell.KeyEnter, 0)
 	require.Equal(t, "2021-02-01", key(tcell.KeyRune, 'b').value)
 }

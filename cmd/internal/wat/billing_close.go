@@ -17,7 +17,7 @@ func verifyBillingWorkspace(cfg Config) error {
 		return err
 	}
 	if !bytes.Equal(state.data, generatedMaster(cfg)) {
-		return fmt.Errorf("%s is stale; open Wat normally to refresh the workspace before reviewing billing", cfg.Journal)
+		return fmt.Errorf("%s is stale; run wat check to rebuild the generated master before retrying", cfg.Journal)
 	}
 	return nil
 }

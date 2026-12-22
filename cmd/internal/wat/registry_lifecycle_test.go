@@ -45,9 +45,9 @@ func TestServiceClosureRetainsDebtAndDoesNotNetRoles(t *testing.T) {
 	saveAccountEntry(t, books, "2021-01-16", "Example Account", "Security", []Posting{
 		{serviceBank, "100"}, {serviceDeposit, "-100"},
 	})
-	journal := read(t, books.Config.ManualJournal)
+	journal := read(t, books.Config.fixtureManual())
 	closeTestService(t, books)
-	require.Equal(t, journal, read(t, books.Config.ManualJournal))
+	require.Equal(t, journal, read(t, books.Config.fixtureManual()))
 	status, err := books.ServiceSettlement("S-0001", "2021-01-31")
 	require.NoError(t, err)
 	require.False(t, status.Settled)
@@ -66,7 +66,7 @@ func TestServiceClosureRetainsDebtAndDoesNotNetRoles(t *testing.T) {
 	next, err := books.ServiceSettlement("S-0002", "2021-02-02")
 	require.NoError(t, err)
 	require.Zero(t, next.Balances[0].Cents)
-	require.Equal(t, journal, read(t, books.Config.ManualJournal))
+	require.Equal(t, journal, read(t, books.Config.fixtureManual()))
 
 	confirmTestBilling(t, books, "2021-02-01")
 	status, err = books.ServiceSettlement("S-0001", "2021-02-01")
@@ -80,7 +80,7 @@ func TestServiceClosureRetainsDebtAndDoesNotNetRoles(t *testing.T) {
 	application, text, err := books.ServiceApplyDraft("S-0001", "deposit", "100", "2021-02-02", "approved application")
 	require.NoError(t, err)
 	require.NotContains(t, text, "Bank:")
-	require.Equal(t, journal, read(t, books.Config.ManualJournal), "preview cannot change books")
+	require.Equal(t, journal, read(t, books.Config.fixtureManual()), "preview cannot change books")
 	_, err = application.Save()
 	require.NoError(t, err)
 	status, err = books.ServiceSettlement("S-0001", "2021-02-02")
@@ -121,7 +121,7 @@ func TestServiceRefundAndImmutableIssuedStatements(t *testing.T) {
 	})
 	closeTestService(t, books)
 	confirmTestBilling(t, books, "2021-01-31")
-	before := read(t, books.Config.ManualJournal)
+	before := read(t, books.Config.fixtureManual())
 	issued, err := books.IssueClosingStatement("S-0001", "2021-01-31")
 	require.NoError(t, err)
 	require.Equal(t, "statement-0001.txt", filepath.Base(issued))
@@ -129,7 +129,7 @@ func TestServiceRefundAndImmutableIssuedStatements(t *testing.T) {
 	require.Contains(t, originalStatement, "NOT SETTLED")
 	require.Contains(t, originalStatement, "Billing address: 100 Example Street, Exampletown")
 	require.Contains(t, originalStatement, "sha256:")
-	require.Equal(t, before, read(t, books.Config.ManualJournal), "issuance cannot post a planned refund")
+	require.Equal(t, before, read(t, books.Config.fixtureManual()), "issuance cannot post a planned refund")
 	info, err := os.Stat(issued)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0400), info.Mode().Perm())
@@ -142,18 +142,18 @@ func TestServiceRefundAndImmutableIssuedStatements(t *testing.T) {
 	disbursement := saveAccountEntry(t, books, "2021-02-02", "Example Account", "Actual refund", []Posting{
 		{serviceBank, "-50"}, {"Equity:218.000:Owner", "50"},
 	})
-	before = read(t, books.Config.ManualJournal)
+	before = read(t, books.Config.fixtureManual())
 	refund, text, err := books.ServiceRefundDraft(disbursement, "S-0001", "deposit")
 	require.NoError(t, err)
 	require.Contains(t, text, "id: "+disbursement)
-	require.Equal(t, before, read(t, books.Config.ManualJournal))
+	require.Equal(t, before, read(t, books.Config.fixtureManual()))
 	_, err = refund.Save()
 	require.NoError(t, err)
 	refund, _, err = books.ServiceRefundDraft(disbursement, "S-0001", "deposit")
 	require.NoError(t, err, "repeated allocation is a revision, not another cash posting")
 	_, err = refund.Save()
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(read(t, books.Config.ManualJournal), "id: "+disbursement))
+	require.Equal(t, 1, strings.Count(read(t, books.Config.fixtureManual()), "id: "+disbursement))
 	cash, err := books.serviceBalance(serviceBank, "2021-02-02")
 	require.NoError(t, err)
 	require.Equal(t, int64(10000), cash)
@@ -191,7 +191,7 @@ func TestServiceFinalChargeCoverageAndBillingEvidence(t *testing.T) {
 	books := accountFixture(t)
 	closeTestService(t, books)
 	confirmTestBilling(t, books, "2021-01-31")
-	journal := read(t, books.Config.ManualJournal)
+	journal := read(t, books.Config.fixtureManual())
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
 	_, err = draft.Preview(Entry{
@@ -201,7 +201,7 @@ func TestServiceFinalChargeCoverageAndBillingEvidence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.ErrorContains(t, err, "service-through")
-	require.Equal(t, journal, read(t, books.Config.ManualJournal))
+	require.Equal(t, journal, read(t, books.Config.fixtureManual()))
 	_, _, err = books.ServiceAdjustmentDraft("S-0001", "2021-02-01", "2021-02-01", "10", serviceIncome, "reviewed")
 	require.ErrorContains(t, err, "within the service period")
 	_, _, err = books.ServiceAdjustmentDraft("S-0001", "2021-02-01", "2021-01-31", "10", serviceBank, "reviewed")
@@ -276,7 +276,7 @@ func TestReadableFinalBillingRenameAndIssue(t *testing.T) {
 	require.Contains(t, historical, id)
 	require.NotContains(t, historical, "sha256:")
 	rename := func(text string) string { return strings.ReplaceAll(text, serviceIncome, "Income:460.100:Water") }
-	for _, f := range []string{config, b.Config.ManualJournal} {
+	for _, f := range []string{config, b.Config.fixtureManual()} {
 		require.NoError(t, os.WriteFile(f, []byte(rename(read(t, f))), 0600))
 	}
 	cfg, err = LoadConfig(config)
@@ -323,14 +323,14 @@ func TestServiceEvidenceRequiresUniqueIDsAndExactUSD(t *testing.T) {
 		strings.Replace(journal, "    ; id: same\n", "", 1),
 		journal + "\n" + journal,
 	} {
-		require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(invalid), 0600))
+		require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(invalid), 0600))
 		draft, err := books.NewRegistryDraft()
 		require.NoError(t, err)
 		err = draft.ConfirmServiceBilling("S-0001", "2021-01-31", "2021-01-31", "Reviewed")
 		require.ErrorContains(t, err, "unique nonempty id")
 	}
 	fractional := strings.ReplaceAll(strings.ReplaceAll(journal, "$10", "$10.001"), "$-10", "$-10.001")
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(fractional), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(fractional), 0600))
 	require.ErrorContains(t, books.Check(), "fractional cents")
 	require.Equal(t, "-92233720368547758.08", formatCents(math.MinInt64))
 }

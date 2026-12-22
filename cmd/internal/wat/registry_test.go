@@ -216,8 +216,8 @@ services:
 func TestAccountSetupSavesOnlyRegistryAndDerivedDeclarations(t *testing.T) {
 	books := accountFixture(t)
 	registryBytes := read(t, books.Config.Registry)
-	require.Empty(t, read(t, books.Config.ManualJournal))
-	require.Empty(t, read(t, books.Config.BankAccounts[0].Journal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
+	require.Empty(t, read(t, bankJournal(t, books, serviceBank)))
 	require.Contains(t, read(t, books.Config.Journal), "account Asset:141.000:Accounts:S-0001")
 	require.Contains(t, read(t, books.Config.Journal), "payee Example Account\n")
 	require.NotContains(t, read(t, books.Config.Payees), "Example Account")
@@ -257,7 +257,7 @@ func TestAccountSetupSavesOnlyRegistryAndDerivedDeclarations(t *testing.T) {
 	registry, err = reopened.ReadAccountRegistry()
 	require.NoError(t, err)
 	require.Equal(t, []string{"Updated mailing address"}, registry.Accounts[0].BillingAddress.Lines)
-	require.Empty(t, read(t, reopened.Config.ManualJournal))
+	require.Empty(t, read(t, reopened.Config.fixtureManual()))
 }
 
 func TestAccountDeclarationsFollowRegistryWithoutEditingManualPayees(t *testing.T) {
@@ -287,7 +287,7 @@ func TestAccountDeclarationsFollowRegistryWithoutEditingManualPayees(t *testing.
 	require.Contains(t, payees, "Updated Account")
 	require.NotContains(t, payees, "Example Account")
 	require.Equal(t, manualPayees, read(t, books.Config.Payees))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	require.NoError(t, books.Check())
 }
 
@@ -331,8 +331,8 @@ func TestAccountSetupDoesNotAuditUnrelatedJournalHistory(t *testing.T) {
 			require.Len(t, registry.Connections, 1)
 			require.Len(t, registry.Accounts, 1)
 			require.Len(t, registry.Services, 1)
-			require.Equal(t, original, read(t, books.Config.ManualJournal))
-			require.Empty(t, read(t, books.Config.BankAccounts[0].Journal))
+			require.Equal(t, original, read(t, books.Config.fixtureManual()))
+			require.Empty(t, read(t, bankJournal(t, books, serviceBank)))
 			require.ErrorContains(t, books.Check(), "payees", "native full-book validation must still report undeclared payees")
 			_, saved, err = books.DeclarePayee("Legacy utility")
 			require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestAccountSetupDoesNotAuditUnrelatedJournalHistory(t *testing.T) {
 			require.NoError(t, books.Check())
 			_, err = books.AccountReport("connection", connection, "", "2022-01-31")
 			require.NoError(t, err, "account reports must accept native descriptions without rewriting historical entries")
-			require.Equal(t, original, read(t, books.Config.ManualJournal))
+			require.Equal(t, original, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -353,7 +353,7 @@ func TestRegistrySaveValidatesAffectedServiceNotUnrelatedMetadata(t *testing.T) 
     Asset:141.000:Accounts:S-0001  $10
     Income:460.100:Service  $-10
 `
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(journal), 0600))
 	draft, err := books.NewRegistryDraft()
 	require.NoError(t, err)
 	_, err = draft.AddConnection("Unrelated connection", []string{"Another address"}, "", "")
@@ -368,7 +368,7 @@ func TestRegistrySaveValidatesAffectedServiceNotUnrelatedMetadata(t *testing.T) 
 	_, err = draft.Save()
 	require.ErrorContains(t, err, "service-through", "changes to this service still require valid service coverage")
 	require.Equal(t, savedRegistry, read(t, books.Config.Registry))
-	require.Equal(t, journal, read(t, books.Config.ManualJournal))
+	require.Equal(t, journal, read(t, books.Config.fixtureManual()))
 	require.ErrorContains(t, books.Check(), "service-through")
 }
 
@@ -433,7 +433,7 @@ func TestPayeeDeclarationIsSeparateFromAccountSave(t *testing.T) {
 	require.True(t, saved)
 	require.NotContains(t, read(t, backup), "Another Account")
 	require.Equal(t, original, read(t, books.Config.Registry))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	_, _, err = books.DeclarePayee("Another Account")
 	require.ErrorContains(t, err, "already declared")
 	_, _, err = books.DeclarePayee("Invalid\ninclude other.journal")
@@ -460,16 +460,16 @@ func TestServicePaymentAllocationAndDatedStatement(t *testing.T) {
 	id := saveAccountEntry(t, books, "2021-02-01", "Deposit", "Account payment", []Posting{
 		{"Bank:131.200:Checking", "100.00"}, {"Income:421.000:Misc", "-100.00"},
 	})
-	original := read(t, books.Config.ManualJournal)
+	original := read(t, books.Config.fixtureManual())
 	for _, allocations := range [][]string{{"S-0001=99"}, {"S-0001=100", "S-0001=1"}, {"S-9999=100"}, {"S-0001=-100"}, {"S-0001:unknown=100"}} {
 		_, _, err := books.ServicePaymentDraft(id, allocations)
 		require.Error(t, err)
-		require.Equal(t, original, read(t, books.Config.ManualJournal))
+		require.Equal(t, original, read(t, books.Config.fixtureManual()))
 	}
 	draft, preview, err := books.ServicePaymentDraft(id, []string{"S-0001=100"})
 	require.NoError(t, err)
 	require.Contains(t, preview, receivable)
-	require.Equal(t, original, read(t, books.Config.ManualJournal), "preview does not save")
+	require.Equal(t, original, read(t, books.Config.fixtureManual()), "preview does not save")
 	_, err = draft.Save()
 	require.NoError(t, err)
 	retry, _, err := books.ServicePaymentDraft(id, []string{"S-0001=100"})
@@ -523,7 +523,7 @@ func TestStatementRunningBalancesStayWithServiceAndRole(t *testing.T) {
     ` + serviceDeposit + `  $-10.00
     ` + other.ReceivableAccount + `  $-50.00
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(text), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(text), 0600))
 	report, err := b.AccountReport("account", "A-0001", "", "2021-03-31")
 	require.NoError(t, err)
 	plain := strings.Join(strings.Fields(report), " ")
@@ -532,7 +532,7 @@ func TestStatementRunningBalancesStayWithServiceAndRole(t *testing.T) {
 	require.Contains(t, plain, "2021-02-01 -$10.00 -$10.00 Deposit | Combined payment Closing balance: -$10.00")
 	require.Contains(t, plain, "2021-02-01 -$50.00 -$50.00 Deposit | Combined payment Closing balance: -$50.00")
 	require.NotContains(t, report, "$160.00")
-	require.Equal(t, text, read(t, b.Config.ManualJournal))
+	require.Equal(t, text, read(t, b.Config.fixtureManual()))
 }
 
 func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
@@ -553,7 +553,7 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
     ; billing-count: 1
     ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)
 	require.NoError(t, err)
 	b, err = Open(cfg)
@@ -572,7 +572,7 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
 	s, _, _, err := b.billingInputs(BillingDates{Through: "2021-02-28"}, true)
 	require.NoError(t, err)
 	require.Equal(t, "2021-02-01", s.first)
-	require.Equal(t, journal, read(t, cfg.ManualJournal))
+	require.Equal(t, journal, read(t, cfg.fixtureManual()))
 }
 
 func TestBalanceSheetLabelsServiceBalancesAfterMove(t *testing.T) {
@@ -603,7 +603,7 @@ account Asset:141.000:Accounts:S-00010
     Bank:131.200:Checking  $7
     Asset:141.000:Customers:Custom  $-7
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	raw, err := b.run(b.Config.Journal, "balancesheetequity", "--strict")
 	require.NoError(t, err)
 	report, err := b.Report("balance-sheet")
@@ -626,7 +626,7 @@ account Asset:141.000:Accounts:S-00010
 	}
 	require.Empty(t, labels)
 	require.Equal(t, strings.Join(lines, "\n"), report, "unowned accounts, balances, and totals stay intact")
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 }
 
 func TestCustomerHistoryNameLookup(t *testing.T) {
@@ -694,7 +694,7 @@ func TestCustomerHistoryFollowsOwnedPostingsAcrossMoves(t *testing.T) {
     Bank:131.200:Checking  $5
     Equity:218.000:Owner  $-5
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	h, err := b.customerHistory("Example Account", "2021-02-01", "2021-02-02")
 	require.NoError(t, err)
 	require.Equal(t, int64(2000), h.opening["receivable"])
@@ -707,14 +707,14 @@ func TestCustomerHistoryFollowsOwnedPostingsAcrossMoves(t *testing.T) {
 	require.Equal(t, map[string]int64{"receivable": 2500, "credit": 0, "deposit": -500}, h.closing)
 	report, err := b.CustomerHistory("A-0001", "", "")
 	require.NoError(t, err)
-	require.Contains(t, report, "books/manual.journal:2")
+	require.Contains(t, report, "books/2021/manual.journal:2")
 	require.Contains(t, report, "Prior fee")
 	require.NotContains(t, report, "Not a customer posting")
 	require.NotContains(t, report, "S-0002")
 	h, err = b.customerHistory(next, "", "2021-02-01")
 	require.NoError(t, err)
 	require.Empty(t, h.rows)
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 }
 
 func TestRegistryDirectoryAsOfMove(t *testing.T) {
@@ -753,7 +753,7 @@ func TestRegistryDirectoryAsOfMove(t *testing.T) {
     Asset:141.000:Accounts:S-0003  $60
     Income:460.100:Service  $-60
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	before, err := b.registryDirectory("2021-01-31")
 	require.NoError(t, err)
 	a := before.groups["account"]["A-0001"]
@@ -771,7 +771,7 @@ func TestRegistryDirectoryAsOfMove(t *testing.T) {
 	require.Equal(t, next, c.links[0].other.id)
 	require.Equal(t, map[string]int64{"receivable": 0}, c.totals, "neither prior debt/deposit nor tomorrow's charge belongs here")
 	require.Equal(t, int64(800), after.groups["account"]["A-0001"].totals["receivable"])
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 
 	var out strings.Builder
 	require.NoError(t, b.Uncollected("2021-02-01", &out))
@@ -782,7 +782,7 @@ func TestRegistryDirectoryAsOfMove(t *testing.T) {
     Bank:131.200:Checking  $10
     Asset:141.000:Accounts:S-0002  $-10
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal+payment), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal+payment), 0600))
 	out.Reset()
 	require.NoError(t, b.Uncollected("2021-02-02", &out))
 	require.Equal(t, "Uncollected balances as of 2021-02-02\nExample Account: $25.00\nNext occupant: $60.00\nTotal uncollected: $85.00\n", out.String(),
