@@ -115,7 +115,9 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
   syntax: a pipe and memo are optional, and without a pipe the entire
   description is the payee. Existing entries do not need to be rewritten as
   `PAYEE | MEMO`. `Journal` and `Deposit` are built-in transaction labels.
-  Wat declares both in the generated master for hledger's strict check.
+  New drafts match these whole labels regardless of case, so a bank row
+  labeled `DEPOSIT` starts with payee `Deposit` without changing the bank
+  evidence. Wat declares both labels in the generated master for hledger's strict check.
   Do not add them to `payees.yaml`. Wat still requires `Deposit` to have a
   `Bank:` posting and no `Expense:` posting.
 - Each bank account has a derived journal name, such as `bank-sbmc-0000.journal`.

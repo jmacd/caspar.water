@@ -211,6 +211,9 @@ func (b *Books) AddPayeeAlias(name, alias string) (string, bool, error) {
 }
 
 func (b *Books) canonicalPayee(name string) string {
+	if label := transactionLabel(name); label != "" {
+		return label
+	}
 	if b.payeeRegistry != nil {
 		if canonical, ok := b.payeeRegistry.names[payeeKey(name)]; ok {
 			return canonical

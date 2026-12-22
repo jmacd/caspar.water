@@ -133,15 +133,19 @@ func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) 
 	require.NoError(t, os.WriteFile(extraction, []byte(rows), 0600))
 	s, err := b.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
 	require.NoError(t, err)
-	for i, payee := range []string{"Deposit", "Electric company"} {
+	for i := range 2 {
 		draft, entry, err := b.StatementDraft(s, i)
 		require.NoError(t, err)
-		entry.Payee, entry.Description = payee, "A saved memo"
+		entry.Description = "A saved memo"
 		entry.Postings[1].Account = "Equity:218.000:Owner"
 		if i == 0 {
+			require.Equal(t, "Deposit", entry.Payee)
+			require.Equal(t, "DEPOSIT", s.Rows[i].Description)
+			require.Equal(t, descriptionKey("DEPOSIT"), entry.BankDescription)
 			entry.Postings[1].Amount = "-60.00"
 			entry.Postings = append(entry.Postings, Posting{"Equity:218.000:Owner", "-40.00"})
 		} else {
+			entry.Payee = "Electric company"
 			entry.Postings[1].Amount = "5.00"
 			entry.Postings = append(entry.Postings, Posting{"Expense:615.000:Utility", "7.34"})
 		}

@@ -13,8 +13,18 @@ import (
 // hledger checks the description prefix as a payee even for unnamed transactions.
 var transactionLabels = []string{"Deposit", "Journal"}
 
+func transactionLabel(name string) string {
+	name = strings.TrimSpace(name)
+	for _, label := range transactionLabels {
+		if strings.EqualFold(name, label) {
+			return label
+		}
+	}
+	return ""
+}
+
 func isTransactionLabel(name string) bool {
-	return slices.Contains(transactionLabels, name)
+	return transactionLabel(name) != ""
 }
 
 // Both displays use the exact spellings checked by hledger, not canonical
@@ -152,7 +162,7 @@ func (b *Books) CheckReport(out io.Writer, details bool) error {
 
 func checkTransactionDescriptions(transactions []journalTransaction) error {
 	for _, tx := range transactions {
-		if tx.payee() != "Deposit" {
+		if transactionLabel(tx.payee()) != "Deposit" {
 			continue
 		}
 		if transactionHasExpense(tx) {

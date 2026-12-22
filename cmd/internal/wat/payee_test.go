@@ -181,7 +181,7 @@ func TestBuiltInLabelsWithoutRegisteredPayees(t *testing.T) {
 	payees, err := books.Payees()
 	require.NoError(t, err)
 	require.Equal(t, []string{"Electric company"}, payees.declarations(), "import skips built-in labels")
-	for _, label := range []string{"Deposit", "Journal"} {
+	for _, label := range []string{"Deposit", "Journal", "DEPOSIT", "jOuRnAl"} {
 		_, _, err := books.DeclarePayee(label)
 		require.ErrorContains(t, err, "built-in transaction label")
 		_, _, err = books.AddPayeeAlias("Electric company", label)
@@ -191,6 +191,9 @@ func TestBuiltInLabelsWithoutRegisteredPayees(t *testing.T) {
 		})
 	}
 	require.NoError(t, books.Check())
+	journal := read(t, books.Config.fixtureManual())
+	require.Equal(t, 2, strings.Count(journal, "2021-04-05 Deposit | Example"))
+	require.Equal(t, 2, strings.Count(journal, "2021-04-05 Journal | Example"))
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
 	entry := testEntry()
