@@ -81,16 +81,24 @@ func decodeTransactions(output string) ([]journalTransaction, error) {
 	return transactions, nil
 }
 
+type openMode int
+
+const (
+	refreshWorkspace openMode = iota
+	preparedWorkspace
+	markerMigration
+)
+
 func Open(cfg Config) (*Books, error) {
-	return openBooks(cfg, prepareWorkspace)
+	return openBooks(cfg, refreshWorkspace)
 }
 
 // OpenPrepared never refreshes declarations or creates missing journals.
 func OpenPrepared(cfg Config) (*Books, error) {
-	return openBooks(cfg, verifyBillingWorkspace)
+	return openBooks(cfg, preparedWorkspace)
 }
 
-func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
+func openBooks(cfg Config, mode openMode) (*Books, error) {
 	binary, err := exec.LookPath("hledger")
 	if err != nil {
 		return nil, fmt.Errorf("wat requires hledger on PATH: %w", err)
@@ -178,6 +186,10 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		registry:               registry, registryState: registryState,
 		payeeRegistry: payeeRegistry, payeeRegistryState: payeeState,
 	}
+	prepare := verifyBillingWorkspace
+	if mode == refreshWorkspace {
+		prepare = prepareWorkspace
+	}
 	if err := prepare(cfg); err != nil {
 		return nil, err
 	}
@@ -192,12 +204,15 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		if _, included := files[filepath.Join(cfg.root, recognitionSourcesFile)]; included {
 			return nil, fmt.Errorf("%s must not be included in the books", recognitionSourcesFile)
 		}
-		txs, err := books.transactions(cfg.Journal)
-		if err != nil {
-			return nil, err
-		}
-		if err := books.validateReadableRecords(txs, false); err != nil {
-			return nil, err
+		// The migration report verifies its own snapshot before emitting any locks.
+		if mode != markerMigration {
+			txs, err := books.transactions(cfg.Journal)
+			if err != nil {
+				return nil, err
+			}
+			if err := books.validateReadableRecords(txs, false); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := books.checkSyntax(cfg.Journal); err != nil {

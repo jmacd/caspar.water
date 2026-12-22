@@ -141,6 +141,12 @@ func (p *evidenceCandidate) checkParsedCopy(b *Books) error {
 					parsed = append(parsed, tag)
 				}
 			}
+			for j := range actual.Postings {
+				if value := postingLock(actual, j+1); value != "" {
+					parsed = append(parsed, [2]string{recognitionLock, value})
+				}
+			}
+			actual = withoutPostingLocks(actual)
 			if !slices.Equal(parsed, p.evidence[id]) {
 				return fmt.Errorf("candidate evidence for %s did not round-trip", id)
 			}

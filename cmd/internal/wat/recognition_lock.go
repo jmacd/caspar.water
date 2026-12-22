@@ -10,32 +10,41 @@ import (
 	"strings"
 )
 
-const recognitionLockPrefix = "recognition-lock-"
+const (
+	recognitionLock       = "recognition-lock"
+	recognitionLockPrefix = recognitionLock + "-" // Former transaction-level locks.
+)
 
 func isRecognitionLock(tag [2]string) bool {
 	return strings.HasPrefix(tag[0], recognitionLockPrefix)
 }
 
-type recognitionMarker struct {
-	number int
-	value  string
+func postingLock(tx journalTransaction, number int) string {
+	for _, tag := range tx.Postings[number-1].Tags {
+		if tag[0] == recognitionLock {
+			return tag[1]
+		}
+	}
+	return ""
 }
 
-func (m recognitionMarker) name() string {
-	return recognitionLockPrefix + strconv.Itoa(m.number)
+type recognitionMarker struct {
+	number   int // Current posting position, used only to locate the line.
+	schedule int // Stable within this payment, including old synthetic entry IDs.
+	value    string
 }
 
 func (m recognitionMarker) comment() string {
-	return "    ; " + m.name() + ": " + m.value
+	return "        ; " + recognitionLock + ": " + m.value
 }
 
-func spreadKey(id string, number int) string {
-	return fmt.Sprintf("spread-%x-%d", sha256.Sum256([]byte(id)), number)
+func spreadKey(id string, schedule int) string {
+	return fmt.Sprintf("spread-%x-%d", sha256.Sum256([]byte(id)), schedule)
 }
 
-// Hash parsed financial facts, not the text being annotated. In particular,
-// another spread on a different posting must not invalidate the first one.
-func recognitionMarkerFor(tx journalTransaction, number int, coverage, method string, lines []recognitionLine) (recognitionMarker, error) {
+// A legacy checksum is accepted only on the original numbered transaction tag.
+// New checksums bind the marked debit and the multiset of all payment postings.
+func recognitionMarkerFor(tx journalTransaction, number, schedule int, coverage, method string, lines []recognitionLine, legacy bool) (recognitionMarker, error) {
 	id, err := transactionID(tx)
 	if err != nil {
 		return recognitionMarker{}, err
@@ -46,38 +55,149 @@ func recognitionMarkerFor(tx journalTransaction, number int, coverage, method st
 		}
 		return *d
 	}
-	h := sha256.New()
-	fmt.Fprintf(h, "wat-recognition-1 %q %q %q %q %d %q %q\n",
-		id, tx.Date, date(tx.Date2), transactionTag(tx, "bank-row"), number, coverage, method)
+	facts := make([]string, len(tx.Postings))
 	for i, p := range tx.Postings {
 		cents, err := recognitionCents(tx, i)
 		if err != nil {
 			return recognitionMarker{}, fmt.Errorf("%s posting %d: %w", id, i+1, err)
 		}
-		fmt.Fprintf(h, "payment %q %q %q %d\n", p.Account, date(p.Date), date(p.Date2), cents)
+		facts[i] = fmt.Sprintf("payment %q %q %q %d\n", p.Account, date(p.Date), date(p.Date2), cents)
 	}
-	key := spreadKey(id, number)
+	h := sha256.New()
+	version := 1
+	if !legacy {
+		version = 2
+	}
+	fmt.Fprintf(h, "wat-recognition-%d %q %q %q %q %d %q %q\n",
+		version, id, tx.Date, date(tx.Date2), transactionTag(tx, "bank-row"), schedule, coverage, method)
+	if !legacy {
+		fmt.Fprint(h, "selected ", facts[number-1])
+		slices.Sort(facts)
+	}
+	for _, fact := range facts {
+		fmt.Fprint(h, fact)
+	}
+	key := spreadKey(id, schedule)
 	for i, line := range lines {
 		fmt.Fprintf(h, "%s-%02d %s %q %q %d\n", key, i+1, line.date, line.debit, line.credit, line.cents)
 	}
-	return recognitionMarker{number, fmt.Sprintf("%s %s %x", coverage, method, h.Sum(nil))}, nil
+	return recognitionMarker{number, schedule, fmt.Sprintf("%s %s %x", coverage, method, h.Sum(nil))}, nil
 }
 
-// Insert after the existing id line, preserving the payment bytes and line endings.
-func markerInsertion(tx journalTransaction, data []byte, markers []recognitionMarker) (evidenceEdit, error) {
-	id, err := annotationEdit(tx, data, "id", "")
+// Match the schedule by its checksum, never by the order of the marked
+// postings. Old synthetic journals retain their original schedule IDs.
+func (b *Books) resolveRecognition(tx journalTransaction, schedule int, coverage, method, oldLock string, legacyPosting int) (recognitionMarker, []recognitionLine, error) {
+	id := transactionTag(tx, "id")
+	var matched recognitionMarker
+	var lines []recognitionLine
+	hasMarker := false
+	for i, p := range tx.Postings {
+		value := postingLock(tx, i+1)
+		if value == "" {
+			continue
+		}
+		hasMarker = true
+		r, ok := b.Config.recognitionRule(p.Account)
+		if !ok || p.Date != nil || p.Date2 != nil {
+			return matched, nil, fmt.Errorf("%s: recognition marker on unsupported posting %s", id, p.Account)
+		}
+		cents, err := recognitionCents(tx, i)
+		if err != nil {
+			return matched, nil, err
+		}
+		_, proposed, err := r.schedule(tx.Date, coverage, method, cents)
+		if err != nil {
+			continue // A different kind of schedule on the same payment.
+		}
+		m, err := recognitionMarkerFor(tx, i+1, schedule, coverage, method, proposed, false)
+		if err != nil {
+			return matched, nil, err
+		}
+		if m.value != value {
+			continue
+		}
+		if matched.number != 0 || oldLock != "" {
+			return matched, nil, fmt.Errorf("%s: duplicate recognition marker for schedule %d", id, schedule)
+		}
+		matched, lines = m, proposed
+	}
+	if matched.number != 0 {
+		return matched, lines, nil
+	}
+	if legacyPosting == 0 {
+		if hasMarker {
+			return matched, nil, fmt.Errorf("%s: payment %s schedule %d recognition checksum mismatch; review the marked posting and schedule", b.transactionLocation(tx), id, schedule)
+		}
+		return matched, nil, fmt.Errorf("%s: payment %s schedule %d is missing its recognition marker; restore the prepaid posting lock or run wat recognition-markers to migrate existing evidence", b.transactionLocation(tx), id, schedule)
+	}
+	// The digest, numbered lock or exact pre-migration payment still
+	// authenticates the original position. Verify it before offering a new lock.
+	if legacyPosting > len(tx.Postings) {
+		return matched, nil, fmt.Errorf("%s: posting %d out of range", id, legacyPosting)
+	}
+	p := tx.Postings[legacyPosting-1]
+	r, ok := b.Config.recognitionRule(p.Account)
+	if !ok || p.Date != nil || p.Date2 != nil {
+		return matched, nil, fmt.Errorf("%s posting %d: unsupported recognition source", id, legacyPosting)
+	}
+	if postingLock(tx, legacyPosting) != "" {
+		return matched, nil, fmt.Errorf("%s posting %d: recognition checksum mismatch", id, legacyPosting)
+	}
+	cents, err := recognitionCents(tx, legacyPosting-1)
+	if err != nil {
+		return matched, nil, err
+	}
+	_, lines, err = r.schedule(tx.Date, coverage, method, cents)
+	if err != nil {
+		return matched, nil, err
+	}
+	if oldLock != "" {
+		legacy, err := recognitionMarkerFor(tx, schedule, schedule, coverage, method, lines, true)
+		if err != nil {
+			return matched, nil, err
+		}
+		if oldLock != legacy.value {
+			return matched, nil, fmt.Errorf("%s: payment %s posting %d recognition checksum mismatch", b.transactionLocation(tx), id, schedule)
+		}
+	}
+	m, err := recognitionMarkerFor(tx, legacyPosting, schedule, coverage, method, lines, false)
+	return m, lines, err
+}
+
+// hledger supplies a transaction range, not posting ranges. Locate the
+// selected line within that range; the staged reparse verifies attachment.
+func markerInsertion(tx journalTransaction, data []byte, m recognitionMarker) (evidenceEdit, error) {
+	start, end, err := entryOffsets(tx, data)
 	if err != nil {
 		return evidenceEdit{}, err
 	}
-	eol := "\n"
-	if bytes.HasSuffix(data[id.start:id.end], []byte("\r\n")) {
-		eol = "\r\n"
+	offset, number := start, 0
+	for line := range bytes.SplitAfterSeq(data[start:end], []byte("\n")) {
+		offset += len(line)
+		text := strings.TrimSpace(string(line))
+		if text == "" || strings.HasPrefix(text, ";") || (line[0] != ' ' && line[0] != '\t') {
+			continue
+		}
+		number++
+		if number != m.number {
+			continue
+		}
+		account := tx.Postings[number-1].Account
+		text = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "* "), "! "))
+		if text != account && !strings.HasPrefix(text, account+"  ") && !strings.HasPrefix(text, account+"\t") {
+			break
+		}
+		eol := "\n"
+		if bytes.HasSuffix(line, []byte("\r\n")) {
+			eol = "\r\n"
+		}
+		insert := m.comment() + eol
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			insert = eol + m.comment()
+		}
+		return evidenceEdit{offset, offset, []byte(insert)}, nil
 	}
-	var text strings.Builder
-	for _, m := range markers {
-		text.WriteString(m.comment() + eol)
-	}
-	return evidenceEdit{start: id.end, end: id.end, text: []byte(text.String())}, nil
+	return evidenceEdit{}, fmt.Errorf("%s: cannot safely locate prepaid posting %d in the original payment", transactionTag(tx, "id"), m.number)
 }
 
 func (p *recognitionPlan) checkPaymentWritable() error {
@@ -152,9 +272,13 @@ func (p *recognitionPlan) applyMarked() (string, error) {
 
 // RecognitionMarkers produces instructions only. Verification must complete
 // before reporting any marker or recommending retirement of the old file.
-func (b *Books) RecognitionMarkers() (string, error) {
-	if b.Config.EvidenceVersion != readableEvidenceVersion {
+func RecognitionMarkers(cfg Config) (string, error) {
+	if cfg.EvidenceVersion != readableEvidenceVersion {
 		return "", fmt.Errorf("recognition markers require evidence_version: 2")
+	}
+	b, err := openBooks(cfg, markerMigration)
+	if err != nil {
+		return "", err
 	}
 	d, err := b.NewDraft()
 	if err != nil {
@@ -164,49 +288,47 @@ func (b *Books) RecognitionMarkers() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sources, state, err := b.recognitionEvidence()
-	if err != nil {
+	if _, _, err := b.billingRecords(txs); err != nil {
 		return "", err
-	}
-	if state != nil {
-		d.inputs[filepath.Join(b.Config.root, recognitionSourcesFile)] = *state
 	}
 	locked, err := b.lockedTransactions()
 	if err != nil {
 		return "", err
 	}
-	seen := map[string]bool{}
 	var instructions []string
-	err = b.verifyRecognition(txs, sources, func(tx journalTransaction, entries []journalTransaction, m recognitionMarker) error {
+	err = b.verifyRecognition(txs, d, func(tx journalTransaction, entries []journalTransaction, m recognitionMarker) error {
 		id := transactionTag(tx, "id")
-		seen[id] = true
-		if transactionTag(tx, m.name()) != "" {
+		if postingLock(tx, m.number) != "" {
 			return nil
 		}
 		if locked[id] != nil {
 			return fmt.Errorf("%s: payment %s is locked by finished reconciliation; reopen before adding a marker", b.transactionLocation(tx), id)
 		}
 		data := d.files[b.transactionFile(tx)].data
-		edit, err := markerInsertion(tx, data, []recognitionMarker{m})
+		edit, err := markerInsertion(tx, data, m)
 		if err != nil {
 			return err
 		}
-		line := bytes.Count(data[:edit.start], []byte("\n"))
+		line := 1 + bytes.Count(bytes.TrimRight(data[:edit.start], "\r\n"), []byte("\n"))
 		path, err := filepath.Rel(b.Config.root, b.transactionFile(tx))
 		if err != nil {
 			return err
 		}
-		instructions = append(instructions, fmt.Sprintf("%s:%d  %s  posting %d (%d entries)\nAfter ; id: %s\n%s\n",
-			filepath.ToSlash(path), line, tx.Date, m.number, len(entries), id, m.comment()))
+		remove := ""
+		old := recognitionLockPrefix + strconv.Itoa(m.schedule)
+		if transactionTag(tx, old) != "" {
+			remove = "Remove the old ; " + old + ": line from this payment.\n"
+		}
+		cents, err := recognitionCents(tx, m.number-1)
+		if err != nil {
+			return err
+		}
+		instructions = append(instructions, fmt.Sprintf("%s:%d  %s  id: %s (%d entries)\n%sAfter %s  $%s\n%s\n",
+			filepath.ToSlash(path), line, tx.Date, id, len(entries), remove, tx.Postings[m.number-1].Account, formatCents(cents), m.comment()))
 		return nil
 	})
 	if err != nil {
 		return "", err
-	}
-	for id := range sources {
-		if !seen[id] {
-			return "", fmt.Errorf("saved payment %s has no recognition schedule; review it before retiring %s", id, recognitionSourcesFile)
-		}
 	}
 	if err := d.unchanged(); err != nil {
 		return "", err
@@ -215,6 +337,6 @@ func (b *Books) RecognitionMarkers() (string, error) {
 	if len(instructions) == 0 {
 		return "No missing recognition markers. No files changed.\n", nil
 	}
-	return fmt.Sprintf("%d missing recognition marker(s). No files changed.\nInsert each line under its payment ID, before the postings. Rerun this command before archiving %s outside the workspace.\n\n%s",
+	return fmt.Sprintf("%d missing recognition marker(s). No files changed.\nInsert each indented comment directly below its prepaid posting, not under the payment ID. Leave synthetic entries unchanged. Rerun before archiving any %s outside the workspace.\n\n%s",
 		len(instructions), recognitionSourcesFile, strings.Join(instructions, "\n")), nil
 }

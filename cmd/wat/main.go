@@ -45,12 +45,12 @@ func command() *cobra.Command {
 					return err
 				}
 			}
-			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" ||
+			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" || cmd.Name() == "recognition-markers" ||
 				(cmd.Name() == "init" && (cmd.Parent().Name() == "account" || cmd.Parent().Name() == "payee")) {
 				return nil
 			}
 			accountHistory := cmd.Name() == "history" && cmd.Parent() != nil && cmd.Parent().Name() == "account"
-			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "recognition-markers" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
 				books, err = wat.OpenPrepared(cfg)
 			} else {
 				books, err = wat.Open(cfg)
@@ -173,7 +173,7 @@ func command() *cobra.Command {
 			if err := books.CheckReport(cmd.OutOrStdout(), checkDetails); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks (not a reconciliation or completeness check).")
+			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks.")
 			return nil
 		},
 	}
@@ -319,10 +319,10 @@ func command() *cobra.Command {
 	root.AddCommand(spread)
 	root.AddCommand(&cobra.Command{
 		Use:   "recognition-markers",
-		Short: "Print missing payment markers for verified recognition schedules without writing files",
+		Short: "Show where to add prepaid posting locks or replace numbered locks without writing files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			text, err := books.RecognitionMarkers()
+			text, err := wat.RecognitionMarkers(cfg)
 			if err != nil {
 				return err
 			}

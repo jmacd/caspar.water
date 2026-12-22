@@ -164,14 +164,17 @@ func (b *Books) evidenceCandidate() (*evidenceCandidate, error) {
 			continue
 		}
 		path := b.transactionFile(tx)
-		slices.SortFunc(markers[id], func(a, b recognitionMarker) int { return cmp.Compare(a.number, b.number) })
-		edit, err := markerInsertion(tx, files[path].data, markers[id])
-		if err != nil {
-			return nil, err
+		if !b.Config.writableJournal(path) {
+			return nil, fmt.Errorf("%s: cannot mark a read-only payment journal", b.transactionLocation(tx))
 		}
-		edits[path] = append(edits[path], edit)
+		slices.SortFunc(markers[id], func(a, b recognitionMarker) int { return cmp.Compare(a.number, b.number) })
 		for _, m := range markers[id] {
-			p.evidence[id] = append(p.evidence[id], [2]string{m.name(), m.value})
+			edit, err := markerInsertion(tx, files[path].data, m)
+			if err != nil {
+				return nil, err
+			}
+			edits[path] = append(edits[path], edit)
+			p.evidence[id] = append(p.evidence[id], [2]string{recognitionLock, m.value})
 		}
 		p.sourceCount++
 	}
@@ -184,13 +187,18 @@ func (b *Books) evidenceCandidate() (*evidenceCandidate, error) {
 	return p, nil
 }
 
-func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]journalTransaction, visit func(journalTransaction, []journalTransaction, recognitionMarker) error) error {
+func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, visit func(journalTransaction, []journalTransaction, recognitionMarker) error) error {
 	type scheduleKey struct {
 		source string
 		number int
 	}
 	groups := map[scheduleKey][]journalTransaction{}
 	locks := map[scheduleKey]string{}
+	type postingKey struct {
+		source string
+		line   int
+	}
+	unmatched := map[postingKey]bool{}
 	ids := map[string][]journalTransaction{}
 	for _, tx := range txs {
 		id := transactionTag(tx, "id")
@@ -199,11 +207,27 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 		}
 		seen := map[string]bool{}
 		hasLock := false
+		for i, p := range tx.Postings {
+			for _, tag := range p.Tags {
+				if !strings.HasPrefix(tag[0], "recognition-") {
+					continue
+				}
+				key := postingKey{id, i + 1}
+				if _, err := transactionID(tx); err != nil || b.Config.EvidenceVersion != readableEvidenceVersion ||
+					tag[0] != recognitionLock || tag[1] == "" || unmatched[key] {
+					return fmt.Errorf("%s: invalid or duplicate recognition marker on posting %d", b.transactionLocation(tx), i+1)
+				}
+				unmatched[key], hasLock = true, true
+			}
+		}
 		for _, tag := range tx.Tags {
 			if !strings.HasPrefix(tag[0], "recognition-") {
 				continue
 			}
 			if number, ok := strings.CutPrefix(tag[0], recognitionLockPrefix); ok {
+				if migration == nil {
+					return fmt.Errorf("%s: %s is a transaction-level lock; run wat recognition-markers to replace it with a prepaid posting lock", b.transactionLocation(tx), tag[0])
+				}
 				n, err := strconv.Atoi(number)
 				if b.Config.EvidenceVersion != readableEvidenceVersion || err != nil || n < 1 || n > len(tx.Postings) || strconv.Itoa(n) != number || tag[1] == "" {
 					return fmt.Errorf("%s: invalid recognition marker %q", b.transactionLocation(tx), tag[0])
@@ -220,6 +244,12 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 			}
 			switch tag[0] {
 			case "recognition-source", "recognition-posting", "recognition-coverage", "recognition-method":
+			case "recognition-schedule":
+				if b.Config.EvidenceVersion != readableEvidenceVersion {
+					return fmt.Errorf("%s: unexpected recognition-schedule before evidence cutover", id)
+				}
+			case recognitionLock:
+				return fmt.Errorf("%s: place recognition-lock directly below the prepaid posting, not on the transaction", b.transactionLocation(tx))
 			case "recognition-digest", "recognition-evidence-version":
 				if (tag[0] == "recognition-evidence-version") != (b.Config.EvidenceVersion == 2) {
 					return fmt.Errorf("%s: mixed recognition evidence", id)
@@ -239,8 +269,11 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 			return fmt.Errorf("%s: a scheduled entry cannot also carry a payment marker", id)
 		}
 		number := transactionTag(tx, "recognition-posting")
+		if seen["recognition-schedule"] {
+			number = transactionTag(tx, "recognition-schedule")
+		}
 		n, err := strconv.Atoi(number)
-		if err != nil || n < 1 || strconv.Itoa(n) != number || len(seen) != 5 {
+		if err != nil || n < 1 || strconv.Itoa(n) != number || len(seen) != 5 || seen["recognition-posting"] == seen["recognition-schedule"] {
 			return fmt.Errorf("%s: incomplete recognition annotations", id)
 		}
 		if _, err := transactionID(tx); err != nil {
@@ -249,8 +282,25 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 		k := scheduleKey{transactionTag(tx, "recognition-source"), n}
 		groups[k] = append(groups[k], tx)
 	}
-	if err := b.checkRecognitionPayments(sources, ids); err != nil {
-		return err
+	var positions map[string][]int
+	if migration != nil {
+		sources, state, err := b.recognitionEvidence()
+		if err != nil {
+			return err
+		}
+		if state != nil {
+			migration.inputs[filepath.Join(b.Config.root, recognitionSourcesFile)] = *state
+		}
+		positions, err = b.checkRecognitionPayments(sources, ids)
+		if err != nil {
+			return err
+		}
+		for k := range groups {
+			delete(sources, k.source)
+		}
+		for id := range sources {
+			return fmt.Errorf("saved payment %s has no recognition schedule; review it before retiring %s", id, recognitionSourcesFile)
+		}
 	}
 	for k := range locks {
 		if len(groups[k]) == 0 {
@@ -265,15 +315,8 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 		if _, err := transactionID(tx); err != nil {
 			return err
 		}
-		if k.number > len(tx.Postings) {
-			return fmt.Errorf("%s: posting %d out of range", k.source, k.number)
-		}
 		evidenceTag, expectedValue := "recognition-evidence-version", "2"
-		if b.Config.EvidenceVersion == 2 {
-			if _, ok := sources[k.source]; !ok && locks[k] == "" {
-				return fmt.Errorf("%s: payment %s posting %d is missing its recognition marker; restore the marker or the pre-migration %s", b.transactionLocation(tx), k.source, k.number, recognitionSourcesFile)
-			}
-		} else {
+		if b.Config.EvidenceVersion != readableEvidenceVersion {
 			var err error
 			evidenceTag = "recognition-digest"
 			expectedValue, err = transactionDigest(tx)
@@ -294,22 +337,32 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 				payment = true
 			}
 		}
-		posting := tx.Postings[k.number-1]
-		r, ok := b.Config.recognitionRule(posting.Account)
-		if !ok || !payment || posting.Date != nil || posting.Date2 != nil {
+		if !payment {
 			return fmt.Errorf("%s posting %d: unsupported recognition source", k.source, k.number)
 		}
-		cents, err := recognitionCents(tx, k.number-1)
-		if err != nil {
-			return err
+		link := "recognition-posting"
+		if transactionTag(entries[0], "recognition-schedule") != "" {
+			link = "recognition-schedule"
+			if locks[k] != "" {
+				return fmt.Errorf("%s: a numbered recognition marker cannot authenticate a new schedule", k.source)
+			}
+		}
+		legacyPosting := 0
+		if link == "recognition-posting" {
+			if b.Config.EvidenceVersion != readableEvidenceVersion || locks[k] != "" {
+				legacyPosting = k.number
+			} else if order := positions[k.source]; k.number <= len(order) {
+				legacyPosting = order[k.number-1]
+			}
 		}
 		coverage, method := transactionTag(entries[0], "recognition-coverage"), transactionTag(entries[0], "recognition-method")
-		_, lines, err := r.schedule(tx.Date, coverage, method, cents)
+		marker, lines, err := b.resolveRecognition(tx, k.number, coverage, method, locks[k], legacyPosting)
 		if err != nil {
 			return err
 		}
+		delete(unmatched, postingKey{k.source, marker.number})
 		if len(lines) != len(entries) {
-			return fmt.Errorf("%s posting %d: incomplete recognition schedule", k.source, k.number)
+			return fmt.Errorf("%s: incomplete recognition schedule %d", k.source, k.number)
 		}
 		key := spreadKey(k.source, k.number)
 		for i, line := range lines {
@@ -318,24 +371,20 @@ func (b *Books) verifyRecognition(txs []journalTransaction, sources map[string]j
 				return fmt.Errorf("%s: missing or duplicate recognition entry", id)
 			}
 			entry := ids[id][0]
-			if transactionTag(entry, "recognition-source") != k.source || transactionTag(entry, "recognition-posting") != strconv.Itoa(k.number) ||
+			if transactionTag(entry, "recognition-source") != k.source || transactionTag(entry, link) != strconv.Itoa(k.number) ||
 				transactionTag(entry, "recognition-coverage") != coverage || transactionTag(entry, "recognition-method") != method ||
 				transactionTag(entry, evidenceTag) != expectedValue || !matchesRecognition(entry, line) {
 				return fmt.Errorf("%s: recognition source fingerprint or scheduled postings do not match", id)
 			}
-		}
-		marker, err := recognitionMarkerFor(tx, k.number, coverage, method, lines)
-		if err != nil {
-			return err
-		}
-		if value := locks[k]; value != "" && value != marker.value {
-			return fmt.Errorf("%s: payment %s posting %d recognition checksum mismatch; review payment and schedule at %s", b.transactionLocation(tx), k.source, k.number, b.transactionLocation(entries[0]))
 		}
 		if visit != nil {
 			if err := visit(tx, entries, marker); err != nil {
 				return err
 			}
 		}
+	}
+	for k := range unmatched {
+		return fmt.Errorf("%s: payment %s posting %d has a recognition marker but no schedule; review the interrupted spread and its recovery copy", b.transactionLocation(ids[k.source][0]), k.source, k.line)
 	}
 	return nil
 }

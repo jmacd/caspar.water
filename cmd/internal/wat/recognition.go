@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,11 +84,12 @@ func (r recognitionRule) schedule(date, coverage, method string, cents int64) (b
 }
 
 type recognitionSource struct {
-	draft  *Draft
-	txs    []journalTransaction
-	tx     journalTransaction
-	id     string
-	digest string
+	draft     *Draft
+	txs       []journalTransaction
+	tx        journalTransaction
+	id        string
+	digest    string
+	schedules map[int]int // Current posting position -> verified schedule ID.
 }
 
 func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
@@ -104,16 +104,16 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	schedules := map[int]int{}
 	if b.Config.EvidenceVersion == readableEvidenceVersion {
-		sources, state, err := b.recognitionEvidence()
+		err = b.verifyRecognition(txs, nil, func(payment journalTransaction, _ []journalTransaction, marker recognitionMarker) error {
+			if transactionTag(payment, "id") == id {
+				schedules[marker.number] = marker.schedule
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, err
-		}
-		if err := b.verifyRecognition(txs, sources, nil); err != nil {
-			return nil, err
-		}
-		if state != nil {
-			d.inputs[filepath.Join(b.Config.root, recognitionSourcesFile)] = *state
 		}
 	}
 	var source *journalTransaction
@@ -158,7 +158,7 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 	if err := d.unchanged(); err != nil {
 		return nil, err
 	}
-	return &recognitionSource{d, txs, *source, id, digest}, nil
+	return &recognitionSource{d, txs, *source, id, digest, schedules}, nil
 }
 
 func recognitionCents(tx journalTransaction, i int) (int64, error) {
@@ -198,7 +198,18 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if cents <= 0 || p.Date != nil || p.Date2 != nil {
 		return nil, fmt.Errorf("select a positive asset debit dated with the original payment")
 	}
-	key := spreadKey(s.id, number)
+	schedule, link := number, "recognition-posting"
+	if s.draft.books.Config.EvidenceVersion == readableEvidenceVersion {
+		link = "recognition-schedule"
+		schedule = s.schedules[number]
+		if schedule == 0 {
+			schedule = 1
+			for _, used := range s.schedules {
+				schedule = max(schedule, used+1)
+			}
+		}
+	}
+	key := spreadKey(s.id, schedule)
 	if method == "" {
 		method = "asset"
 		if r.liability != "" {
@@ -212,10 +223,14 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		if sameSource && s.draft.books.Config.EvidenceVersion != 2 && transactionTag(tx, "recognition-digest") != s.digest {
 			return nil, fmt.Errorf("the saved source of an existing recognition schedule changed; reconcile it before creating another")
 		}
-		if !strings.HasPrefix(id, key+"-") && !(sameSource && transactionTag(tx, "recognition-posting") == strconv.Itoa(number)) {
+		linked := transactionTag(tx, "recognition-schedule")
+		if linked == "" {
+			linked = transactionTag(tx, "recognition-posting")
+		}
+		if !strings.HasPrefix(id, key+"-") && !(sameSource && linked == strconv.Itoa(schedule)) {
 			continue
 		}
-		if _, err := transactionID(tx); err != nil || !sameSource || transactionTag(tx, "recognition-posting") != strconv.Itoa(number) {
+		if _, err := transactionID(tx); err != nil || !sameSource || linked != strconv.Itoa(schedule) {
 			return nil, fmt.Errorf("conflicting recognition entry %q; nothing will be posted", id)
 		}
 		if _, dup := stored[id]; dup {
@@ -255,7 +270,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 			evidenceTag = "recognition-evidence-version: 2"
 		}
 		entry := Entry{Date: l.date, Payee: "Journal", Description: l.purpose + " " + coverage,
-			comments: []string{"recognition-source: " + s.id, "recognition-posting: " + strconv.Itoa(number),
+			comments: []string{"recognition-source: " + s.id, link + ": " + strconv.Itoa(schedule),
 				evidenceTag, "recognition-coverage: " + coverage, "recognition-method: " + method},
 			Postings: []Posting{{l.debit, formatCents(l.cents)}, {l.credit, formatCents(-l.cents)}}}
 		text, err := entry.render(s.draft.accounts, id)
@@ -273,16 +288,16 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		if err := plan.checkPaymentWritable(); err != nil {
 			return nil, err
 		}
-		plan.marker, err = recognitionMarkerFor(s.tx, number, coverage, method, lines)
+		plan.marker, err = recognitionMarkerFor(s.tx, number, schedule, coverage, method, lines, false)
 		if err != nil {
 			return nil, err
 		}
 		data := s.draft.files[s.draft.books.transactionFile(s.tx)].data
-		plan.paymentEdit, err = markerInsertion(s.tx, data, []recognitionMarker{plan.marker})
+		plan.paymentEdit, err = markerInsertion(s.tx, data, plan.marker)
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(&out, "Annotate payment at %s after its id:\n%s\n", s.draft.books.transactionLocation(s.tx), plan.marker.comment())
+		fmt.Fprintf(&out, "\nWat will add this lock automatically below the prepaid posting in %s:\n%s\n", s.draft.books.transactionLocation(s.tx), plan.marker.comment())
 	}
 	payees, err := s.draft.books.declaredPayees()
 	if err != nil {
@@ -309,10 +324,21 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 }
 
 func matchesRecognition(tx journalTransaction, l recognitionLine) bool {
-	if tx.Date != l.date || tx.Date2 != nil || len(tx.Postings) != 2 || tx.Postings[0].Account != l.debit || tx.Postings[1].Account != l.credit {
+	if tx.Date != l.date || tx.Date2 != nil || len(tx.Postings) != 2 {
 		return false
 	}
-	for i, want := range []int64{l.cents, -l.cents} {
+	debit, credit := 0, 1
+	if tx.Postings[0].Account == l.credit {
+		debit, credit = 1, 0
+	}
+	if tx.Postings[debit].Account != l.debit || tx.Postings[credit].Account != l.credit {
+		return false
+	}
+	for _, i := range []int{debit, credit} {
+		want := l.cents
+		if i == credit {
+			want = -want
+		}
 		got, err := recognitionCents(tx, i)
 		if err != nil || got != want || tx.Postings[i].Date != nil || tx.Postings[i].Date2 != nil {
 			return false

@@ -26,6 +26,7 @@ type Entry struct {
 	BankDescription string
 	Postings        []Posting
 	comments        []string
+	postingLocks    map[Posting][]string
 }
 
 func ParseCents(text string) (int64, error) {
@@ -187,12 +188,20 @@ func (e Entry) journalText(id string) string {
 	for _, comment := range e.comments {
 		fmt.Fprintf(&text, "    ; %s\n", comment)
 	}
+	occurrences := make(map[Posting]int)
 	for _, posting := range e.Postings {
 		fmt.Fprintf(&text, "    %s", posting.Account)
 		if strings.TrimSpace(posting.Amount) != "" {
 			fmt.Fprintf(&text, "  $%s", strings.TrimSpace(posting.Amount))
 		}
 		text.WriteByte('\n')
+		if locks := e.postingLocks[posting]; len(locks) > 0 {
+			i := occurrences[posting]
+			if i < len(locks) && locks[i] != "" {
+				text.WriteString(recognitionMarker{value: locks[i]}.comment() + "\n")
+			}
+			occurrences[posting]++
+		}
 	}
 	return text.String()
 }

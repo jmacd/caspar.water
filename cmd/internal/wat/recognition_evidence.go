@@ -62,16 +62,44 @@ func sameEvidenceTransaction(a, b journalTransaction) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, ids map[string][]journalTransaction) error {
+// Remove just the added lines for comparisons against a pre-marker payment.
+// hledger starts a standalone posting comment with an empty inline comment.
+func withoutPostingLocks(tx journalTransaction) journalTransaction {
+	tx.Postings = slices.Clone(tx.Postings)
+	for i := range tx.Postings {
+		value := postingLock(tx, i+1)
+		if value == "" {
+			continue
+		}
+		p := &tx.Postings[i]
+		p.Tags = slices.DeleteFunc(slices.Clone(p.Tags), func(t [2]string) bool { return t[0] == recognitionLock })
+		var rest strings.Builder
+		for line := range strings.Lines(p.Comment) {
+			if strings.TrimSpace(line) != recognitionLock+": "+value {
+				rest.WriteString(line)
+			}
+		}
+		p.Comment = rest.String()
+		if p.Comment == "\n" {
+			p.Comment = ""
+		}
+	}
+	return tx
+}
+
+func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, ids map[string][]journalTransaction) (map[string][]int, error) {
 	var problems []error
+	missing := false
+	positions := make(map[string][]int)
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
 		expected := sources[id]
 		switch matches := ids[id]; len(matches) {
 		case 0:
+			missing = true
 			problems = append(problems, fmt.Errorf("recognition payment source %s is missing: %s %q saved at %s",
 				id, expected.Date, expected.Description, b.transactionLocation(expected)))
 		case 1:
-			current := matches[0]
+			current := withoutPostingLocks(matches[0])
 			// During a manual migration the old copy and the new markers
 			// coexist. Compare the old evidence without the added lock lines.
 			if slices.ContainsFunc(current.Tags, isRecognitionLock) {
@@ -84,6 +112,24 @@ func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, 
 				}
 				current.Comment = comment.String()
 			}
+			// Match each saved posting exactly once. An unmarked schedule
+			// still refers to its position in the saved copy, not the live file.
+			if len(current.Postings) == len(expected.Postings) {
+				order := make([]int, len(current.Postings))
+				for i := range order {
+					order[i] = i + 1
+				}
+				for i, want := range expected.Postings {
+					for j := i; j < len(current.Postings); j++ {
+						if reflect.DeepEqual(want, current.Postings[j]) {
+							current.Postings[i], current.Postings[j] = current.Postings[j], current.Postings[i]
+							order[i], order[j] = order[j], order[i]
+							break
+						}
+					}
+				}
+				positions[id] = order
+			}
 			if !sameEvidenceTransaction(expected, current) {
 				problems = append(problems, b.recognitionPaymentChange(id, expected, current))
 			}
@@ -95,7 +141,13 @@ func (b *Books) checkRecognitionPayments(sources map[string]journalTransaction, 
 			problems = append(problems, fmt.Errorf("recognition payment source %s is ambiguous: %s", id, strings.Join(locations, ", ")))
 		}
 	}
-	return errors.Join(problems...)
+	if missing {
+		problems = append(problems, errors.New("The missing IDs above are from saved evidence, not the live books.\n"+
+			"Find each original ; id: in books/ and check its journal is included in generated/books.journal.\n"+
+			"Correct any moved files or paths in wat.yaml, then run wat check before retrying.\n"+
+			"Do not include recognition-sources.journal or post the payments again."))
+	}
+	return positions, errors.Join(problems...)
 }
 
 func (b *Books) recognitionPaymentChange(id string, saved, current journalTransaction) error {
@@ -193,16 +245,12 @@ func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling 
 	if _, _, err := b.billingRecords(txs); err != nil {
 		return err
 	}
-	sources, _, err := b.recognitionEvidence()
-	if err != nil {
-		return err
-	}
 	for _, tx := range txs {
 		if b.transactionFile(tx) == filepath.Join(b.Config.root, recognitionSourcesFile) {
 			return fmt.Errorf("%s must not be included in the books", recognitionSourcesFile)
 		}
 	}
-	if err = b.verifyRecognition(txs, sources, nil); err != nil {
+	if err := b.verifyRecognition(txs, nil, nil); err != nil {
 		return err
 	}
 	if strictBilling {

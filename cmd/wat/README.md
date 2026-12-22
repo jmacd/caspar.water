@@ -233,10 +233,10 @@ never rewritten merely by opening or searching them; editing an existing
 transaction starts with its recorded payee.
 
 Recognition markers protect financial details, not payee spelling or memo
-text. A corrected payee must still be declared. While the old evidence file
-is present, Wat also checks its original payment text. Finish the
+text. A corrected payee must still be declared. Finish the
 [marker migration](#migrate-existing-recognition-schedules) before correcting
-that text. Finished bank reconciliations remain locked independently.
+that text: the migration report verifies the original payment against the
+saved copy. Finished bank reconciliations remain locked independently.
 
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
@@ -1748,9 +1748,10 @@ identities remain stable.
 On the revision form, focus the **account or amount of the asset debit** and
 press **F5**. Save and reopen any edited source first. Alternatively press
 **F5** on the saved transaction in journal history and choose its posting.
-With `evidence_version: 2`, a new spread requires an unreconciled payment
-in a writable journal with a unique, standalone `; id:` line. Wat inserts
-one comment after that line. It never posts another bank movement.
+With `evidence_version: 2`, a new spread requires a saved source entry in a
+writable journal with a unique `id` and no finished reconciliation. Wat inserts
+one comment directly below the selected prepaid debit. It never posts another
+bank movement.
 
 - Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
   `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
@@ -1797,14 +1798,24 @@ The source bank evidence, expense billing policy and prior bills are unchanged.
 
 ### Recognition markers
 
-The payment carries one `; recognition-lock-N: COVERAGE METHOD CHECKSUM`
-comment per spread posting, where `N` is its one-based position. The SHA-256
-checksum covers the payment ID, dates, bank-row link, **all** ordered accounts
-and amounts in cents, the selected posting, coverage and method, and the
-expected schedule IDs, dates, accounts and amounts. Wat verifies each linked
-entry and rejects a marker without its schedule. Moving a transaction between
-files does not affect its checksum. This detects inconsistent edits, not
-deliberate rewriting of both records; keep private version history.
+The marker belongs to the prepaid posting, not to
+the transaction header:
+
+```journal
+    Bank:131.200:Checking  $-120.00
+    Asset:174.001:Prepaid:Insurance  $120.00
+        ; recognition-lock: 2023-11 asset CHECKSUM
+```
+
+Move the comment with the posting when reordering. The SHA-256 checksum
+covers the payment ID, dates, bank-row link, all accounts and amounts in
+cents (including repeated postings), the selected debit, coverage, method
+and expected schedule entries. It does not depend on posting order, payee,
+memo or filename. Each `recognition-schedule` number identifies a schedule
+within its payment, not a row. Wat verifies each linked entry and rejects a
+marker without its schedule. Finished bank reconciliations still lock the
+exact transaction. Keep private version history: checksums detect inconsistent
+edits, not deliberate rewriting of both records.
 
 Review the proposed marker and schedule before applying. Wat validates both
 together. If they share a journal, Wat saves them together. Otherwise, Wat
@@ -1816,18 +1827,25 @@ Run `wat check` before previewing again.
 
 ### Migrate existing recognition schedules
 
-For a workspace with `evidence_version: 2` and `recognition-sources.journal`,
-stop Wat, back up the books and keep the old evidence file in place:
+For `evidence_version: 2` with `recognition-sources.journal` or numbered
+`recognition-lock-N` comments, stop Wat and back up the books. Keep any
+old evidence file in place. Do not reorder numbered locks before migration.
+
+`wat check` and normal use require a posting lock for every recorded schedule,
+even during a partial migration. Only `wat recognition-markers` reads the old
+evidence to generate migration instructions.
 
 1. Run `wat recognition-markers`. This read-only report verifies the old
    evidence and schedules, then prints the journal path, line, payment ID
    and exact comment for each missing marker. It does not refresh the master.
-2. Insert each indented comment directly after the matching `; id:` line in
-   the **original payment**, before the postings. Use the ID rather than
-   relying on line numbers after edits. Leave the synthetic entries unchanged.
+2. In the **original payment**, insert each indented comment directly below
+   the indicated prepaid account and amount. Remove the old numbered comment
+   if instructed. Use the ID to find the payment as line numbers shift.
+   Leave the synthetic entries unchanged: their old `recognition-posting`
+   numbers identify the original schedules after migration.
 3. Rerun `wat recognition-markers`. Only when it reports no missing markers,
-   archive `recognition-sources.journal` outside the workspace and run
-   `wat check`. Do not include the archive in the ledger or reapply the spreads.
+   archive `recognition-sources.journal` if present outside the workspace,
+   then run `wat check`. Do not include the archive or reapply the spreads.
 
 ## Revise working entries
 
@@ -1858,10 +1876,10 @@ removes that checkpoint without reversing journal entries.
 
 A revision preserves the transaction's stable `id`, replaces only its original
 source range, and leaves all bytes outside that range intact. It never appends
-a duplicate transaction. Transaction-level notes and additional comment tags
-are retained. IDs must be nonempty and unique across the included books.
-Entries using features the structured form cannot preserve, such as posting
-annotations, cleared/pending status, secondary dates, transaction codes,
+a duplicate transaction. Transaction-level notes, additional comment tags
+and posting recognition locks are retained. IDs must be nonempty and unique
+across the included books. Entries using features the structured form cannot
+preserve, such as other posting annotations, cleared/pending status, secondary dates, transaction codes,
 prices, or balance assertions, remain read-only rather than losing information.
 F4 is still available once an entry has been opened for revision.
 
