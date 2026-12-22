@@ -391,7 +391,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, strings.HasPrefix(preamble, "; Billing assessment | 2021-12-01 through 2021-12-31\n;\n; Cost to share"))
 	require.True(t, strings.HasSuffix(preamble, "\n;"))
-	require.Regexp(t, `\n; Policy SHA256: [0-9a-f]{64}; bill from: 2021-12\n; Review token: [0-9a-f]{32}\n; End billing assessment \| 2021-12-01 through 2021-12-31\n$`, entries)
+	require.Regexp(t, `\n; Policy SHA256: [0-9a-f]{64}; bill from: 2021-12\n; End billing assessment \| 2021-12-01 through 2021-12-31\n$`, entries)
 	for _, detail := range []string{"Review token:", "Nonbank assets", liability, "Expense:615.", "shares=", "Billing worksheet"} {
 		require.NotContains(t, preamble, detail)
 	}
@@ -580,35 +580,24 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	review, err := b.BillingReview(d, "", false)
 	require.NoError(t, err)
 	require.Contains(t, review, "80.00  (charges: 2, credits: 1)")
-	tokenFrom := func(preview string) string {
-		t.Helper()
-		_, token, ok := strings.Cut(preview, "\n; Review token: ")
-		require.True(t, ok)
-		token, _, _ = strings.Cut(token, "\n")
-		require.Regexp(t, "^[0-9a-f]{32}$", token)
-		return token
-	}
 	preview, err := b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, preview, "Before billing began: $70.00 through 2021-11-30")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.71")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $9.29")
 	require.Contains(t, preview, "billing-count: 1")
+	require.NotContains(t, preview, "Review token:")
 	statements := b.Config.journalAt(statementsJournal, d.Through)
 	require.NoFileExists(t, statements)
-	options.Apply = tokenFrom(preview)
-	options.MarginPercent = "5"
-	_, err = b.BillingClosePeriod(d, options)
-	require.ErrorContains(t, err, "review token does not match")
 	require.Equal(t, before, read(t, b.Config.fixtureManual()))
-	options.MarginPercent = "0"
+	options.Apply = true
 	result, err := b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, result, "Next unbilled day: 2021-12-16")
 	require.Contains(t, read(t, statements), preview)
 	_, err = b.BillingClosePeriod(d, options)
 	require.ErrorContains(t, err, "must start 2021-12-16")
-	options.Apply = ""
+	options.Apply = false
 	_, err = b.BillingClosePeriod(BillingDates{From: "2021-12-17", Through: "2021-12-31"}, options)
 	require.ErrorContains(t, err, "must start 2021-12-16")
 	d = BillingDates{Through: "2021-12-31"}
@@ -629,15 +618,15 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.Contains(t, preview, "WARNING: expense postings for applied period")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.21")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $2.79")
-	options.Apply = tokenFrom(preview)
+	options.Apply = true
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
-	options.Apply = ""
+	options.Apply = false
 	d = BillingDates{Through: "2022-01-07"}
 	preview, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
 	require.Contains(t, preview, "billing-count: 0")
-	options.Apply = tokenFrom(preview)
+	options.Apply = true
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err, "a zero-charge interval must still persist a cutoff")
 	review, err = b.BillingReview(BillingDates{Through: "2022-01-08"}, "", false)

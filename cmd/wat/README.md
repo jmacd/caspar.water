@@ -786,10 +786,11 @@ its counterposting first rather than drafting a duplicate expense.
 
 **Previewing does not advance coverage.** For a hypothetical reconstruction,
 add `--output /private/path/2021-12.journal` to create a new file outside
-the workspace. To **book** the proposed charges, repeat the same command with
-`--apply TOKEN`, using the review token from the preview. Do not apply a
-hypothetical gross charge on top of one already billed. Apply writes the
-reviewed entries and a posting-free `Journal` transaction in one save with a
+the workspace. To **book** charges, use `--apply` instead of `--output`.
+No prior preview or confirmation prompt is required. Wat calculates from the
+current books and checks readiness before posting. Do not apply a hypothetical
+gross charge on top of one already billed. Apply writes the assessments
+and a posting-free `Journal` transaction in one save with a
 recovery copy, to the cutoff year's `statements.journal` in the
 [year-directory layout](#yearly-journals).
 An externally generated journal deliberately included in the books also counts
@@ -894,7 +895,7 @@ monthly worksheet and nonbank balances stay in `wat billing review`;
 they are not repeated above the assessment.
 **Esc** lets you revise the terms. To book the displayed batch, press **p**
 and explicitly choose **Post reviewed charges** (the default is Cancel).
-No review-token copying is needed. A stale snapshot requires a new preview.
+A stale snapshot requires a new preview.
 The result includes the recovery-copy path and next unbilled day; that day is
 prefilled the next time you open Billing close. `wat billing` also opens the
 form directly when run in a terminal.
@@ -922,16 +923,13 @@ service's `141` account and the corresponding revenue credit. No part of the
 nine unbilled shares should appear as account debt. Stop if the preview
 leaves early costs outside the allocation unexpectedly or identifies a move.
 
-**Apply once, after review.** Copy the `Review token:` value just above
-`End billing assessment` in the **live close preview**, not from `billing review`, an old export or a test
-copy. Run the same command with just the token added:
+**Apply once.** This uses the current inputs, even if they changed after a preview:
 
 ```sh
-first_bill --apply 'PASTE_LIVE_REVIEW_TOKEN_HERE'
+first_bill --apply
 ```
 
-If the token does not match, run `first_bill` again and review the new
-preview. On success Wat prints the recovery-copy path and next unbilled day.
+On success Wat prints the recovery-copy path and next unbilled day.
 Verify both the cutoff and a service balance:
 
 ```sh
@@ -1769,6 +1767,18 @@ entry if it lacks one. Do not add a second copy of the transaction.
     Liability:236.001:Tax:Accrued:Plant:PARCEL
 ```
 
+Preview by naming the prepaid account exactly as it appears in the entry:
+
+```sh
+wat spread plant-tax-2021-h2 --account Asset:174.001:Prepaid:Taxes:Plant:PARCEL --coverage 2021-H2
+```
+
+Wat looks up the account again on apply, so reordering the postings does not
+change the selection. If the account occurs more than once in the transaction,
+use F5 in journal history to choose the specific debit.
+For a pending (`!`) entry, use the CLI or F5 directly in journal history,
+not the structured revision form.
+
 - Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
   `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
   Confirm the year and H1 (January–June) or H2 (July–December) against the tax
@@ -1823,21 +1833,51 @@ applied billing. Warnings require explicit acknowledgment; cancel if the
 costs were already recognized.
 
 ```sh
-wat spread TRANSACTION-ID --posting 3 --coverage 2022-H1
-wat spread TRANSACTION-ID --posting 2 --coverage 2023-11
+wat spread TRANSACTION-ID --account Asset:174.001:Prepaid:Insurance --coverage 2023-11
+wat spread TRANSACTION-ID --account Asset:174.001:Prepaid:Insurance --coverage 2023-11 --apply
 ```
 
-CLI preview is read-only; `--method` remains an explicit override. Existing
-schedules retain their recorded accounting method. Add `--apply REVIEW-TOKEN` to the same command,
-and `--acknowledge` only if you have reviewed warnings. In the
-[year-directory layout](#yearly-journals), the target is the payment year's
+The first command previews without writing. Wat shows where it will insert
+the lock automatically; do not paste it into the journal. The second
+command calculates and saves directly from the current books.
+
+When the preview says **No warnings**, use `--apply` to save. If a release
+would put the prepaid asset in credit, check the projected balance and date
+against the coverage and source dates. For prior activity or overlapping
+bills, confirm that the expense won't be counted twice. Use
+`--apply --acknowledge` only after resolving those questions. **Already
+recorded** means no action is needed.
+
+`--method asset` can override the bank-funded tax default. Existing schedules
+retain their recorded accounting method. In the
+[year-directory layout](#yearly-journals), the target is the source entry year's
 `synthetic.journal`. An already-applied schedule is displayed, not duplicated. Missing or
 changed entries in a partially present schedule require manual reconciliation.
-The source bank evidence, expense billing policy and prior bills are unchanged.
+The expense billing policy and prior bills are unchanged.
+
+### Rebuild manual releases and dependent assessments
+
+For historical reconstruction, stop Wat, back up the whole workspace, and
+record the cutoff dates, markup, policy and customer balances before editing.
+Keep issued statements, payments, original prepaid debits and later settlements.
+
+1. Set aside the affected assessment batches and all later batches, including
+   their cutoff markers and expense evidence. Remove only the manual releases
+   being replaced. Preserve unrelated entries and verified schedules.
+2. Give each source entry a unique `id` and run `wat check` to refresh the
+   master. Preview and apply each spread separately. Verify coverage against
+   the original documents: a January policy funded in February should show a
+   January accrual and a February clearing, not a second insurance expense.
+3. Run `wat check`. Preview and apply `wat billing close` in chronological
+   order with the original markup and policy. Use `--from` for the first
+   cutoff if no earlier cutoff remains, then only `--through` for each next
+   cutoff. Use `--apply` to record each batch. Compare expense totals
+   and customer balances against the backup: month-end timing and cent
+   rounding can move costs across cutoffs even when annual totals agree.
 
 ### Recognition markers
 
-The marker belongs to the prepaid posting, not to
+The marker belongs to the prepaid posting selected by `--account`, not to
 the transaction header:
 
 ```journal

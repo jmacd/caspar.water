@@ -48,7 +48,8 @@ type billingPolicy struct {
 }
 
 type BillingOptions struct {
-	Policy, MarginPercent, Output, Apply string
+	Policy, MarginPercent, Output string
+	Apply                         bool
 }
 
 const billingShareCount = 14
@@ -653,7 +654,7 @@ func (b *Books) previewBillingClose(d BillingDates, opt BillingOptions) (*billin
 	io.WriteString(reviewBasis, text)
 	io.WriteString(reviewBasis, end)
 	plan.token = fmt.Sprintf("%x", reviewBasis.Sum(nil)[:16])
-	plan.journal = text + "; Review token: " + plan.token + "\n" + end
+	plan.journal = text + end
 	return plan, nil
 }
 
@@ -684,15 +685,15 @@ func (p *billingClosePlan) apply(token string) (string, error) {
 }
 
 func (b *Books) BillingClosePeriod(d BillingDates, opt BillingOptions) (string, error) {
-	if opt.Apply != "" && opt.Output != "" {
+	if opt.Apply && opt.Output != "" {
 		return "", fmt.Errorf("choose either --apply or --output")
 	}
 	plan, err := b.previewBillingClose(d, opt)
 	if err != nil {
 		return "", err
 	}
-	if opt.Apply != "" {
-		return plan.apply(opt.Apply)
+	if opt.Apply {
+		return plan.apply(plan.token)
 	}
 	if opt.Output != "" {
 		if !plan.readiness.ready() {

@@ -11,13 +11,91 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func billingReviewToken(t *testing.T, preview string) string {
-	t.Helper()
-	_, token, ok := strings.Cut(preview, "\n; Review token: ")
-	require.True(t, ok)
-	token, _, _ = strings.Cut(token, "\n")
-	require.Regexp(t, "^[0-9a-f]{32}$", token)
-	return token
+func TestSpreadCLIApply(t *testing.T) {
+	if _, err := exec.LookPath("hledger"); err != nil {
+		t.Skip("requires hledger")
+	}
+	root := t.TempDir()
+	year := filepath.Join(root, "books", "2021")
+	require.NoError(t, os.MkdirAll(year, 0700))
+	config := filepath.Join(root, "wat.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`version: 3
+name: Test
+chart_defs: [chart.yaml]
+evidence_version: 2
+ledger_accounts: [Equity:218.000:Owner, Asset:174.001:Prepaid:Insurance, Expense:684.000:Insurance]
+recognition_rules:
+  - kind: insurance
+    asset: Asset:174.001:Prepaid:Insurance
+    expense: Expense:684.000:Insurance
+`), 0600))
+	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"174\"\n      name: Prepaid\n  Equity:", 1) + "  Expense:\n    - number: \"684\"\n      name: Insurance\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
+	const source = `2021-01-15 Journal | Prepaid policy
+    ; id: policy
+    Asset:174.001:Prepaid:Insurance  $120
+    Equity:218.000:Owner  $-120
+`
+	manual := filepath.Join(year, "manual.journal")
+	require.NoError(t, os.WriteFile(manual, []byte(source), 0600))
+	run := func(args ...string) (string, error) {
+		c := command()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(append([]string{"--config", config}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	_, err := run("check")
+	require.NoError(t, err)
+	const asset = "Asset:174.001:Prepaid:Insurance"
+	_, err = run("spread", "policy", "--account", "Insurance", "--coverage", "2021-01", "--apply")
+	require.ErrorContains(t, err, "use the full account name")
+	require.ErrorContains(t, err, asset)
+	args := []string{"spread", "policy", "--account", asset, "--coverage", "2021-01"}
+	out, err := run(args...)
+	require.NoError(t, err)
+	require.Contains(t, out, "PREVIEW ONLY - No files changed.")
+	require.Contains(t, out, asset+"  $120.00")
+	require.Contains(t, out, "2021-01-31")
+	require.Contains(t, out, "Wat will add this lock automatically")
+	require.Contains(t, out, "No warnings.")
+	require.Contains(t, out, "rerun this command with --apply")
+	require.NotContains(t, out, "--acknowledge")
+	require.NotContains(t, out, "Review token:")
+	synthetic := filepath.Join(year, "synthetic.journal")
+	require.NoFileExists(t, synthetic)
+	early := []string{"spread", "policy", "--account", asset, "--coverage", "2020-12"}
+	_, err = run(early...)
+	require.ErrorContains(t, err, "ledger_accounts")
+	require.ErrorContains(t, err, "liability: Liability:231.002:Payable:Insurance")
+	_, err = run(append(early, "--apply", "--acknowledge")...)
+	require.ErrorContains(t, err, "insurance accrual requires a payable")
+	require.NoFileExists(t, synthetic)
+	data, err := os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Equal(t, source, string(data))
+	// Apply must find the same debit even when the operator reordered the entry.
+	reordered := strings.Replace(source, "    "+asset+"  $120\n    Equity:218.000:Owner  $-120\n",
+		"    Equity:218.000:Owner  $-120\n    "+asset+"  $120\n", 1)
+	require.NotEqual(t, source, reordered)
+	require.NoError(t, os.WriteFile(manual, []byte(reordered), 0600))
+	out, err = run(append(args, "--apply")...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Saved recognition schedule")
+	require.NotContains(t, out, "PREVIEW ONLY")
+	data, err = os.ReadFile(manual)
+	require.NoError(t, err)
+	require.Contains(t, string(data), asset+"  $120\n        ; recognition-lock:")
+	out, err = run(args...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+	require.NotContains(t, out, "--apply")
+	data, err = os.ReadFile(synthetic)
+	require.NoError(t, err)
+	require.Equal(t, 12, strings.Count(string(data), "recognition-source: policy"))
+	_, err = run("check")
+	require.NoError(t, err)
 }
 
 func TestBillingCLIRequiresPreparedWorkspace(t *testing.T) {
@@ -235,15 +313,16 @@ ledger_accounts:
 	after, err := os.ReadFile(declarations)
 	require.NoError(t, err)
 	require.Equal(t, original, after, "read-only review and close do not regenerate the reordered declarations")
-	token := billingReviewToken(t, out)
+	require.NotContains(t, out, "Review token:")
+	_, err = run(append(closeArgs, "--apply", "--output", filepath.Join(t.TempDir(), "export.journal"))...)
+	require.ErrorContains(t, err, "choose either --apply or --output")
+	require.NoFileExists(t, filepath.Join(root, "books", "2021", "statements.journal"))
 	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-32")
 	require.ErrorContains(t, err, "C-0001: billing_start")
 	_, err = run("connection", "edit", "C-0001", "--billing-start", "2021-12-31")
 	require.NoError(t, err)
 	original, err = os.ReadFile(declarations) // the registry command refreshed generated files
 	require.NoError(t, err)
-	_, err = run(append(closeArgs, "--apply", token)...)
-	require.ErrorContains(t, err, "token does not match")
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
 	require.Contains(t, out, "Allocation (14 shares)")
@@ -359,7 +438,8 @@ services: []
 	decls, err := os.ReadFile(filepath.Join(root, "generated", "books.journal"))
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(decls), "account Income:460.100:Service\n"))
-	token := billingReviewToken(t, out)
+	statements := filepath.Join(root, "books", "2021", "statements.journal")
+	require.NoFileExists(t, statements)
 	registry, err := os.ReadFile(registryPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(registry), "billing_classes:")
@@ -368,8 +448,6 @@ services: []
     billing_shares:
       "2021-12-31": 2`, 1)
 	require.NoError(t, os.WriteFile(registryPath, []byte(changed), 0600))
-	_, err = run(append(closeArgs, "--apply", token)...)
-	require.ErrorContains(t, err, "token does not match")
 	out, err = run(closeArgs...)
 	require.NoError(t, err)
 	require.Contains(t, out, "Billed (5)")
@@ -377,11 +455,8 @@ services: []
 	require.Contains(t, out, "billing-count: 4")
 	require.Equal(t, 1, strings.Count(out, "S-0003 (2 shares)"))
 	require.Contains(t, out, "Asset:141.000:Accounts:S-0003  $40.00\n    Income:460.200:Commercial  $-40.00")
-	token = billingReviewToken(t, out)
 	_, err = run("connection", "edit", "Shop", "--billing-class", "normal")
 	require.NoError(t, err)
-	_, err = run(append(closeArgs, "--apply", token)...)
-	require.ErrorContains(t, err, "token does not match")
 	policy := filepath.Join(root, "alternate.yaml")
 	const overrides = "version: 1\nbill_from: 2021-12\nbillable_expenses: [Expense:615.000:Power]\n"
 	require.NoError(t, os.WriteFile(policy, []byte(overrides+"revenue_account: Income:460.100:Service\n"), 0600))
@@ -392,6 +467,14 @@ services: []
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(out, "Income:460.100:Service  $-20.00"))
 	require.Contains(t, out, "Income:460.100:Service  $-40.00", "editing the class must preserve the dated shares")
+	out, err = run(append(closeArgs, "--apply")...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Applied billing")
+	batch, err := os.ReadFile(statements)
+	require.NoError(t, err)
+	require.Contains(t, string(batch), "Income:460.100:Service  $-40.00", "apply uses the current class, not an earlier preview")
+	require.NotContains(t, string(batch), "Income:460.200:Commercial")
+	require.NotContains(t, string(batch), "Review token:")
 	data, err := os.ReadFile(manual)
 	require.NoError(t, err)
 	require.Equal(t, ledger, string(data))

@@ -295,14 +295,13 @@ func command() *cobra.Command {
 		panic(err)
 	}
 	root.AddCommand(quickBooks)
-	var number int
-	var coverage, method, token string
-	var acknowledge bool
+	var prepaidAccount, coverage, method string
+	var apply, acknowledge bool
 	spread := &cobra.Command{
 		Use: "spread TRANSACTION-ID", Args: cobra.ExactArgs(1),
 		Short: "Preview monthly recognition for one saved plant-tax or prepaid insurance posting",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			text, err := books.SpreadPosting(args[0], number, coverage, method, token, acknowledge)
+			text, err := books.SpreadPosting(args[0], prepaidAccount, coverage, method, apply, acknowledge)
 			if err != nil {
 				return err
 			}
@@ -310,12 +309,12 @@ func command() *cobra.Command {
 			return err
 		},
 	}
-	spread.Flags().IntVar(&number, "posting", 0, "source posting number (first row is 1)")
+	spread.Flags().StringVar(&prepaidAccount, "account", "", "exact full account name of the prepaid debit in this transaction")
 	spread.Flags().StringVar(&coverage, "coverage", "", "tax YYYY-H1/H2 or insurance policy's first month YYYY-MM")
 	spread.Flags().StringVar(&method, "method", "", "recognition method (accrual for bank-paid plant tax and insurance months ending before funding)")
-	spread.Flags().StringVar(&token, "apply", "", "apply the exact preview with this review token")
+	spread.Flags().BoolVar(&apply, "apply", false, "save the schedule using the current books instead of previewing it")
 	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
-	mustRequireFlags(spread, "posting")
+	mustRequireFlags(spread, "account")
 	root.AddCommand(spread)
 	root.AddCommand(&cobra.Command{
 		Use:   "recognition-markers",

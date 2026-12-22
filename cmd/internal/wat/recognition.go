@@ -294,8 +294,8 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, fmt.Errorf("existing recognition schedule is incomplete; reconcile it rather than generating duplicates")
 	}
 	var out, journal strings.Builder
-	fmt.Fprintf(&out, "Source %s on %s | posting %d: %s  $%s\nCoverage %s through %s | accounting method: %s | %d months\n",
-		s.id, s.tx.Date, number, r.asset, formatCents(cents), span.first, span.last, method, r.months)
+	fmt.Fprintf(&out, "Source %s on %s | %s  $%s\nCoverage %s through %s | accounting method: %s | %d months\n",
+		s.id, s.tx.Date, r.asset, formatCents(cents), span.first, span.last, method, r.months)
 	if method == "accrual" {
 		fmt.Fprintf(&out, "Month ends before %s credit %s. On that date Wat clears the accrued amount against the prepaid asset (174), without a second expense or payment.\n", s.tx.Date, r.liability)
 	}
@@ -356,8 +356,10 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, err
 	}
 	plan.warningText = warningText.String()
-	out.WriteString(plan.warningText)
-	fmt.Fprintf(&out, "Target: %s\n", s.draft.target)
+	fmt.Fprintf(&out, "Schedule target: %s\n", s.draft.target)
+	if plan.warnings {
+		out.WriteString("\n" + plan.warningText)
+	}
 	plan.journal, plan.preview = journal.String(), out.String()
 	io.WriteString(reviewHash, plan.preview)
 	io.WriteString(reviewHash, plan.journal)
@@ -431,13 +433,14 @@ func (s *recognitionSource) reviewWarnings(out *strings.Builder, evidence io.Wri
 	warn := false
 	for _, billed := range spans {
 		if billed.first <= span.last && billed.last >= span.first {
-			fmt.Fprintf(out, "WARNING: applied billing %s overlaps coverage; reconcile any difference, do not bill it twice.\n", billed.key())
+			fmt.Fprintf(out, "WARNING: applied billing %s overlaps coverage. Check the expenses already billed. This spread will not update those bills.\n", billed.key())
 			warn = true
 		}
 	}
 	bal := map[string]int64{}
 	var priorCount int
 	var firstPrior, firstNegative string
+	var negativeBalance int64
 	for _, e := range events {
 		// Bind the review token to booked activity, even when a change leaves the warning text identical.
 		if !e.proposed {
@@ -455,18 +458,24 @@ func (s *recognitionSource) reviewWarnings(out *strings.Builder, evidence io.Wri
 		if !e.proposed && (e.account == r.expense || (e.account == r.asset && e.cents < 0) || e.account == r.liability) {
 			priorCount++
 			if firstPrior == "" {
-				firstPrior = e.date + " " + e.label
+				firstPrior = fmt.Sprintf("%s %s %s (%s)", e.date, e.account, closeUSD(e.cents), e.label)
 			}
 		}
 		if e.proposed && bal[r.asset] < 0 && firstNegative == "" {
 			firstNegative = e.date
+			negativeBalance = bal[r.asset]
 		}
 	}
 	if priorCount > 0 {
-		fmt.Fprintf(out, "WARNING: check for prior recognition in existing expense, asset-release or payable activity (postings: %d; first: %s).\n", priorCount, firstPrior)
+		fmt.Fprintf(out, "WARNING: check for prior recognition (postings: %d; first: %s). Do not apply if these costs were already recognized.\n", priorCount, firstPrior)
 	}
 	if firstNegative != "" {
-		fmt.Fprintf(out, "WARNING: the asset would have a credit balance on %s; review the accounting method before applying.\n", firstNegative)
+		fmt.Fprintf(out, "WARNING: the prepaid asset would have a credit balance on %s (%s). ", firstNegative, closeUSD(negativeBalance))
+		if firstNegative < s.tx.Date {
+			fmt.Fprintf(out, "Recognition starts before the source entry on %s. Verify the coverage start and source date.\n", s.tx.Date)
+		} else {
+			out.WriteString("Check the prepaid amount and earlier releases against the source entry.\n")
+		}
 	}
 	return warn || priorCount > 0 || firstNegative != "", nil
 }
@@ -489,12 +498,33 @@ func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error)
 	return backup, err
 }
 
-// SpreadPosting previews by default. Applying recomputes the plan, verifies
-// the review token, then saves only if all journal and registry inputs match.
-func (b *Books) SpreadPosting(id string, number int, coverage, method, token string, acknowledge bool) (string, error) {
+// SpreadPosting resolves the named account against the same source snapshot
+// used to plan the spread. A later apply never reuses a preview's row number.
+func (b *Books) SpreadPosting(id, account, coverage, method string, apply, acknowledge bool) (string, error) {
 	s, err := b.recognitionSource(id)
 	if err != nil {
 		return "", err
+	}
+	number := 0
+	var assets []string
+	for i, posting := range s.tx.Postings {
+		if _, ok := b.Config.recognitionRule(posting.Account); !ok {
+			continue
+		}
+		assets = append(assets, posting.Account)
+		if posting.Account != account {
+			continue
+		}
+		if number != 0 {
+			return "", fmt.Errorf("transaction %s has multiple postings to %s; use F5 in journal history to select the specific debit", id, account)
+		}
+		number = i + 1
+	}
+	if number == 0 {
+		if len(assets) == 0 {
+			return "", fmt.Errorf("transaction %s has no supported prepaid account", id)
+		}
+		return "", fmt.Errorf("transaction %s has no prepaid posting matching --account %q; use the full account name:\n  %s", id, account, strings.Join(assets, "\n  "))
 	}
 	p, err := s.plan(number, coverage, method)
 	if err != nil {
@@ -503,10 +533,17 @@ func (b *Books) SpreadPosting(id string, number int, coverage, method, token str
 	if p.existing {
 		return p.preview, nil
 	}
-	if token == "" {
-		return p.preview + "Review token: " + p.token + "\n", nil
+	if !apply {
+		next := "No warnings. To save the schedule, rerun this command with --apply."
+		if p.warnings {
+			next = "Review the warnings above. If the schedule is correct, rerun this command with --apply --acknowledge."
+		}
+		return "PREVIEW ONLY - No files changed.\n\n" + p.preview + "\n" + next + "\n", nil
 	}
-	backup, err := p.apply(token, acknowledge)
+	if p.warnings && !acknowledge {
+		return "", fmt.Errorf("schedule not saved. No files changed.\n%sReview the warnings before using --apply --acknowledge.", p.warningText)
+	}
+	backup, err := p.apply(p.token, acknowledge)
 	if err != nil {
 		return "", err
 	}
