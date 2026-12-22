@@ -1743,7 +1743,7 @@ export; the operator must ensure it belongs to the supplied PDF. Neither option
 writes journal postings. Once cached, omit extraction-seed options so row
 identities remain stable.
 
-## Spread a saved payment posting over calendar months
+## Spread a saved prepaid posting over calendar months
 
 On the revision form, focus the **account or amount of the asset debit** and
 press **F5**. Save and reopen any edited source first. Alternatively press
@@ -1753,10 +1753,27 @@ writable journal with a unique `id` and no finished reconciliation. Wat inserts
 one comment directly below the selected prepaid debit. It never posts another
 bank movement.
 
+A bank payment is not required. An owner payment (218) can fund a prepaid
+debit. A plant-tax entry that credits the configured tax liability (236)
+uses **asset**: each month debits expense and credits the prepaid asset (174).
+The spread leaves the original funding intact. A later bank entry settling
+that payable is not another prepayment; do not spread it.
+
+For example, add a unique `; id:` under the header of an existing manual
+entry if it lacks one. Do not add a second copy of the transaction.
+
+```journal
+2021-07-01 ! Journal | Plant tax payable
+    ; id: plant-tax-2021-h2
+    Asset:174.001:Prepaid:Taxes:Plant:PARCEL  $600.00
+    Liability:236.001:Tax:Accrued:Plant:PARCEL
+```
+
 - Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
   `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
   Confirm the year and H1 (January–June) or H2 (July–December) against the tax
-  bill, not just the check date. Wat recommends **accrual**: month ends before
+  bill, not just the check date. For bank-funded tax, Wat defaults to
+  **accrual**: month ends before
   payment credit `Liability:236.001:Tax:Accrued:Plant:PARCEL`. On the payment
   date, the schedule clears just that accrued amount against the tax asset.
   The remaining prepaid amount stays in that same asset account until each
@@ -1765,14 +1782,36 @@ bank movement.
   [CPUC U-39-W](https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/standard-practice/sp-u-39-w.pdf),
   accounts 236.B and 174.A.
 - Insurance: select the policy's **effective month**, not necessarily the
-  payment month. Wat debits `Expense:684.000:Insurance:General` and credits
-  `Asset:174.001:Prepaid:Insurance` at twelve consecutive month ends.
+  payment month. Wat debits insurance expense (684) at twelve month ends.
+  Month ends strictly before the bank or owner payment credit the configured
+  insurance payable (231). On the payment date one entry debits that payable
+  and credits prepaid insurance (174) for the total accrued. Month ends on
+  or after payment credit prepaid insurance directly.
+
+For example, add the following account to `ledger_accounts` and the `liability`
+field to the **existing** insurance rule in `wat.yaml`, then run `wat check`:
+
+```yaml
+ledger_accounts:
+  - Liability:231.002:Payable:Insurance
+
+recognition_rules:
+  - kind: insurance
+    asset: Asset:174.001:Prepaid:Insurance
+    expense: Expense:684.000:Insurance:General
+    liability: Liability:231.002:Payable:Insurance
+    billing_check: monthly_expense
+```
+
+For a new insurance schedule with a month end before payment, both the CLI
+and F5 require the payable. Neither `--method asset` nor `--acknowledge`
+bypasses that requirement. Adding a payable does not change posted schedules.
 
 The required posting accounts must be declared. The
 amount is divided in whole cents, with extra cents going to the earliest
 months. F5 previews the automatic accounting method without a method selector.
 The preview shows one row per monthly expense. Any payment-day clearing of
-accrued tax appears separately; it is not another expense. **F4** toggles the
+accrued tax or insurance appears separately; it is not another expense. **F4** toggles the
 full posting details, including exact account names and the source ID.
 Warnings remain visible in both views (`NO_COLOR=1` omits styling).
 Use PgUp/PgDn to scroll. Changing the

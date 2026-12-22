@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	testTaxAsset       = "Asset:174.001:Prepaid:Taxes:Plant:Test-Parcel"
-	testTaxExpense     = "Expense:408.101:Tax:Property:Plant:Test-Parcel"
-	testTaxLiability   = "Liability:236.001:Tax:Accrued:Plant:Test-Parcel"
-	testInsuranceAsset = "Asset:174.001:Prepaid:Insurance"
+	testTaxAsset           = "Asset:174.001:Prepaid:Taxes:Plant:Test-Parcel"
+	testTaxExpense         = "Expense:408.101:Tax:Property:Plant:Test-Parcel"
+	testTaxLiability       = "Liability:236.001:Tax:Accrued:Plant:Test-Parcel"
+	testInsuranceAsset     = "Asset:174.001:Prepaid:Insurance"
+	testInsuranceLiability = "Liability:231.002:Payable:Insurance"
 )
 
 func recognitionFixture(t *testing.T) (*Books, string) {
@@ -26,6 +27,8 @@ func recognitionFixture(t *testing.T) (*Books, string) {
       name: Prepayments
   Equity:`, 1)
 	chart = strings.Replace(chart, "  Expense:", `  Liability:
+    - number: "231"
+      name: Accounts-Payable
     - number: "236"
       name: Tax-Accrued
   Expense:
@@ -35,7 +38,7 @@ func recognitionFixture(t *testing.T) (*Books, string) {
       name: General-Insurance`, 1)
 	require.NoError(t, os.WriteFile(b.Config.ChartDefs[0], []byte(chart), 0600))
 	config := read(t, b.Config.configPath)
-	for _, name := range []string{testTaxAsset, testTaxExpense, testTaxLiability, testInsuranceAsset, "Expense:684.000:Insurance:General"} {
+	for _, name := range []string{testTaxAsset, testTaxExpense, testTaxLiability, testInsuranceAsset, testInsuranceLiability, "Expense:684.000:Insurance:General"} {
 		config = strings.Replace(config, "ledger_accounts:\n", "ledger_accounts:\n  - "+name+"\n", 1)
 	}
 	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
@@ -297,6 +300,8 @@ recognition_rules:
   - kind: insurance
     asset: Asset:174.001:Prepaid:Insurance
     expense: Expense:684.000:Insurance:General
+    liability: ` + testInsuranceLiability + `
+    billing_check: monthly_expense
   - kind: plant_tax
     asset: ` + testTaxAsset + `
     expense: ` + testTaxExpense + `
@@ -307,6 +312,139 @@ recognition_rules:
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	return b, bank
+}
+
+func TestRecognitionManualPrepayments(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	manual := b.Config.fixtureManual()
+	const sources = `2021-01-15 ! Journal | Owner-funded tax
+    ; id: tax-h1
+    ` + testTaxAsset + `  $60.03
+    Equity:218.000:Owner
+
+2021-07-01 ! Journal | Tax payable
+    ; id: tax-h2
+    ` + testTaxAsset + `  $66.03
+    ` + testTaxLiability + `
+
+2021-02-19 ! Journal | Owner-funded policy
+    ; id: policy
+    ` + testInsuranceAsset + `  $120.05
+    Equity:218.000:Owner
+`
+	require.NoError(t, os.WriteFile(manual, []byte(sources), 0600))
+	settlement := read(t, bank) + `
+2022-01-25 Journal | Settle tax payable
+    ` + testTaxLiability + `  $66.03
+    Bank:131.200:Checking  $-66.03
+`
+	require.NoError(t, os.WriteFile(bank, []byte(settlement), 0600))
+	for _, tc := range []struct {
+		id, coverage, first string
+		months              int
+	}{{"tax-h1", "2021-H1", "2021-01-31", 6}, {"tax-h2", "2021-H2", "2021-07-31", 6}, {"policy", "2021-01", "2021-01-31", 12}} {
+		before := read(t, manual)
+		s, err := b.recognitionSource(tc.id)
+		require.NoError(t, err)
+		p, err := s.plan(1, tc.coverage, "")
+		require.NoError(t, err)
+		require.Equal(t, before, read(t, manual))
+		require.Equal(t, tc.first, p.lines[0].date)
+		require.NotContains(t, p.journal, testTaxLiability)
+		require.NotContains(t, p.journal, "Bank:")
+		if tc.id == "policy" {
+			require.Contains(t, p.preview, "accounting method: accrual")
+			require.Len(t, p.lines, tc.months+1)
+			require.Contains(t, p.preview, "2021-01-31  Dr Expense:684.000:Insurance:General  Cr "+testInsuranceLiability+"  $10.01")
+			require.Contains(t, p.preview, "2021-02-19  Dr "+testInsuranceLiability+"  Cr "+testInsuranceAsset+"  $10.01")
+			require.NotContains(t, p.preview, "taxes payable")
+			rule, ok := b.Config.recognitionRule(testInsuranceAsset)
+			require.True(t, ok)
+			summary := p.scheduleSummary(rule)
+			require.Contains(t, summary, "Insurance payable")
+			require.Contains(t, summary, "Debit insurance payable; credit prepaid insurance.")
+			require.NotContains(t, summary, "Plant property tax")
+		} else {
+			require.Contains(t, p.preview, "accounting method: asset")
+			require.Len(t, p.lines, tc.months)
+		}
+		require.False(t, p.warnings, p.warningText)
+		_, err = b.SpreadPosting(tc.id, 1, tc.coverage, "", p.token, false)
+		require.NoError(t, err)
+		require.Equal(t, before, strings.Replace(read(t, manual), p.marker.comment()+"\n", "", 1))
+	}
+	require.Equal(t, settlement, read(t, bank))
+	b, err := OpenPrepared(b.Config)
+	require.NoError(t, err)
+	require.NoError(t, b.Check())
+	out, err := b.SpreadPosting("tax-h2", 1, "2021-H2", "", "", false)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+	txs, err := b.transactions(b.Config.Journal)
+	require.NoError(t, err)
+	readiness, err := b.localReadiness(billingSpan{"2021-01-15", "2021-12-31"}, txs)
+	require.NoError(t, err)
+	require.Len(t, readiness.Checks, 12)
+	require.True(t, readiness.ready(), readiness.String())
+	for _, tc := range []struct {
+		account, date string
+		cents         int64
+	}{
+		{testTaxAsset, "2021-12-31", 0},
+		{testInsuranceAsset, "2021-01-31", 0},
+		{testInsuranceLiability, "2021-01-31", -1001},
+		{testInsuranceLiability, "2021-02-19", 0},
+		{testInsuranceAsset, "2021-02-19", 11004},
+		{testInsuranceAsset, "2021-12-31", 0},
+		{testTaxLiability, "2021-12-31", -6603},
+		{testTaxLiability, "2022-01-25", 0},
+	} {
+		balance, err := b.serviceBalance(tc.account, tc.date)
+		require.NoError(t, err)
+		require.Equal(t, tc.cents, balance, "%s on %s", tc.account, tc.date)
+	}
+}
+
+func TestRecognitionInsuranceAccrual(t *testing.T) {
+	b, bank := markedRecognitionFixture(t)
+	s, err := b.recognitionSource("test-insurance")
+	require.NoError(t, err)
+	_, err = s.plan(2, "2023-08", "asset")
+	require.ErrorContains(t, err, "precedes funding")
+	p, err := s.plan(2, "2023-08", "")
+	require.NoError(t, err)
+	require.Len(t, p.lines, 13)
+	require.Equal(t, testInsuranceLiability, p.lines[0].credit)
+	require.Equal(t, testInsuranceLiability, p.lines[1].credit)
+	require.Equal(t, recognitionLine{"2023-10-25", testInsuranceLiability, testInsuranceAsset, "Clear recognized accrual", 2002}, p.lines[2])
+	require.Equal(t, testInsuranceAsset, p.lines[3].credit)
+	_, err = p.apply(p.token, false)
+	require.NoError(t, err)
+	require.Contains(t, read(t, bank), "recognition-lock: 2023-08 accrual ")
+	require.NoError(t, b.Check())
+	saved := read(t, p.snapshot.target)
+	out, err := b.SpreadPosting("test-insurance", 2, "2023-08", "", "", false)
+	require.NoError(t, err)
+	require.Contains(t, out, "Already recorded")
+	require.Equal(t, saved, read(t, p.snapshot.target))
+}
+
+func TestRecognitionRejectsInvalidFunding(t *testing.T) {
+	b, _ := markedRecognitionFixture(t)
+	for _, tc := range []struct {
+		asset, credit, coverage, method, problem string
+	}{
+		{testInsuranceAsset, testTaxLiability, "2021-01", "", "unsupported recognition funding"},
+		{testInsuranceAsset, testInsuranceLiability, "2021-01", "", "bank or owner payment"},
+		{testTaxAsset, "Income:421.000:Misc", "2021-H1", "", "unsupported recognition funding"},
+		{testTaxAsset, testTaxLiability, "2021-H1", "accrual", "use --method asset"},
+		{testTaxAsset, "Equity:218.000:Owner  $-60  ; date: 2021-03-05", "2021-H1", "", "must be dated with the source"},
+	} {
+		entry := "2021-03-04 Journal | Prepayment\n    ; id: invalid\n    " + tc.asset + "  $60\n    " + tc.credit + "\n"
+		require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(entry), 0600))
+		_, err := b.SpreadPosting("invalid", 1, tc.coverage, tc.method, "", false)
+		require.ErrorContains(t, err, tc.problem)
+	}
 }
 
 func TestReadableRecognitionRecordsNewSources(t *testing.T) {
@@ -631,7 +769,7 @@ func TestRecognitionTaxInlineWarningsResetOnEdit(t *testing.T) {
 		ui.spreadForm(s, 3, ui.menu, ui.menu)
 	})
 	summary := strings.Join(strings.Fields(first.text), " ")
-	require.Contains(t, summary, "Plant property tax | $120.03 from the 2022-03-04 payment")
+	require.Contains(t, summary, "Plant property tax | $120.03 from the 2022-03-04 entry")
 	require.Contains(t, summary, "2022-01-31 20.01 Taxes payable")
 	require.Contains(t, summary, "2022-03-31 20.01 Prepaid tax")
 	require.Contains(t, summary, "Payable clearing (not an expense)")

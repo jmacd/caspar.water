@@ -16,6 +16,8 @@ type recognitionRule struct {
 	months                    int
 }
 
+func (r recognitionRule) isPlantTax() bool { return r.months == 6 }
+
 func recognitionFor(asset string) (recognitionRule, bool) {
 	const prefix = "Asset:174.001:Prepaid:Taxes:Plant:"
 	if parcel, ok := strings.CutPrefix(asset, prefix); ok && parcel != "" {
@@ -34,7 +36,7 @@ type recognitionLine struct {
 
 func (r recognitionRule) schedule(date, coverage, method string, cents int64) (billingSpan, []recognitionLine, error) {
 	month := coverage
-	if r.months == 6 {
+	if r.isPlantTax() {
 		year, half, ok := strings.Cut(coverage, "-")
 		if !ok || (half != "H1" && half != "H2") {
 			return billingSpan{}, nil, fmt.Errorf("select calendar tax coverage YYYY-H1 or YYYY-H2")
@@ -55,11 +57,11 @@ func (r recognitionRule) schedule(date, coverage, method string, cents int64) (b
 	if cents < int64(r.months) {
 		return span, nil, fmt.Errorf("the selected debit must cover at least one cent per month")
 	}
-	if method != "asset" && !(r.liability != "" && method == "accrual") {
-		if r.liability == "" {
-			return span, nil, fmt.Errorf("insurance uses the asset accounting method (--method asset)")
-		}
-		return span, nil, fmt.Errorf("unknown tax accounting method %q; omit --method to use accrual", method)
+	if method == "accrual" && r.liability == "" {
+		return span, nil, fmt.Errorf("insurance accrual requires a payable: declare Liability:231.002:Payable:Insurance in ledger_accounts and set liability: Liability:231.002:Payable:Insurance on the insurance recognition rule in wat.yaml, then run wat check")
+	}
+	if method != "asset" && method != "accrual" {
+		return span, nil, fmt.Errorf("unknown recognition method %q; use asset or accrual", method)
 	}
 	var lines []recognitionLine
 	var accrued int64
@@ -130,23 +132,6 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 	if source == nil {
 		return nil, fmt.Errorf("saved transaction %q not found", id)
 	}
-	paid := false
-	for i, p := range source.Postings {
-		if _, ok := b.Config.bankAccount(p.Account); !ok {
-			continue
-		}
-		n, err := recognitionCents(*source, i)
-		if err != nil {
-			return nil, err
-		}
-		if n < 0 && p.Date != nil && *p.Date != source.Date {
-			return nil, fmt.Errorf("bank credit dated %s differs from payment date %s; review dates before spreading", *p.Date, source.Date)
-		}
-		paid = paid || n < 0
-	}
-	if !paid {
-		return nil, fmt.Errorf("select an original bank payment with a credit to a configured bank account")
-	}
 	if !validServiceDate(source.Date) {
 		return nil, fmt.Errorf("invalid recognition source date %q", source.Date)
 	}
@@ -167,6 +152,50 @@ func recognitionCents(tx journalTransaction, i int) (int64, error) {
 		return 0, fmt.Errorf("%s %s: recognition requires a regular exact USD posting without commodity costs", tx.Date, p.Account)
 	}
 	return usdAmountsCents(p.Amounts)
+}
+
+// Crediting a payable establishes a debt; it is not payment of that debt.
+func (cfg Config) recognitionMethod(tx journalTransaction, r recognitionRule, method string) (string, error) {
+	bank, payable, funded := false, false, false
+	for i, p := range tx.Postings {
+		n, err := recognitionCents(tx, i)
+		if err != nil {
+			return "", err
+		}
+		if n >= 0 {
+			continue
+		}
+		if p.Date != nil && *p.Date != tx.Date || p.Date2 != nil {
+			return "", fmt.Errorf("funding credit to %s must be dated with the source entry on %s", p.Account, tx.Date)
+		}
+		if _, ok := cfg.bankAccount(p.Account); ok {
+			bank = true
+		} else if p.Account == r.liability {
+			payable = true
+		} else if !strings.HasPrefix(p.Account, "Equity:218.") {
+			return "", fmt.Errorf("unsupported recognition funding %s for %s; use a configured bank, owner equity (218) or the rule's matching liability", p.Account, r.asset)
+		}
+		funded = true
+	}
+	if !funded {
+		return "", fmt.Errorf("recognition requires a funding credit for %s", r.asset)
+	}
+	if !bank && transactionTag(tx, "bank-row") != "" {
+		return "", fmt.Errorf("a statement-linked source requires a credit to a configured bank account")
+	}
+	if method == "accrual" && payable && !r.isPlantTax() {
+		return "", fmt.Errorf("the source credits %s; an insurance accrual must be cleared by a bank or owner payment, not by establishing another payable", r.liability)
+	}
+	if method == "accrual" && (payable || (!bank && r.isPlantTax())) {
+		return "", fmt.Errorf("use --method asset for this source; the spread must not clear an outstanding payable")
+	}
+	if method == "" {
+		method = "asset"
+		if bank && !payable && r.isPlantTax() {
+			method = "accrual"
+		}
+	}
+	return method, nil
 }
 
 type recognitionPlan struct {
@@ -196,7 +225,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		return nil, err
 	}
 	if cents <= 0 || p.Date != nil || p.Date2 != nil {
-		return nil, fmt.Errorf("select a positive asset debit dated with the original payment")
+		return nil, fmt.Errorf("select a positive asset debit dated with the source entry")
 	}
 	schedule, link := number, "recognition-posting"
 	if s.draft.books.Config.EvidenceVersion == readableEvidenceVersion {
@@ -210,12 +239,6 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		}
 	}
 	key := spreadKey(s.id, schedule)
-	if method == "" {
-		method = "asset"
-		if r.liability != "" {
-			method = "accrual"
-		}
-	}
 	stored := map[string]journalTransaction{}
 	for _, tx := range s.txs {
 		id := transactionTag(tx, "id")
@@ -243,6 +266,25 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		coverage, method = priorCoverage, priorMethod
 		stored[id] = tx
 	}
+	// Previously recorded asset releases retain their original method and lock.
+	if len(stored) == 0 && !r.isPlantTax() {
+		first, err := monthSpan(coverage)
+		if err != nil {
+			return nil, err
+		}
+		if first.last < s.tx.Date {
+			if method == "asset" && r.liability != "" {
+				return nil, fmt.Errorf("insurance expense on %s precedes funding on %s; omit --method asset to accrue it", first.last, s.tx.Date)
+			}
+			if method == "" || method == "asset" {
+				method = "accrual"
+			}
+		}
+	}
+	method, err = s.draft.books.Config.recognitionMethod(s.tx, r, method)
+	if err != nil {
+		return nil, err
+	}
 	span, lines, err := r.schedule(s.tx.Date, coverage, method, cents)
 	if err != nil {
 		return nil, err
@@ -255,7 +297,7 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	fmt.Fprintf(&out, "Source %s on %s | posting %d: %s  $%s\nCoverage %s through %s | accounting method: %s | %d months\n",
 		s.id, s.tx.Date, number, r.asset, formatCents(cents), span.first, span.last, method, r.months)
 	if method == "accrual" {
-		fmt.Fprintf(&out, "Month ends before %s credit taxes payable (236). The payment clears any amount accrued; month ends on or after payment use the prepaid tax asset (174). No second bank payment is recorded.\n", s.tx.Date)
+		fmt.Fprintf(&out, "Month ends before %s credit %s. On that date Wat clears the accrued amount against the prepaid asset (174), without a second expense or payment.\n", s.tx.Date, r.liability)
 	}
 	for i, l := range lines {
 		id := fmt.Sprintf("%s-%02d", key, i+1)
@@ -367,6 +409,10 @@ func (s *recognitionSource) reviewWarnings(out *strings.Builder, evidence io.Wri
 			n, err := recognitionCents(tx, i)
 			if err != nil {
 				return false, err
+			}
+			// The source credit establishes the payable; it is not a prior expense.
+			if p.Account == r.liability && n < 0 && transactionTag(tx, "id") == s.id {
+				continue
 			}
 			events = append(events, activity{date, tx.Description, p.Account, n, false})
 		}

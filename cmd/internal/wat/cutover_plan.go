@@ -324,22 +324,6 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 				return err
 			}
 		}
-		payment := false
-		for i, posting := range tx.Postings {
-			if _, bank := b.Config.bankAccount(posting.Account); !bank {
-				continue
-			}
-			n, err := recognitionCents(tx, i)
-			if err != nil {
-				return err
-			}
-			if n < 0 && (posting.Date == nil || *posting.Date == tx.Date) {
-				payment = true
-			}
-		}
-		if !payment {
-			return fmt.Errorf("%s posting %d: unsupported recognition source", k.source, k.number)
-		}
 		link := "recognition-posting"
 		if transactionTag(entries[0], "recognition-schedule") != "" {
 			link = "recognition-schedule"
@@ -359,6 +343,13 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 		marker, lines, err := b.resolveRecognition(tx, k.number, coverage, method, locks[k], legacyPosting)
 		if err != nil {
 			return err
+		}
+		rule, ok := b.Config.recognitionRule(tx.Postings[marker.number-1].Account)
+		if !ok {
+			return fmt.Errorf("%s: unsupported recognition posting %d", k.source, marker.number)
+		}
+		if _, err := b.Config.recognitionMethod(tx, rule, method); err != nil {
+			return fmt.Errorf("%s: %w", k.source, err)
 		}
 		delete(unmatched, postingKey{k.source, marker.number})
 		if len(lines) != len(entries) {
@@ -421,7 +412,7 @@ func (b *Books) finishCandidateEdits(p *evidenceCandidate, files map[string]file
 			return fmt.Errorf("recognition rule for %s has an undeclared expense or liability", name)
 		}
 		kind := "insurance"
-		if r.liability != "" {
+		if r.isPlantTax() {
 			kind = "plant_tax"
 		}
 		rules = append(rules, RecognitionRuleConfig{Kind: kind, Asset: r.asset, Expense: r.expense, Liability: r.liability})

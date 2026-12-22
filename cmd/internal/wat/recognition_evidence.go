@@ -24,7 +24,7 @@ func (cfg Config) validateRecognitionRules() error {
 		case "insurance":
 			roles[1].prefix = "Expense:684."
 			if r.Liability != "" {
-				return fmt.Errorf("insurance recognition rule must not have a liability")
+				roles = append(roles, struct{ name, path, prefix string }{"liability", r.Liability, "Liability:231."})
 			}
 		case "plant_tax":
 			roles[1].prefix = "Expense:408.1"

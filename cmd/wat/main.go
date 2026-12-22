@@ -312,7 +312,7 @@ func command() *cobra.Command {
 	}
 	spread.Flags().IntVar(&number, "posting", 0, "source posting number (first row is 1)")
 	spread.Flags().StringVar(&coverage, "coverage", "", "tax YYYY-H1/H2 or insurance policy's first month YYYY-MM")
-	spread.Flags().StringVar(&method, "method", "", "override the automatic accounting method (property tax: accrual; prepaid insurance: asset)")
+	spread.Flags().StringVar(&method, "method", "", "recognition method (accrual for bank-paid plant tax and insurance months ending before funding)")
 	spread.Flags().StringVar(&token, "apply", "", "apply the exact preview with this review token")
 	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
 	mustRequireFlags(spread, "posting")
