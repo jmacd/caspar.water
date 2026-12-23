@@ -30,6 +30,7 @@ azure_site_credentials = {
 # intentional production deployment.
 deploy_production = false
 staging_analytics_enabled = false
+water_staging_five_minute_ingest = false
 
 # Enable only after the native package supports --incremental-packs.
 selfmon_incremental_packs = false

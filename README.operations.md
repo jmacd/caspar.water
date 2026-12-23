@@ -875,7 +875,7 @@ is the release gate.
 
 | Instance | Type | Timer interval | Remote |
 |----------|------|---------------|--------|
-| water-staging | water | 1h | `s3://water-staging-0002` |
+| water-staging | water | 1h (5min during trial) | `s3://water-staging-0002` |
 | noyo-staging | noyo | 1h | `s3://noyo-staging-0002` |
 | septic-staging | septic | 1h | `s3://septic-staging-0002` |
 | site-staging | site | 3h | pulls the three staging MinIO buckets |
@@ -883,6 +883,23 @@ is the release gate.
 | noyo-prod | noyo | 1h | `az://noyo-prod-0003` |
 | septic-prod | septic | 1h | `az://septic-prod-0003` |
 | site-prod | site | 3h | read-only pulls of the three production Azure containers |
+
+### Five-minute water-staging trial
+
+`water_staging_five_minute_ingest` defaults to `false`. On a reviewed
+staging-only apply, set it to `true` with `deploy_selfmon=false`,
+`deploy_production=false` and `reset_instances=[]`. Review the shared
+configuration upload as described above. The `pond@water-staging` timer
+ingests the entire feed every five minutes. Its run report covers ingestion
+and post-commit work. `pond-water-staging-upkeep.timer` refreshes the image
+and runs maintenance hourly under the same lock, without writing `run.json`.
+The read-only monitor still evaluates idle periods. Production ingestion
+stays hourly and both site builds stay on their three-hour schedules.
+
+Compare a day with the hourly baseline: pressure observation to publication
+delay, gaps, overlapping runs, CPU, I/O and backup operations. If the writer
+falls behind, set the flag back to `false` and repeat the staging apply.
+It drains upkeep and restores the combined hourly job without a pond reset.
 
 ### Diagnostics
 
