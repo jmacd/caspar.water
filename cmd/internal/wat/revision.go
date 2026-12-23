@@ -262,16 +262,24 @@ func generatedAccountTags(tags [][2]string) bool {
 	return true
 }
 
-func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
-	if len(tx.Source) != 2 || tx.Source[0].Name != tx.Source[1].Name ||
-		tx.Source[0].Column != 1 || tx.Source[1].Column < 1 {
-		return 0, 0, fmt.Errorf("hledger did not return a supported transaction source range")
-	}
+func sourceLineOffsets(data []byte) []int {
 	offsets := []int{0}
 	for index, c := range data {
 		if c == '\n' {
 			offsets = append(offsets, index+1)
 		}
+	}
+	return offsets
+}
+
+func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
+	return entryOffsetsFromLines(tx, sourceLineOffsets(data), len(data))
+}
+
+func entryOffsetsFromLines(tx journalTransaction, offsets []int, length int) (int, int, error) {
+	if len(tx.Source) != 2 || tx.Source[0].Name != tx.Source[1].Name ||
+		tx.Source[0].Column != 1 || tx.Source[1].Column < 1 {
+		return 0, 0, fmt.Errorf("hledger did not return a supported transaction source range")
 	}
 	start, end := tx.Source[0].Line-1, tx.Source[1].Line-1
 	if tx.Source[1].Column != 1 {
@@ -280,7 +288,7 @@ func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
 	if start < 0 || start >= len(offsets) || end < start || end > len(offsets) {
 		return 0, 0, fmt.Errorf("hledger transaction source range is outside the working journal")
 	}
-	endOffset := len(data)
+	endOffset := length
 	if end < len(offsets) {
 		endOffset = offsets[end]
 	}
