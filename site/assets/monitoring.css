@@ -1,0 +1,23 @@
+.monitor-other-systems {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1rem;
+}
+
+.scheduled-run {
+  padding: .75rem 1rem;
+  border-inline-start: .4rem solid var(--status-unknown);
+  border-radius: var(--radius);
+  background: var(--status-unknown-wash);
+}
+
+.scheduled-run[data-state="healthy"] {
+  border-color: var(--status-green);
+  background: var(--status-green-wash);
+}
+
+.scheduled-run[data-state="alarm"],
+.scheduled-run[data-state="unavailable"] {
+  border-color: var(--status-red);
+  background: var(--status-red-wash);
+}

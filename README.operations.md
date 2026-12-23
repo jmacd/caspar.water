@@ -86,8 +86,9 @@ Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
 runs the root Go module with hledger installed, plus the synthetic statement
 parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
 records its digest, and uses that image's `pond` binary and vendor assets for
-the water-config, self-monitoring, beacon, and Sitegen checks. Browser beacon
-tests use the Watertown revision pinned by this repository.
+the water-config, self-monitoring, beacon, and Sitegen checks. Browser tests
+use the pinned Watertown browser suite. The monitoring check loads the
+Caspar pages rendered by the latest image with synthetic sensor and run reports.
 
 `POND_BIN=/path/to/pond python3 config/scripts/check-site-inputs.py` checks
 the pond resource files without attaching remotes and runs Sitegen on the
@@ -787,6 +788,11 @@ tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 ```
 
 ### Status freshness and failed runs
+
+`/monitoring.html` and `/status.html` use Watertown's `monitor_status`
+shortcode. Site builders need `0.325.248` or later before pulling these
+pages. Sitegen ships the sensor renderer; Caspar's `scheduled-run.js`
+shows the separate systemd outcomes on `/status.html` only.
 
 The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
 last evaluation against committed data. Water, septic and Noyo publish after

@@ -55,6 +55,7 @@ jobs:
           "$RUNNER_TEMP/pond" --version
           echo "POND_BIN=$RUNNER_TEMP/pond" >> "$GITHUB_ENV"
           echo "WATERTOWN_VENDOR=$RUNNER_TEMP/vendor" >> "$GITHUB_ENV"
+          echo "CASPAR_PREVIEW=$RUNNER_TEMP/caspar-html" >> "$GITHUB_ENV"
       - name: Install Caddy and PyYAML
         working-directory: ${{ runner.temp }}
         run: |
@@ -88,7 +89,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-      - name: Browser beacon tests
+      - name: Browser beacon and monitoring tests
         working-directory: watertown/testsuite/browser
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
@@ -96,3 +97,4 @@ jobs:
           npm ci
           export PUPPETEER_EXECUTABLE_PATH="$(command -v google-chrome)"
           node --test tests/analytics.test.mjs
+          node --input-type=module < "$GITHUB_WORKSPACE/config/scripts/test-monitoring.mjs"

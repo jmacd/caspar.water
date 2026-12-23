@@ -102,7 +102,7 @@ class SitePublication(unittest.TestCase):
         return result, (self.www / "current").resolve(), logged
 
     def assert_renderable(self, status):
-        """Apply the checks site/assets/monitor-status.js makes before rendering."""
+        """Check that the augmented site report preserves the Sitegen monitor contract."""
         self.assertEqual(status["schema_version"], 4)
         for key in ("pond", "title", "generated_at"):
             self.assertIsInstance(status[key], str)
