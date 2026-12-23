@@ -76,6 +76,7 @@ func TestBankStatementsMenuResumesRecordedRows(t *testing.T) {
 	applyTUITheme()
 	t.Cleanup(func() { tview.Styles = styles })
 	books, statement, pdf := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT")
 	draft, entry, err := books.StatementDraft(statement, 0)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Equity:218.000:Owner"
@@ -132,15 +133,19 @@ func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) 
 	require.NoError(t, os.WriteFile(extraction, []byte(rows), 0600))
 	s, err := b.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
 	require.NoError(t, err)
-	for i, payee := range []string{"Deposit", "Electric company"} {
+	for i := range 2 {
 		draft, entry, err := b.StatementDraft(s, i)
 		require.NoError(t, err)
-		entry.Payee, entry.Description = payee, "A saved memo"
+		entry.Description = "A saved memo"
 		entry.Postings[1].Account = "Equity:218.000:Owner"
 		if i == 0 {
+			require.Equal(t, "Deposit", entry.Payee)
+			require.Equal(t, "DEPOSIT", s.Rows[i].Description)
+			require.Equal(t, descriptionKey("DEPOSIT"), entry.BankDescription)
 			entry.Postings[1].Amount = "-60.00"
 			entry.Postings = append(entry.Postings, Posting{"Equity:218.000:Owner", "-40.00"})
 		} else {
+			entry.Payee = "Electric company"
 			entry.Postings[1].Amount = "5.00"
 			entry.Postings = append(entry.Postings, Posting{"Expense:615.000:Utility", "7.34"})
 		}
@@ -232,6 +237,7 @@ func TestBankStatementsListsExtractedBeforeReadyStatements(t *testing.T) {
 
 func TestBankStatementsBrowserPreservesActiveBatch(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT", "POWER CO")
 	for index := range statement.Rows {
 		draft, entry, err := books.StatementDraft(statement, index)
 		require.NoError(t, err)
@@ -290,7 +296,7 @@ func TestBankStatementsMenuEmptyAndInvalidCache(t *testing.T) {
 	})
 	t.Run("invalid", func(t *testing.T) {
 		books, _, _ := statementFixture(t)
-		books.Config.Sources = books.Config.ManualJournal
+		books.Config.Sources = books.Config.fixtureManual()
 		ui := &terminal{app: tview.NewApplication(), books: books}
 		ui.bankStatements()
 		button, ok := ui.app.GetFocus().(*tview.Button)
@@ -413,6 +419,7 @@ func TestStatementReviewOpensRowsAndOnlyChecksReconciliationOnRequest(t *testing
 
 func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO")
 	app := tview.NewApplication()
 	screen := tcell.NewSimulationScreen("UTF-8")
 	app.SetScreen(screen)
@@ -721,6 +728,7 @@ func TestStatementTerminalAIAccountPreservesExistingDefault(t *testing.T) {
 
 func TestStatementBatchAdvanceRequiresRecordedRows(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "OPENING DEPOSIT", "POWER CO")
 	queue := &statementQueue{position: 1, total: 2, path: "2021-01.pdf"}
 	ui := &terminal{app: tview.NewApplication(), books: books, statement: statement, queue: queue}
 	ui.statementList()

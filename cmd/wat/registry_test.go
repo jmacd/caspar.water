@@ -21,7 +21,7 @@ func TestAccountCommandsDirectFileMilestone(t *testing.T) {
 	config := `version: 3
 name: Test utility
 chart_defs: [reference/chart.yaml]
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Income:460.100:Service
 bank_accounts:
@@ -67,7 +67,6 @@ bank_accounts:
 	require.Error(t, err)
 	require.NoDirExists(t, filepath.Join(root, "books"), "the report must not initialize missing books")
 	for _, args := range [][]string{
-		{"payee", "add", "Deposit"},
 		{"account", "add", "--payee", "Example Account", "--address", "100 Example Street", "--address", "Exampletown, CA"},
 		{"connection", "add", "--name", "House", "--address", "100 Example Street"},
 		{"service", "open", "--account", "A-0001", "--connection", "House", "--from", "2021-01-01"},
@@ -75,15 +74,13 @@ bank_accounts:
 		output, err := run(args...)
 		require.NoError(t, err, "%v: %s", args, output)
 	}
-	manual := filepath.Join(root, "books", "manual.journal")
-	data, err = os.ReadFile(manual)
-	require.NoError(t, err)
-	require.Empty(t, data, "setup must not fabricate money")
+	manual := filepath.Join(root, "books", "2021", "manual.journal")
+	require.NoFileExists(t, manual, "setup must not fabricate money")
 	payeesPath := filepath.Join(root, "books", "payees.journal")
 	manualPayees, err := os.ReadFile(payeesPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(manualPayees), "Example Account")
-	accountPayees, err := os.ReadFile(filepath.Join(root, "books", "account-payees.journal"))
+	accountPayees, err := os.ReadFile(filepath.Join(root, "generated", "books.journal"))
 	require.NoError(t, err)
 	require.Contains(t, string(accountPayees), "payee Example Account\n")
 	for _, args := range [][]string{
@@ -107,6 +104,7 @@ bank_accounts:
     Bank:131.200:Checking  $100.00
     Equity:218.000:Owner  $-100.00
 `
+	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	require.NoError(t, os.WriteFile(manual, []byte(original), 0600))
 	output, err = run("service", "allocate", "receipt-1", "--to", "S-0001=100")
 	require.NoError(t, err)
@@ -168,6 +166,8 @@ bank_accounts:
 
 	_, err = run("service", "close", "S-0001", "--through", "2021-01-31")
 	require.NoError(t, err)
+	_, err = run("service", "final-assessment", "S-0001", "--amount", "25", "--reference", "Closing invoice")
+	require.ErrorContains(t, err, "billing settings in wat.yaml", "the final charge takes no posting date, account or liability role")
 	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
 	require.Contains(t, output, "NOT SETTLED")

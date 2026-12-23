@@ -59,11 +59,10 @@ type Service struct {
 }
 
 type AccountRegistry struct {
-	Version        int               `yaml:"version"`
-	BillingClasses map[string]string `yaml:"billing_classes,omitempty"`
-	Accounts       []Account         `yaml:"accounts"`
-	Connections    []Connection      `yaml:"connections"`
-	Services       []Service         `yaml:"services"`
+	Version     int          `yaml:"version"`
+	Accounts    []Account    `yaml:"accounts"`
+	Connections []Connection `yaml:"connections"`
+	Services    []Service    `yaml:"services"`
 }
 
 type RegistryDraft struct {
@@ -122,30 +121,36 @@ func encodeRegistry(registry AccountRegistry) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func loadAccountRegistry(path string, chart accountChart) (*AccountRegistry, fileState, error) {
-	state, err := readNonsymlinkFileState(path, "account registry")
+func loadAccountRegistry(cfg Config, chart accountChart) (*AccountRegistry, fileState, error) {
+	state, err := readNonsymlinkFileState(cfg.Registry, "account registry")
 	if err != nil {
 		return nil, state, err
 	}
-	registry, err := decodeRegistry(state.data, chart)
+	registry, err := decodeRegistry(state.data, chart, cfg.BillingClasses)
 	return registry, state, err
 }
 
-func decodeRegistry(data []byte, chart accountChart) (*AccountRegistry, error) {
+func decodeRegistry(data []byte, chart accountChart, classes map[string]string) (*AccountRegistry, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	var registry AccountRegistry
-	if err := decoder.Decode(&registry); err != nil {
+	var doc struct {
+		AccountRegistry `yaml:",inline"`
+		OldClasses      yaml.Node `yaml:"billing_classes"`
+	}
+	if err := decoder.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("decode account registry: %w", err)
+	}
+	if doc.OldClasses.Kind != 0 {
+		return nil, fmt.Errorf("move billing_classes from registry.yaml to the top level of wat.yaml; keep billing_class on each connection in registry.yaml")
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("account registry must contain exactly one YAML document")
 	}
-	if err := registry.validate(chart); err != nil {
+	if err := doc.AccountRegistry.validate(chart, classes); err != nil {
 		return nil, err
 	}
-	return &registry, nil
+	return &doc.AccountRegistry, nil
 }
 
 func validRegistryText(value string) bool {
@@ -193,25 +198,9 @@ func nextRegistryID(prefix string, ids []string) (string, error) {
 	return fmt.Sprintf("%s-%04d", prefix, largest+1), nil
 }
 
-func (r AccountRegistry) validate(chart accountChart) error {
+func (r AccountRegistry) validate(chart accountChart, classes map[string]string) error {
 	if r.Version != 2 || r.Accounts == nil || r.Connections == nil || r.Services == nil {
 		return fmt.Errorf("account registry requires version 2 and accounts, connections, and services arrays")
-	}
-	if r.BillingClasses != nil && len(r.BillingClasses) == 0 {
-		return fmt.Errorf("billing_classes must define at least one class when present")
-	}
-	for _, class := range slices.Sorted(maps.Keys(r.BillingClasses)) {
-		name := r.BillingClasses[class]
-		if !localAccountPartPattern.MatchString(class) {
-			return fmt.Errorf("invalid billing class name %q", class)
-		}
-		account, ok := parsePostingAccount(name)
-		if !ok || account.Category != "Income" || !(strings.HasPrefix(account.Number, "460.") || strings.HasPrefix(account.Number, "470.")) {
-			return fmt.Errorf("billing class %q: expected an Income:460.xxx or Income:470.xxx posting account, got %q", class, name)
-		}
-		if _, err := chart.resolve(account); err != nil {
-			return fmt.Errorf("billing class %q: %w", class, err)
-		}
 	}
 	ids := make(map[string]bool)
 	checkID := func(id, prefix string) error {
@@ -259,9 +248,9 @@ func (r AccountRegistry) validate(chart accountChart) error {
 				return fmt.Errorf("%s: billing_shares on %s must be between 1 and %d", connection.ID, date, billingShareCount)
 			}
 		}
-		if r.BillingClasses != nil || connection.BillingClass != "" {
-			if _, ok := r.BillingClasses[connection.BillingClass]; !ok {
-				return fmt.Errorf("%s: billing_class %q must name a class defined in registry billing_classes", connection.ID, connection.BillingClass)
+		if classes != nil || connection.BillingClass != "" {
+			if _, ok := classes[connection.BillingClass]; !ok {
+				return fmt.Errorf("%s: billing_class %q must name a class defined in wat.yaml billing_classes", connection.ID, connection.BillingClass)
 			}
 		}
 	}
@@ -344,7 +333,7 @@ func (s Service) accounts() []string {
 }
 
 func (r AccountRegistry) accounts() []string {
-	accounts := slices.Compact(slices.Sorted(maps.Values(r.BillingClasses)))
+	var accounts []string
 	for _, service := range r.Services {
 		accounts = append(accounts, service.accounts()...)
 	}
@@ -462,6 +451,9 @@ func (b *Books) checkInputs() error {
 	if b.registryError != nil {
 		return b.registryError
 	}
+	if err := b.Config.checkYears(); err != nil {
+		return err
+	}
 	return unchangedInputs(b.inputStates(), b.Config.ChartDefs)
 }
 
@@ -472,7 +464,7 @@ func (b *Books) ReadAccountRegistry() (AccountRegistry, error) {
 	if b.registry == nil {
 		return AccountRegistry{}, fmt.Errorf("account registry is disabled; run account init, then set account_registry: true in wat.yaml and restart")
 	}
-	registry, err := decodeRegistry(b.registryState.data, b.chart)
+	registry, err := decodeRegistry(b.registryState.data, b.chart, b.Config.BillingClasses)
 	if err != nil {
 		return AccountRegistry{}, err
 	}
@@ -563,7 +555,7 @@ func (d *RegistryDraft) Save() (string, error) {
 	if err := d.Registry.checkConfirmationVersion(b.Config.EvidenceVersion); err != nil {
 		return "", err
 	}
-	if err := d.Registry.validate(b.chart); err != nil {
+	if err := d.Registry.validate(b.chart, b.Config.BillingClasses); err != nil {
 		return "", err
 	}
 	if b.payeeRegistry != nil {
@@ -576,9 +568,14 @@ func (d *RegistryDraft) Save() (string, error) {
 			return "", fmt.Errorf("cannot remove account %s", prior.ID)
 		}
 	}
+	checkFinals := false
 	for _, prior := range b.registry.Connections {
-		if current, err := d.Registry.Connection(prior.ID); err != nil || current.ID != prior.ID {
+		current, err := d.Registry.Connection(prior.ID)
+		if err != nil || current.ID != prior.ID {
 			return "", fmt.Errorf("cannot remove connection %s", prior.ID)
+		}
+		if current.BillingStart != prior.BillingStart || current.BillingClass != prior.BillingClass {
+			checkFinals = true
 		}
 	}
 	for _, prior := range b.registry.Services {
@@ -596,7 +593,7 @@ func (d *RegistryDraft) Save() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	candidate, err := decodeRegistry(data, b.chart)
+	candidate, err := decodeRegistry(data, b.chart, b.Config.BillingClasses)
 	if err != nil {
 		return "", err
 	}
@@ -611,20 +608,24 @@ func (d *RegistryDraft) Save() (string, error) {
 	cfg.registryAccounts = d.Registry.accounts()
 	cfg.registryPayees = d.Registry.payees()
 	validate := func() error {
-		return d.draft.withProposedBooks(map[string][]byte{
-			cfg.LocalAccounts: generatedAccounts(cfg),
-			cfg.AccountPayees: generatedAccountPayees(cfg),
-		}, func(journal string) error {
+		return d.draft.withProposedBooks(map[string][]byte{cfg.Journal: generatedMaster(cfg)}, func(journal string) error {
 			// Metadata saves retain structural checks, not unrelated historical-entry audits.
 			if err := b.checkSyntax(journal); err != nil {
 				return err
 			}
-			if len(changedServices) == 0 {
+			if len(changedServices) == 0 && !checkFinals {
 				return nil
 			}
 			transactions, err := b.transactions(journal)
 			if err != nil {
 				return err
+			}
+			if checkFinals && hasFinalAssessment(transactions) {
+				proposed := *b
+				proposed.registry = candidate
+				if _, _, err := proposed.billingRecords(transactions); err != nil {
+					return err
+				}
 			}
 			var affected []journalTransaction
 			for _, tx := range transactions {
@@ -674,7 +675,7 @@ func (d *RegistryDraft) Save() (string, error) {
 	b.registry = candidate
 	b.Config.registryAccounts = cfg.registryAccounts
 	b.Config.registryPayees = cfg.registryPayees
-	if generationErr := writeGeneratedDeclarations(cfg); generationErr != nil {
+	if generationErr := writeMaster(cfg); generationErr != nil {
 		b.registryError = fmt.Errorf("registry saved, but declaration generation failed; restart Wat to regenerate before continuing: %w", generationErr)
 		err = errors.Join(err, b.registryError)
 	}
@@ -682,6 +683,9 @@ func (d *RegistryDraft) Save() (string, error) {
 }
 
 func (b *Books) DeclarePayee(payee string) (backup string, saved bool, err error) {
+	if isTransactionLabel(payee) {
+		return "", false, fmt.Errorf("%q is a built-in transaction label; no payee declaration is needed", payee)
+	}
 	if !validPayeeName(payee) {
 		return "", false, fmt.Errorf("payee must be nonempty single-line text without ';' or '|'")
 	}
@@ -712,7 +716,7 @@ func (b *Books) DeclarePayee(payee string) (backup string, saved bool, err error
 	if !ok {
 		return "", false, fmt.Errorf("payee journal is not included in the books")
 	}
-	data := append(append([]byte(nil), state.data...), []byte("\npayee "+payee+"\n")...)
+	data := withPayeeDeclaration(state.data, payee)
 	return saveSingleFile(draft.target, state, data, draft.unchanged, func() error {
 		return draft.withProposedBooks(map[string][]byte{draft.target: data}, b.checkSyntax)
 	})

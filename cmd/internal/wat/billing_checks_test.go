@@ -56,7 +56,7 @@ func TestBillingChecksRecognitionAndCadence(t *testing.T) {
 		}
 	}
 	journal.WriteString("2022-09-30 Journal | Duplicate insurance\n    Expense:684.000:Insurance:General  $5\n    " + testInsuranceAsset + "  $-5\n")
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal.String()), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal.String()), 0600))
 	txs, err := b.transactions(b.Config.Journal)
 	require.NoError(t, err)
 	r, err := b.localReadiness(billingSpan{"2022-04-01", "2022-09-30"}, txs)
@@ -95,8 +95,8 @@ func TestBillingChecksExplainMonthEndOutsideCutoff(t *testing.T) {
     Liability:241.000:Treatment  $200.00
     Bank:131.200:Checking  $-200.00
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
-	txs, err := b.transactions(b.Config.ManualJournal)
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
+	txs, err := b.transactions(b.Config.fixtureManual())
 	require.NoError(t, err)
 	short := billingSpan{"2022-03-01", "2022-03-30"}
 	r, err := b.localReadiness(short, txs)
@@ -141,7 +141,7 @@ func TestBillingCheckSummarySeparatesUntaggedExpensesFromCoverageGaps(t *testing
     Expense:615.000:Utility  $200
     Bank:131.200:Checking  $-200
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	d := BillingDates{From: "2023-01-01", Through: "2023-03-31"}
 	report, err := b.BillingCheckSummary(context.Background(), d)
 	require.NoError(t, err)
@@ -149,8 +149,8 @@ func TestBillingCheckSummarySeparatesUntaggedExpensesFromCoverageGaps(t *testing
 	require.Contains(t, plain, "BLOCKED")
 	require.Contains(t, plain, "Covered: 2023-01")
 	require.Contains(t, plain, "No tagged charge: 2023-02, 2023-03", "a memo is not a month tag")
-	require.Contains(t, plain, "2023-03-30 $200.00 $275.00 By cutoff books/manual.journal:5")
-	require.Contains(t, plain, "2023-04-20 $200.00 $200.00 After cutoff books/manual.journal:10")
+	require.Contains(t, plain, "2023-03-30 $200.00 $275.00 By cutoff books/2021/manual.journal:5")
+	require.Contains(t, plain, "2023-04-20 $200.00 $200.00 After cutoff books/2021/manual.journal:10")
 	require.Contains(t, report, "service-month: YYYY-MM")
 	require.NotContains(t, report, "February service")
 	require.NotContains(t, report, "Yes |")
@@ -158,7 +158,7 @@ func TestBillingCheckSummarySeparatesUntaggedExpensesFromCoverageGaps(t *testing
 	require.NoError(t, err)
 	require.Contains(t, details, "February service")
 	require.Contains(t, details, "Yes | 2023-01 | Operator coverage")
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 }
 
 func TestBillingOperatorMixedChecks(t *testing.T) {
@@ -186,7 +186,7 @@ func TestBillingOperatorMixedChecks(t *testing.T) {
     Bank:131.200:Checking  $-81
 `
 	read := func(j string) *billingReadiness {
-		require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(j), 0600))
+		require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(j), 0600))
 		txs, err := b.transactions(b.Config.Journal)
 		require.NoError(t, err)
 		r, err := b.localReadiness(billingSpan{"2021-04-01", "2021-05-31"}, txs)
@@ -248,7 +248,7 @@ func TestBillingOperatorLinkedCheckIsNotAnAccrual(t *testing.T) {
     Expense:615.000:Utility  $12.34  ; service-month: 2021-03
     Liability:241.000:Treatment  $-12.34
 `, st.key(1), descriptionKey(st.Rows[1].Description))
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(tx), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(tx), 0600))
 	txs, err := b.transactions(b.Config.Journal)
 	require.NoError(t, err)
 	r, err := b.localReadiness(billingSpan{"2021-03-01", "2021-03-31"}, txs)
@@ -279,13 +279,16 @@ func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testin
 	require.NotContains(t, plan.journal, "Operator evidence (follow-up")
 	_, err = plan.apply(plan.token)
 	require.ErrorContains(t, err, "every billing check")
+	_, err = b.BillingClosePeriod(d, BillingOptions{MarginPercent: "0", Apply: true})
+	require.ErrorContains(t, err, "posting blocked")
+	require.NoFileExists(t, plan.snapshot.target)
 	export := filepath.Join(t.TempDir(), "out.journal")
 	_, err = b.BillingClosePeriod(d, BillingOptions{MarginPercent: "0", Output: export})
 	require.ErrorContains(t, err, "export blocked")
 	require.NoFileExists(t, export)
 	draft, _, err := plan.operatorAccrual("2021-03", "17.83", "Invoice reviewed")
 	require.NoError(t, err)
-	require.Empty(t, read(t, b.Config.ManualJournal))
+	require.Empty(t, read(t, b.Config.fixtureManual()))
 	_, err = draft.Save()
 	require.NoError(t, err)
 	_, _, err = plan.operatorAccrual("2021-03", "17.83", "again")
@@ -370,8 +373,8 @@ func TestBillingReadinessGatesPostingLocallyAndValidatesOptionalAdvice(t *testin
 	report, err = b.BillingReadiness(context.Background(), d, false)
 	require.NoError(t, err, "historical checks after posting")
 	require.NotContains(t, report, "AI")
-	changed := strings.ReplaceAll(read(t, b.Config.ManualJournal), "17.83", "18.01")
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(changed), 0600))
+	changed := strings.ReplaceAll(read(t, b.Config.fixtureManual()), "17.83", "18.01")
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(changed), 0600))
 	report, err = b.BillingReadiness(context.Background(), d, false)
 	require.NoError(t, err)
 	require.Contains(t, report, "$18.01")
@@ -389,20 +392,20 @@ func TestBillingPreviewLocatesUntaggedFollowupExpense(t *testing.T) {
     Expense:615.000:Utility  $200  ; service-month: 2021-04
     Expense:615.000:Utility  $200
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	p, err := b.previewBillingClose(BillingDates{Month: "2021-03"}, BillingOptions{MarginPercent: "0"})
 	require.NoError(t, err)
 	require.False(t, p.readiness.ready())
 	require.Equal(t, int64(16000), p.cost, "follow-up evidence stays outside the bill")
 	const finding = "2021-04-20  $200.00  After cutoff (not in bill)  Electric company"
-	const source = "books/manual.journal:5  |  posting 3"
+	const source = "books/2021/manual.journal:5  |  posting 3"
 	require.Contains(t, p.journal, "; Operator service month: "+finding)
 	require.Contains(t, p.journal, ";   Entry starts at "+source)
 	require.Contains(t, p.journal, ";   Expected one service-month: YYYY-MM on Expense:615.000:Utility")
 	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.closePeriodPreview(p, ui.menu, ui.menu) })
 	require.Contains(t, key(tcell.KeyRune, '4').text, finding)
 	require.Contains(t, key(tcell.KeyEnter, 0).text, source)
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 }
 
 func TestBillingChecksPageBlocksPost(t *testing.T) {
@@ -416,7 +419,7 @@ func TestBillingChecksPageBlocksPost(t *testing.T) {
 	require.NotContains(t, f.text, "Post reviewed charges")
 	f = key(tcell.KeyRune, 'd')
 	require.Contains(t, f.text, "Amount supported by invoice")
-	require.Empty(t, read(t, b.Config.ManualJournal))
+	require.Empty(t, read(t, b.Config.fixtureManual()))
 }
 
 func TestBillingOperatorAccrualWithSupplies(t *testing.T) {
@@ -427,7 +430,7 @@ func TestBillingOperatorAccrualWithSupplies(t *testing.T) {
     Expense:615.000:Utility  $160  ; service-month: 2021-04
     Liability:241.000:Treatment  $-200
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	txs, err := b.transactions(b.Config.Journal)
 	require.NoError(t, err)
 	r, err := b.localReadiness(billingSpan{"2021-04-01", "2021-05-01"}, txs)
@@ -453,7 +456,7 @@ func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
     Expense:615.000:Utility  $160  ; service-month: 2021-04
     Liability:241.000:Treatment  $-200
 `
-	require.NoError(t, os.WriteFile(b.Config.ManualJournal, []byte(journal), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	txs, err := b.transactions(b.Config.Journal)
 	require.NoError(t, err)
 	span := billingSpan{"2021-03-01", "2021-05-31"}
@@ -493,5 +496,5 @@ func TestBillingReadinessInspectBlockedSplit(t *testing.T) {
 	require.NotEqual(t, review, yes)
 	frame = key(tcell.KeyRune, 'p')
 	require.NotContains(t, frame.text, "Post reviewed charges", "viewing evidence cannot bypass the posting gate")
-	require.Equal(t, journal, read(t, b.Config.ManualJournal))
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
 }

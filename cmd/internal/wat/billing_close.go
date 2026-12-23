@@ -12,42 +12,14 @@ import (
 )
 
 func verifyBillingWorkspace(cfg Config) error {
-	expected := map[string][]byte{cfg.Journal: generatedMaster(cfg), cfg.LocalAccounts: generatedAccounts(cfg)}
-	if cfg.AccountRegistry {
-		expected[cfg.AccountPayees] = generatedAccountPayees(cfg)
+	state, err := readNonsymlinkFileState(cfg.Journal, "billing workspace")
+	if err != nil {
+		return err
 	}
-	if cfg.PayeeRegistry {
-		expected[cfg.Payees] = generatedPayees(cfg)
-	}
-	for path, content := range expected {
-		state, err := readNonsymlinkFileState(path, "billing workspace")
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(state.data, content) {
-			continue
-		}
-		if path == cfg.LocalAccounts && sameAccountDeclarations(state.data, content) {
-			continue
-		}
-		return fmt.Errorf("%s is stale; open Wat normally to refresh the workspace before reviewing billing", path)
+	if !bytes.Equal(state.data, generatedMaster(cfg)) {
+		return fmt.Errorf("%s is stale; run wat check to rebuild the generated master before retrying", cfg.Journal)
 	}
 	return nil
-}
-
-// Moving an account between the two config lists can reorder declarations
-// without changing the books. Read-only billing must not rewrite them.
-func sameAccountDeclarations(actual, expected []byte) bool {
-	const prefix = generatedHeader + "commodity $\n"
-	a, okA := strings.CutPrefix(string(actual), prefix)
-	b, okB := strings.CutPrefix(string(expected), prefix)
-	if !okA || !okB {
-		return false
-	}
-	lines := func(text string) []string {
-		return slices.Sorted(strings.SplitAfterSeq(text, "\n"))
-	}
-	return slices.Equal(lines(a), lines(b))
 }
 
 type billingRollforward struct {
@@ -128,6 +100,18 @@ func (b *Books) billingInputs(d BillingDates, closing bool) (billingSpan, []bill
 	return s, applied, txs, err
 }
 
+func billingPostingCents(postingType string, amounts []ledgerAmount) (int64, error) {
+	if postingType != "RegularPosting" {
+		return 0, fmt.Errorf("billing review requires regular postings")
+	}
+	for _, a := range amounts {
+		if presentJSON(a.Cost) || presentJSON(a.CostBasis) {
+			return 0, fmt.Errorf("commodity costs are not a USD billing basis")
+		}
+	}
+	return usdAmountsCents(amounts)
+}
+
 func billingTotals(s billingSpan, txs []journalTransaction) (*billingWorksheet, error) {
 	m := &billingWorksheet{billingSpan: s, expenses: map[string]billingRollforward{}, months: map[string]*monthlyExpenses{}, balances: map[string]billingRollforward{}}
 	for _, tx := range txs {
@@ -146,15 +130,7 @@ func billingTotals(s billingSpan, txs []journalTransaction) (*billingWorksheet, 
 			if date > m.last || (expense && date < m.first) {
 				continue
 			}
-			if p.Type != "RegularPosting" {
-				return nil, fmt.Errorf("%s %s: billing review requires regular postings", date, p.Account)
-			}
-			for _, a := range p.Amounts {
-				if presentJSON(a.Cost) || presentJSON(a.CostBasis) {
-					return nil, fmt.Errorf("%s %s: commodity costs are not a USD billing basis", date, p.Account)
-				}
-			}
-			n, err := usdAmountsCents(p.Amounts)
+			n, err := billingPostingCents(p.Type, p.Amounts)
 			if err != nil {
 				return nil, fmt.Errorf("%s %s: %w", date, p.Account, err)
 			}

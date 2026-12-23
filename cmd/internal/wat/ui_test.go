@@ -81,7 +81,77 @@ func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
 	frame = key(tcell.KeyEscape, 0)
 	require.Contains(t, frame.text, "UNSAVED")
 	require.Equal(t, "X", frame.value, "return to the same field, with the draft intact")
-	require.Empty(t, read(t, b.Config.ManualJournal))
+	require.Empty(t, read(t, b.Config.fixtureManual()))
+}
+
+func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
+	const journal = `2021-03-02 Missing vendor | Later
+    ; bank-description: abcdef1234567890
+    Expense:615.000:Utility  $8
+    Bank:131.200:Checking  $-8
+
+2021-03-01 Missing vendor|Earlier
+    Expense:615.000:Utility  $12
+    Bank:131.200:Checking  $-12
+
+2021-03-03 Another name
+    Expense:615.000:Utility  $7
+    Bank:131.200:Checking  $-7
+
+2021-03-04 POWER ONLINE | Known alias
+    Expense:615.000:Utility  $7
+    Bank:131.200:Checking  $-7
+`
+	b, _ := fixture(t, journal)
+	b = enableTestPayees(t, b)
+	_, _, err := b.AddPayeeAlias("Electric company", "POWER ONLINE")
+	require.NoError(t, err)
+	before, err := b.snapshot()
+	require.NoError(t, err)
+	var app *tview.Application
+	_, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.menu()
+	})
+	frame := key(tcell.KeyRune, '4')
+	require.Contains(t, frame.text, "Undeclared payees (2)")
+	require.Contains(t, frame.text, "payees.yaml")
+	require.Contains(t, frame.text, "Another name")
+	require.Contains(t, frame.text, "D hledger error")
+	require.NotContains(t, frame.text, "bank-description")
+	require.NotContains(t, frame.text, "POWER ONLINE")
+	table := app.GetFocus().(*tview.Table)
+	require.Equal(t, "Missing vendor", table.GetCell(2, 0).Text)
+	require.Equal(t, "2", table.GetCell(2, 1).Text)
+	require.Equal(t, "2021-03-01  books/2021/manual.journal:6", table.GetCell(2, 2).Text)
+	key(tcell.KeyDown, 0)
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "2021-03-01  books/2021/manual.journal:6")
+	require.Contains(t, frame.text, "2021-03-02  books/2021/manual.journal:1")
+	key(tcell.KeyEscape, 0)
+	frame = key(tcell.KeyRune, 'd')
+	require.Contains(t, frame.text, "hledger check --strict payees")
+	require.Contains(t, frame.text, "has not been declared")
+	key(tcell.KeyEscape, 0)
+	row, _ := table.GetSelection()
+	require.Equal(t, 2, row)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statements")
+	after, err := b.snapshot()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestCheckBooksOtherFailureScrolls(t *testing.T) {
+	b, _ := fixture(t, "2021-01-01 Deposit | Invalid\n    Expense:615.000:Utility  $1\n    Bank:131.200:Checking  $-1\n")
+	var app *tview.Application
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.checkBooks()
+	})
+	require.IsType(t, (*tview.TextView)(nil), app.GetFocus())
+	require.Contains(t, frame.text, "Deposit transaction must not contain Expense postings")
+	require.Contains(t, frame.text, "PgUp/PgDn Scroll")
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statements")
 }
 
 func TestProgressScreenFramesStatusBetweenBannerAndControls(t *testing.T) {
@@ -199,7 +269,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	require.Equal(t, "Date (YYYY-MM-DD)", frame.focus)
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "date must be")
-	require.Equal(t, "; original text\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, "; original text\n", read(t, books.Config.fixtureManual()))
 	key(tcell.KeyEnter, 0)
 	frame = key(tcell.KeyBacktab, 0)
 	require.Equal(t, "Back (Esc)", frame.focus)
@@ -264,14 +334,14 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	require.Equal(t, "Save (F2)", frame.focus)
 	require.Contains(t, frame.text, "Balance: $0.00 | Balanced")
 	require.Contains(t, frame.text, "Back (Esc)")
-	require.Equal(t, "; original text\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, "; original text\n", read(t, books.Config.fixtureManual()))
 	frame = key(tcell.KeyF4, 0)
 	require.Contains(t, frame.text, "Edited power")
 	require.Contains(t, frame.text, "$-15.00")
-	require.Equal(t, "; original text\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, "; original text\n", read(t, books.Config.fixtureManual()))
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
-	saved := read(t, books.Config.ManualJournal)
+	saved := read(t, books.Config.fixtureManual())
 	require.Contains(t, saved, "2021-04-05 Electric company | Edited power")
 	require.Contains(t, saved, "Expense:615.000:Utility  $15.00")
 	require.Contains(t, saved, "Bank:131.200:Checking  $-15.00")
@@ -295,7 +365,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	require.Equal(t, "Save (F2)", frame.focus, "Save must immediately follow the final field when revising")
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
-	saved = read(t, books.Config.ManualJournal)
+	saved = read(t, books.Config.fixtureManual())
 	require.Contains(t, saved, "; reference: check-8")
 	require.Equal(t, 1, strings.Count(saved, "; id:"))
 	frame = key(tcell.KeyEnter, 0)
@@ -305,10 +375,10 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	typeText("UNSAVED")
 	frame = key(tcell.KeyEscape, 0)
 	require.Contains(t, frame.text, "Press Esc again to discard")
-	require.Equal(t, saved, read(t, books.Config.ManualJournal))
+	require.Equal(t, saved, read(t, books.Config.fixtureManual()))
 	frame = key(tcell.KeyEscape, 0)
 	require.Contains(t, frame.text, "Review / revise journal")
-	require.Equal(t, saved, read(t, books.Config.ManualJournal), "cancelling a revision must preserve the saved entry")
+	require.Equal(t, saved, read(t, books.Config.fixtureManual()), "cancelling a revision must preserve the saved entry")
 	key(tcell.KeyEscape, 0)
 	key(tcell.KeyRune, '5')
 	key(tcell.KeyTab, 0)
@@ -323,7 +393,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	require.Contains(t, frame.text, "Discard this unsaved transaction")
 	frame = key(tcell.KeyEscape, 0)
 	require.Contains(t, frame.text, "Water Accounting Terminal")
-	require.Equal(t, saved, read(t, books.Config.ManualJournal))
+	require.Equal(t, saved, read(t, books.Config.fixtureManual()))
 	key(tcell.KeyRune, '5')
 	for _, value := range []string{
 		"2021-04-06", "Electric company", "Direct save", "", "",
@@ -334,7 +404,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	}
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
-	require.Contains(t, read(t, books.Config.ManualJournal), "2021-04-06 Electric company | Direct save")
+	require.Contains(t, read(t, books.Config.fixtureManual()), "2021-04-06 Electric company | Direct save")
 	key(tcell.KeyEnter, 0)
 	app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone))
 	select {
@@ -474,6 +544,8 @@ func TestEntryGridCompletionAndNavigation(t *testing.T) {
 	savings := "Asset:131.300:Savings"
 	payee := "City [red] Water"
 	draft := &Draft{
+		books:    &Books{},
+		payees:   []string{payee},
 		accounts: []string{bank, savings, "Expense:615.000:Utility"},
 		history:  completionHistory{payees: []string{payee}, descriptions: []string{"Power bill"}},
 	}

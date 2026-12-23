@@ -210,10 +210,10 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 		return "", err
 	}
 	if !slices.Contains(payees, "Journal") {
-		return "", fmt.Errorf("declare the Journal payee before applying a billing cutoff")
+		return "", fmt.Errorf("generated master is missing the built-in Journal label; restart Wat")
 	}
 	data := snapshot.proposedText(text)
-	backup, _, err := saveSingleFile(snapshot.target, snapshot.files[snapshot.target], data, snapshot.unchanged, func() error {
+	backup, _, err := snapshot.saveJournal(data, func() error {
 		return snapshot.withProposedBooks(map[string][]byte{snapshot.target: data}, func(journal string) error {
 			if err := b.checkSyntax(journal); err != nil {
 				return err
@@ -222,7 +222,7 @@ func (b *Books) applyBilling(snapshot *Draft, s billingSpan, text string) (strin
 			if err != nil {
 				return err
 			}
-			spans, err := appliedBillingSpans(txs, b.Config.EvidenceVersion)
+			spans, _, err := b.billingRecords(txs)
 			if err != nil {
 				return err
 			}

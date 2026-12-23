@@ -17,7 +17,7 @@ func (ui *terminal) spreadPosting(id string, number int, back, afterSave func())
 	}
 	if number > 0 {
 		if number > len(s.tx.Postings) {
-			ui.message(" Source changed ", "Reopen the saved payment and select its posting again.", afterSave)
+			ui.message(" Source changed ", "Reopen the saved entry and select its posting again.", afterSave)
 			return
 		}
 		ui.spreadForm(s, number, back, afterSave)
@@ -40,12 +40,12 @@ func (ui *terminal) spreadPosting(id string, number int, back, afterSave func())
 		}
 	}
 	if list.GetItemCount() == 0 {
-		ui.message(" Spread posting ", "This payment has no supported asset debit.", back)
+		ui.message(" Spread posting ", "This entry has no supported asset debit.", back)
 		return
 	}
-	list.ShowSecondaryText(false).SetBorder(true).SetTitle(" Select the asset posting (not the whole payment) ")
+	list.ShowSecondaryText(false).SetBorder(true).SetTitle(" Select the asset posting (not the whole entry) ")
 	list.SetDoneFunc(back)
-	ui.screen("Spread payment posting", list, "Enter Choose | Esc Back")
+	ui.screen("Spread prepaid posting", list, "Enter Choose | Esc Back")
 }
 
 func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave func()) {
@@ -55,10 +55,10 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		return
 	}
 	form := themedForm().SetItemPadding(0).SetCancelFunc(back)
-	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Recognition schedule - no change to the original payment ")
+	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Recognition schedule - no new bank payment ")
 	coverage := themedInputField().SetFieldWidth(10)
 	form.AddFormItem(coverage)
-	if r.months == 6 {
+	if r.isPlantTax() {
 		half := "H1"
 		if s.tx.Date[5:7] > "06" {
 			half = "H2"
@@ -98,7 +98,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 			ui.message(" Schedule not confirmed ", err.Error(), afterSave)
 			return
 		}
-		ui.message(" Schedule applied ", "Monthly entries saved to the manual journal.\nRecovery copy: "+backup, afterSave)
+		ui.message(" Schedule applied ", "Monthly entries saved to "+plan.snapshot.target+".\nRecovery copy: "+backup, afterSave)
 	})
 	apply := form.GetButton(1)
 	ack.SetChangedFunc(func(yes bool) { apply.SetDisabled(!yes) })
@@ -144,16 +144,20 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 }
 
 func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
-	expense, prepaid := "Insurance", "Prepaid insurance"
-	if r.liability != "" {
-		expense, prepaid = "Plant property tax", "Prepaid tax"
+	expense, prepaid, payable := "Insurance", "Prepaid insurance", "Insurance payable"
+	if r.isPlantTax() {
+		expense, prepaid, payable = "Plant property tax", "Prepaid tax", "Taxes payable"
 	}
 	var out strings.Builder
 	if p.existing {
 		out.WriteString("Already recorded; no new entries.\n\n")
 	}
-	fmt.Fprintf(&out, "%s  |  %s from the %s payment\nCoverage: %s to %s (%d months)\n",
+	fmt.Fprintf(&out, "%s  |  %s from the %s entry\nCoverage: %s to %s (%d months)\n",
 		expense, closeUSD(p.cents), p.source.Date, p.span.first, p.span.last, r.months)
+	if p.marker.number != 0 {
+		fmt.Fprintf(&out, "Apply marks the prepaid posting in %s and posts the schedule. F4 shows the marker.\n",
+			p.snapshot.books.transactionLocation(p.source))
+	}
 	if p.warnings {
 		out.WriteString("\n" + p.warningText)
 	}
@@ -164,13 +168,13 @@ func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
 		}
 		credit := prepaid
 		if line.credit == r.liability {
-			credit = "Taxes payable"
+			credit = payable
 		}
 		fmt.Fprintf(&out, "%-10s  %13s  %s\n", line.date, formatCents(line.cents), credit)
 	}
 	for _, line := range p.lines {
 		if line.debit == r.liability {
-			fmt.Fprintf(&out, "\nPayable clearing (not an expense)\n%s  %s\nDebit taxes payable; credit prepaid tax.\n", line.date, closeUSD(line.cents))
+			fmt.Fprintf(&out, "\nPayable clearing (not an expense)\n%s  %s\nDebit %s; credit %s.\n", line.date, closeUSD(line.cents), strings.ToLower(payable), strings.ToLower(prepaid))
 		}
 	}
 	return out.String()

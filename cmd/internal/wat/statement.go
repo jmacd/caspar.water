@@ -951,7 +951,7 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			}
 		}
 		choices := make(map[string]bool)
-		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && !genericStatementDeposit(b.canonicalDescription(row.Description))
+		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && statementAccountHasIdentity(b.canonicalDescription(row.Description))
 		for _, tx := range transactions {
 			for _, name := range []string{"bank-row", "bank-description"} {
 				count := 0
@@ -1084,7 +1084,11 @@ func (b *Books) StatementDraft(s *Statement, index int) (*Draft, Entry, error) {
 	if !ok {
 		return nil, Entry{}, fmt.Errorf("statement bank account is no longer configured: %s", s.BankAccount)
 	}
-	draft, err := b.newDraft(bank.Journal)
+	date := s.Rows[index].Date
+	if !validServiceDate(date) {
+		return nil, Entry{}, fmt.Errorf("invalid statement booking date %q", date)
+	}
+	draft, err := b.newDraft(b.Config.journalAt(bankJournalFilename(bank.Account), date))
 	if err != nil {
 		return nil, Entry{}, err
 	}

@@ -67,10 +67,10 @@ func (c Config) validateBillingChecks() error {
 	if !validPayeeName(o.Payee) || (o.Coverage != "" && !validRegistryText(o.Coverage)) || (o.Settlement != "" && !validRegistryText(o.Settlement)) || o.FollowupDays < 0 || o.FollowupDays > 366 {
 		return fmt.Errorf("billing_checks.operator requires a payee, followup_days between 0 and 366, and single-line conditions if supplied")
 	}
-	if !strings.HasPrefix(o.Expense, "Expense:") || !slices.Contains(c.BillableExpenses, o.Expense) || !strings.HasPrefix(o.Payable, "Liability:") || !slices.Contains(c.Accounts, o.Payable) {
+	if !strings.HasPrefix(o.Expense, "Expense:") || !slices.Contains(c.BillableExpenses, o.Expense) || !strings.HasPrefix(o.Payable, "Liability:") || !slices.Contains(c.LedgerAccounts, o.Payable) {
 		return fmt.Errorf("billing_checks.operator: expected a declared billable expense and payable liability")
 	}
-	if o.OwnerPaid != "" && (!strings.HasPrefix(o.OwnerPaid, "Equity:") || !slices.Contains(c.Accounts, o.OwnerPaid)) {
+	if o.OwnerPaid != "" && (!strings.HasPrefix(o.OwnerPaid, "Equity:") || !slices.Contains(c.LedgerAccounts, o.OwnerPaid)) {
 		return fmt.Errorf("billing_checks.operator.owner_paid must name a declared equity account")
 	}
 	return nil

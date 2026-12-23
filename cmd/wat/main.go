@@ -45,12 +45,12 @@ func command() *cobra.Command {
 					return err
 				}
 			}
-			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" ||
+			if cmd.Name() == "config-path" || cmd.Name() == "reopen-reconciliation" || cmd.Name() == "recognition-markers" ||
 				(cmd.Name() == "init" && (cmd.Parent().Name() == "account" || cmd.Parent().Name() == "payee")) {
 				return nil
 			}
 			accountHistory := cmd.Name() == "history" && cmd.Parent() != nil && cmd.Parent().Name() == "account"
-			if accountHistory || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
+			if accountHistory || cmd.Name() == "final-assessment" || cmd.Name() == "spread" || cmd.Name() == "browse" || cmd.Name() == "uncollected" || (cmd.Parent() != nil && cmd.Parent().Name() == "billing") {
 				books, err = wat.OpenPrepared(cfg)
 			} else {
 				books, err = wat.Open(cfg)
@@ -164,18 +164,21 @@ func command() *cobra.Command {
 			return nil
 		},
 	})
-	root.AddCommand(&cobra.Command{
+	var checkDetails bool
+	check := &cobra.Command{
 		Use:   "check",
 		Short: "Validate books, declared payees, and posting account depth",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := books.Check(); err != nil {
+			if err := books.CheckReport(cmd.OutOrStdout(), checkDetails); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks (not a reconciliation or completeness check).")
+			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks.")
 			return nil
 		},
-	}, &cobra.Command{
+	}
+	check.Flags().BoolVar(&checkDetails, "details", false, "show every undeclared payee location and the original hledger diagnostic")
+	root.AddCommand(check, &cobra.Command{
 		Use:   "accounts",
 		Short: "List local posting accounts and CPUC titles",
 		Args:  cobra.NoArgs,
@@ -292,14 +295,13 @@ func command() *cobra.Command {
 		panic(err)
 	}
 	root.AddCommand(quickBooks)
-	var number int
-	var coverage, method, token string
-	var acknowledge bool
+	var prepaidAccount, coverage, method string
+	var apply, acknowledge bool
 	spread := &cobra.Command{
 		Use: "spread TRANSACTION-ID", Args: cobra.ExactArgs(1),
 		Short: "Preview monthly recognition for one saved plant-tax or prepaid insurance posting",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			text, err := books.SpreadPosting(args[0], number, coverage, method, token, acknowledge)
+			text, err := books.SpreadPosting(args[0], prepaidAccount, coverage, method, apply, acknowledge)
 			if err != nil {
 				return err
 			}
@@ -307,13 +309,26 @@ func command() *cobra.Command {
 			return err
 		},
 	}
-	spread.Flags().IntVar(&number, "posting", 0, "source posting number (first row is 1)")
+	spread.Flags().StringVar(&prepaidAccount, "account", "", "exact full account name of the prepaid debit in this transaction")
 	spread.Flags().StringVar(&coverage, "coverage", "", "tax YYYY-H1/H2 or insurance policy's first month YYYY-MM")
-	spread.Flags().StringVar(&method, "method", "", "override the automatic accounting method (property tax: accrual; prepaid insurance: asset)")
-	spread.Flags().StringVar(&token, "apply", "", "apply the exact preview with this review token")
+	spread.Flags().StringVar(&method, "method", "", "recognition method (accrual for bank-paid plant tax and insurance months ending before funding)")
+	spread.Flags().BoolVar(&apply, "apply", false, "save the schedule using the current books instead of previewing it")
 	spread.Flags().BoolVar(&acknowledge, "acknowledge", false, "confirm reviewed warnings when applying")
-	mustRequireFlags(spread, "posting")
+	mustRequireFlags(spread, "account")
 	root.AddCommand(spread)
+	root.AddCommand(&cobra.Command{
+		Use:   "recognition-markers",
+		Short: "Show where to add prepaid posting locks or replace numbered locks without writing files",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			text, err := wat.RecognitionMarkers(cfg)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
+			return err
+		},
+	})
 	root.AddCommand(billingCommand(func() *wat.Books { return books }))
 	root.AddCommand(registryCommands(func() *wat.Books { return books }, func() wat.Config { return cfg })...)
 	return root

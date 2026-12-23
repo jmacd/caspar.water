@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -146,13 +147,7 @@ func (ui *terminal) menu() {
 	list.AddItem("Bank statements", "Extract one pending inbox PDF or reopen a statement", '1', ui.bankStatements).
 		AddItem("Review / revise journal", "Browse entries; revise entries in the working journal", '2', ui.journalEntries).
 		AddItem("Reports", "Trial balance, balance sheet, income statement", '3', ui.reports).
-		AddItem("Check books", "Run hledger strict/payee validation and CPUC account-mapping checks", '4', func() {
-			if err := ui.books.Check(); err != nil {
-				ui.message(" Check failed ", err.Error(), ui.menu)
-				return
-			}
-			ui.message(" Check books ", "The books pass hledger strict/payee checks and CPUC account-mapping checks.\nThis does not establish bank reconciliation or completeness.", ui.menu)
-		}).
+		AddItem("Check books", "Run hledger strict/payee validation and CPUC account-mapping checks", '4', ui.checkBooks).
 		AddItem("Record a transaction", "Balanced postings with a live balance", '5', ui.entry).
 		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
 		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).
@@ -270,6 +265,15 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		}
 		save := func() {
 			_, err := draft.Preview(entry)
+			var unknown *undeclaredPayee
+			if errors.As(err, &unknown) {
+				focus = 1
+				ui.resolvePayee(draft, unknown.name, func(name string) {
+					entry.Payee = name
+					showForm()
+				}, showForm)
+				return
+			}
 			if err != nil {
 				ui.message(" Cannot save ", err.Error(), showForm)
 				return
@@ -431,8 +435,28 @@ func (ui *terminal) edit(draft *Draft, initial string, back func()) {
 	if !ui.app.Suspend(func() { text, err = ui.books.editText(initial) }) {
 		err = fmt.Errorf("could not suspend the terminal to open the editor")
 	}
+	ui.editedText(draft, text, err, back)
+}
+
+func (ui *terminal) editedText(draft *Draft, text string, err error, back func()) {
 	if err == nil {
 		err = draft.PreviewText(text)
+	}
+	var unknown *undeclaredPayee
+	if errors.As(err, &unknown) {
+		reopen := func() { ui.edit(draft, text, back) }
+		ui.resolvePayee(draft, unknown.name, func(name string) {
+			if name != unknown.name {
+				updated, ok := replaceEditedPayee(text, unknown.name, name)
+				if !ok {
+					ui.message(" Edit payee ", "Cannot safely replace the payee in this header. Set it to "+name+" in the editor.", reopen)
+					return
+				}
+				text = updated
+			}
+			ui.editedText(draft, text, nil, back)
+		}, reopen)
+		return
 	}
 	if err != nil {
 		modal := themedModal().

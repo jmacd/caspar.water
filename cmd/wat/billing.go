@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -63,7 +64,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	review.Flags().BoolVar(&plain, "plain", false, "print the worksheet instead of browsing it (automatic when piped)")
 	var opt wat.BillingOptions
 	closeMonth := &cobra.Command{
-		Use: "close [YYYY-MM]", Short: "Preview assessments; --apply TOKEN records the reviewed batch and cutoff", Args: cobra.MaximumNArgs(1),
+		Use: "close [YYYY-MM]", Short: "Preview assessments; --apply records the batch and cutoff", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("policy") && opt.Policy == "" {
 				return fmt.Errorf("--policy requires a billing-policy YAML file")
@@ -87,7 +88,7 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 	f.StringVar(&opt.Policy, "policy", "", policyHelp)
 	f.StringVar(&opt.MarginPercent, "margin-percent", "", "markup on billable costs, e.g. 5.25 for 5.25%")
 	f.StringVarP(&opt.Output, "output", "o", "", "new .journal outside the workspace (default: preview on stdout)")
-	f.StringVar(&opt.Apply, "apply", "", "apply the exact preview by its review token (writes the manual journal)")
+	f.BoolVar(&opt.Apply, "apply", false, "record assessments and cutoff using the current books instead of previewing them")
 	var kd wat.BillingDates
 	var ai, details bool
 	checks := &cobra.Command{Use: "checks [YYYY-MM]", Short: "Inspect readiness for any period, including an already posted bill", Args: cobra.MaximumNArgs(1),
@@ -117,6 +118,27 @@ func billingCommand(getBooks func() *wat.Books) *cobra.Command {
 		cmd.Flags().StringVar(&dates.Through, "through", "", "last included day, YYYY-MM-DD")
 	}
 	mustRequireFlags(closeMonth, "margin-percent")
-	root.AddCommand(review, closeMonth, checks)
+	var accounts []string
+	var statements bool
+	costs := &cobra.Command{
+		Use: "costs", Short: "Export monthly billable costs for closed periods as JSON, by formal CPUC account",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			books := getBooks()
+			export := books.BillingCosts
+			if statements {
+				export = books.FinancialReport
+			}
+			report, err := export(accounts)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+		},
+	}
+	costs.Flags().StringSliceVar(&accounts, "accounts", nil, "allow only these CPUC expense numbers (comma-separated)")
+	costs.Flags().BoolVar(&statements, "statements", false, "also include full aggregate profit and loss and balance sheets for local review")
+	mustRequireFlags(costs, "accounts")
+	root.AddCommand(review, closeMonth, checks, costs)
 	return root
 }

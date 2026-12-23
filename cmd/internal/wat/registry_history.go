@@ -12,7 +12,7 @@ type customerPosting struct {
 	tx                        journalTransaction
 	service, connection, role string
 	change, balance           int64
-	location                  string
+	location, postingAccount  string
 }
 
 type customerHistory struct {
@@ -72,6 +72,12 @@ func (b *Books) customerHistory(selector, from, asOf string) (*customerHistory, 
 	if err != nil {
 		return nil, err
 	}
+	return b.accountActivity(registry, account, registry.Services, from, asOf)
+}
+
+// Customer history combines services by role. A statement supplies just one
+// service so its opening and running balances never include another connection.
+func (b *Books) accountActivity(registry AccountRegistry, account Account, services []Service, from, asOf string) (*customerHistory, error) {
 	files, err := b.snapshot()
 	if err != nil {
 		return nil, err
@@ -99,7 +105,7 @@ func (b *Books) customerHistory(selector, from, asOf string) (*customerHistory, 
 		service, connection string
 	}
 	var roles []ownedRole
-	for _, s := range registry.Services {
+	for _, s := range services {
 		if s.Account != account.ID {
 			continue
 		}
@@ -141,7 +147,7 @@ func (b *Books) customerHistory(selector, from, asOf string) (*customerHistory, 
 					return nil, err
 				}
 				h.rows = append(h.rows, customerPosting{
-					tx: tx, service: role.service, connection: role.connection, role: role.name,
+					tx: tx, service: role.service, connection: role.connection, role: role.name, postingAccount: p.Account,
 					change: change, balance: balance, location: fmt.Sprintf("%s:%d", filepath.ToSlash(rel), tx.Source[0].Line),
 				})
 				break

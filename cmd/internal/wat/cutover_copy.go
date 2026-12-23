@@ -128,11 +128,11 @@ func (p *evidenceCandidate) checkParsedCopy(b *Books) error {
 	for i, want := range p.txs {
 		actual := got[i]
 		want.Source, actual.Source = nil, nil
-		if transactionTag(want, "billing-close") != "" || transactionTag(want, "recognition-source") != "" {
+		if len(p.evidence[transactionTag(want, "id")]) != 0 {
 			// Only these records have standalone evidence comments replaced.
 			want.Comment, actual.Comment = "", ""
 			isEvidence := func(t [2]string) bool {
-				return t[0] == "recognition-digest" || t[0] == "recognition-evidence-version" || t[0] == "billing-expenses" || t[0] == "billing-evidence-version" || strings.HasPrefix(t[0], "billing-expense-")
+				return strings.HasPrefix(t[0], recognitionLockPrefix) || t[0] == "recognition-digest" || t[0] == "recognition-evidence-version" || t[0] == "billing-expenses" || t[0] == "billing-evidence-version" || strings.HasPrefix(t[0], "billing-expense-")
 			}
 			id := transactionTag(want, "id")
 			var parsed [][2]string
@@ -141,6 +141,12 @@ func (p *evidenceCandidate) checkParsedCopy(b *Books) error {
 					parsed = append(parsed, tag)
 				}
 			}
+			for j := range actual.Postings {
+				if value := postingLock(actual, j+1); value != "" {
+					parsed = append(parsed, [2]string{recognitionLock, value})
+				}
+			}
+			actual = withoutPostingLocks(actual)
 			if !slices.Equal(parsed, p.evidence[id]) {
 				return fmt.Errorf("candidate evidence for %s did not round-trip", id)
 			}
@@ -149,27 +155,6 @@ func (p *evidenceCandidate) checkParsedCopy(b *Books) error {
 		}
 		if !reflect.DeepEqual(want, actual) {
 			return fmt.Errorf("candidate transaction %d (%s %s) differs from baseline", i+1, want.Date, transactionTag(want, "id"))
-		}
-	}
-	if len(p.sources) > 0 {
-		expected, err := b.transactions(filepath.Join(b.Config.root, recognitionSourcesFile))
-		if err != nil {
-			return err
-		}
-		if len(expected) != len(p.sources) {
-			return fmt.Errorf("unexpected number of recognition payment sources")
-		}
-		byID := map[string]journalTransaction{}
-		for _, tx := range expected {
-			tx.Source = nil
-			byID[transactionTag(tx, "id")] = tx
-		}
-		for _, tx := range p.sources {
-			id := transactionTag(tx, "id")
-			tx.Source = nil
-			if !reflect.DeepEqual(tx, byID[id]) {
-				return fmt.Errorf("recognition evidence for source %s did not round-trip", id)
-			}
 		}
 	}
 	return nil
@@ -268,8 +253,7 @@ func (b *Books) ReviewEvidenceCopy(destination string, create bool) (string, err
 	// Relocate only read paths used by hledger for independent verification.
 	copyBooks := *b
 	copyBooks.Config.root = dest
-	copyBooks.Config.Journal = filepath.Join(dest, booksDirectory, masterJournal)
-	copyBooks.Config.LocalAccounts = filepath.Join(dest, booksDirectory, accountsJournal)
+	copyBooks.Config.Journal = filepath.Join(dest, generatedDirectory, masterJournal)
 	want := maps.Clone(baseline)
 	for _, rel := range slices.Sorted(maps.Keys(p.changes)) {
 		data := p.changes[rel]
@@ -315,11 +299,5 @@ func (b *Books) ReviewEvidenceCopy(destination string, create bool) (string, err
 	if err := compareManifest(baseline, again); err != nil {
 		return "", fmt.Errorf("source changed during review: %w", err)
 	}
-	if create && len(p.sources) > 0 {
-		// Intent-to-add makes the *new* evidence visible in ordinary git diff.
-		if _, err := cutoverGit(dest, "add", "--intent-to-add", "--", recognitionSourcesFile); err != nil {
-			return "", err
-		}
-	}
-	return fmt.Sprintf("Verified review copy: %s\nBaseline: %s\n%d transactions preserved; %d cutoff(s), %d expense rows; %d recognition schedule(s), %d entries, %d source payment(s).\nReview only: do not replace the live books with this copy.\n", dest, head, len(p.txs), p.cutoffs, p.rows, p.schedules, p.lines, len(p.sources)), nil
+	return fmt.Sprintf("Verified review copy: %s\nBaseline: %s\n%d transactions preserved; %d cutoff(s), %d expense rows; %d recognition schedule(s), %d entries, %d source payment(s).\nReview only: do not replace the live books with this copy.\n", dest, head, len(p.txs), p.cutoffs, p.rows, p.schedules, p.lines, p.sourceCount), nil
 }

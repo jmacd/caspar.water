@@ -35,14 +35,14 @@ func fixture(t *testing.T, journal string) (*Books, string) {
 		t.Skip("hledger integration tests require hledger on PATH")
 	}
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, "books"), 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "books", "2021"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
 	for name, text := range map[string]string{
 		"wat.yaml": `version: 3
 name: Test Water
 chart_defs:
   - reference/cpuc-u39w.yaml
-accounts:
+ledger_accounts:
   - Equity:218.000:Owner
   - Expense:615.000:Utility
   - Income:421.000:Misc
@@ -54,7 +54,8 @@ bank_accounts:
 payee Electric company
 payee Journal
 `,
-		"books/manual.journal": journal,
+		"books/2021/manual.journal":        journal,
+		"books/2021/bank-checking.journal": "",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
 	}
@@ -80,22 +81,34 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
+func (cfg Config) fixtureManual() string {
+	return filepath.Join(cfg.booksDir(), "2021", manualJournal)
+}
+
 func bankJournal(t *testing.T, books *Books, account string) string {
 	t.Helper()
 	bank, ok := books.Config.bankAccount(account)
 	require.True(t, ok, "bank account must be configured")
-	return bank.Journal
+	return filepath.Join(books.Config.booksDir(), "2021", bankJournalFilename(bank.Account))
 }
 
 func addBankAccount(t *testing.T, books *Books, account string) BankAccountConfig {
 	t.Helper()
-	bank := BankAccountConfig{
-		Account: account,
-		Journal: filepath.Join(books.Config.root, booksDirectory, bankJournalFilename(account)),
-	}
+	bank := BankAccountConfig{Account: account}
 	books.Config.BankAccounts = append(books.Config.BankAccounts, bank)
 	require.NoError(t, prepareWorkspace(books.Config))
 	return bank
+}
+
+func TestConfigRejectsOldAccountsKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wat.yaml")
+	for _, extra := range []string{"", "ledger_accounts: [Equity:218.000:Owner]\n"} {
+		text := "version: 3\nname: Water\naccounts: [Expense:615.000:Electricity]\n" + extra
+		require.NoError(t, os.WriteFile(path, []byte(text), 0600))
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "rename the top-level accounts key to ledger_accounts")
+		require.Equal(t, text, read(t, path))
+	}
 }
 
 func TestConfig(t *testing.T) {
@@ -115,8 +128,9 @@ func TestConfig(t *testing.T) {
 		{name: "escaping chart", yaml: base + "chart_defs:\n  - ../chart.journal\n"},
 		{name: "empty charts", yaml: base + "chart_defs: []\n"},
 		{name: "duplicate chart", yaml: base + "chart_defs:\n  - reference/chart.yaml\n  - reference/./chart.yaml\n"},
-		{name: "chart conflicts with manual journal", yaml: base + "chart_defs:\n  - books/manual.journal\n"},
-		{name: "ordinary account", yaml: base + "accounts:\n  - Expense:615.000:Electricity\n", valid: true},
+		{name: "chart conflicts with manual journal", yaml: base + "chart_defs:\n  - books/2021/manual.journal\n"},
+		{name: "chart conflicts with capital journal", yaml: base + "chart_defs:\n  - books/2021/capital.journal\n"},
+		{name: "ordinary account", yaml: base + "ledger_accounts:\n  - Expense:615.000:Electricity\n", valid: true},
 		{name: "unknown", yaml: base + "typo: true\n"},
 		{name: "obsolete path", yaml: base + "journal: books/books.journal\n"},
 		{name: "bank account", yaml: base + "bank_accounts:\n  - Bank:131.200:SBMC:1234\n", valid: true},
@@ -135,9 +149,13 @@ func TestConfig(t *testing.T) {
 		{name: "blank transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: ' '\n"},
 		{name: "duplicate transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: First\n    - payee: Feiner Fixings\n      prompt: Second\n"},
 		{name: "oversized transaction prompt", yaml: base + "statement:\n  transaction_prompts:\n    - payee: Feiner Fixings\n      prompt: " + strings.Repeat("x", maxStatementTransactionPromptLength+1) + "\n"},
-		{name: "duplicate account", yaml: base + "accounts:\n  - Expense:615.000:Electricity\n  - Expense:615.000:Electricity\n"},
+		{name: "duplicate account", yaml: base + "ledger_accounts:\n  - Expense:615.000:Electricity\n  - Expense:615.000:Electricity\n"},
 		{name: "billable list alone", yaml: base + "billable_expenses: [Expense:615.000:Electricity]\n", valid: true},
-		{name: "duplicate across account lists", yaml: base + "accounts: [Expense:615.000:Electricity]\nbillable_expenses: [Expense:615.000:Electricity]\n"},
+		{name: "empty classes", yaml: base + "account_registry: true\nbilling_classes: {}\n"},
+		{name: "classes without registry", yaml: base + "billing_classes: {normal: Income:460.100:Service}\n"},
+		{name: "non-water revenue", yaml: base + "account_registry: true\nbilling_classes: {normal: Income:421.000:Other}\n"},
+		{name: "competing revenue settings", yaml: base + "account_registry: true\nbilling_classes: {normal: Income:460.100:Service}\nbilling: {revenue_account: Income:460.100:Service}\n"},
+		{name: "duplicate across account lists", yaml: base + "ledger_accounts: [Expense:615.000:Electricity]\nbillable_expenses: [Expense:615.000:Electricity]\n"},
 		{name: "duplicate billable", yaml: base + "billable_expenses: [Expense:615.000:Electricity, Expense:615.000:Electricity]\n"},
 		{name: "billable asset", yaml: base + "billable_expenses: [Asset:174.001:Prepaid:Insurance]\n"},
 		{name: "billable pattern", yaml: base + "billable_expenses: ['Expense:615.000:*']\n"},
@@ -152,8 +170,8 @@ func TestConfig(t *testing.T) {
 		{name: "multiline bank account", yaml: base + "bank_accounts:\n  - \"Bank:131.200:Checking\\nEquity:218.000:Owner\"\n"},
 		{name: "virtual bank account", yaml: base + "bank_accounts:\n  - '[Bank:131.200:Checking]'\n"},
 		{name: "bank mapping object", yaml: base + "bank_accounts:\n  - account: Bank:131.200:Checking\n"},
-		{name: "bank in ordinary accounts", yaml: base + "accounts:\n  - Bank:131.200:Checking\n"},
-		{name: "path separator", yaml: base + "accounts:\n  - Expense:615.000:Power/Bill\n"},
+		{name: "bank in ordinary accounts", yaml: base + "ledger_accounts:\n  - Bank:131.200:Checking\n"},
+		{name: "path separator", yaml: base + "ledger_accounts:\n  - Expense:615.000:Power/Bill\n"},
 		{name: "documents", yaml: base + "---\nname: other\n"},
 		{name: "version", yaml: strings.Replace(base, "version: 3", "version: 2", 1)},
 		{name: "missing name", yaml: strings.Replace(base, "name: Water\n", "", 1)},
@@ -171,7 +189,7 @@ func TestConfig(t *testing.T) {
 			require.NoError(t, err)
 			directory, err := filepath.EvalSymlinks(filepath.Dir(path))
 			require.NoError(t, err)
-			require.Equal(t, filepath.Join(directory, "books", "books.journal"), cfg.Journal)
+			require.Equal(t, filepath.Join(directory, "generated", "books.journal"), cfg.Journal)
 			accountChart := tc.accountChart
 			if accountChart == "" {
 				accountChart = "books/chart.journal"
@@ -181,17 +199,12 @@ func TestConfig(t *testing.T) {
 				[]string{filepath.Join(directory, accountChart)},
 				cfg.ChartDefs,
 			)
-			require.Equal(t, filepath.Join(directory, "books", "accounts.journal"), cfg.LocalAccounts)
-			require.Equal(t, filepath.Join(directory, "books", "manual.journal"), cfg.ManualJournal)
 			require.Equal(t, filepath.Join(directory, "sources"), cfg.Sources)
 			require.Equal(
 				t,
 				filepath.Join(directory, "quickbooks-mappings.yaml"),
 				cfg.QuickBooksMappings,
 			)
-			if len(cfg.BankAccounts) != 0 {
-				require.Equal(t, filepath.Join(directory, "books", "bank-sbmc-1234.journal"), cfg.BankAccounts[0].Journal)
-			}
 		})
 	}
 }
@@ -207,142 +220,169 @@ func TestSetQuickBooksRegister(t *testing.T) {
 	require.ErrorContains(t, cfg.SetQuickBooksRegister(" register.xls"), "single-line file path")
 }
 
-func TestYearlyManualJournalConfiguration(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "wat.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(`version: 3
-name: Water
-manual_journal: books/manual-2022.journal
-historical_journals:
-  - books/manual-2021.journal
-`), 0600))
+func TestRejectRemovedJournalSettings(t *testing.T) {
+	for _, setting := range []string{"manual_journal: books/*/manual.journal", "historical_journals: [books/capitalized.journal]"} {
+		path := filepath.Join(t.TempDir(), "wat.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("version: 3\nname: Water\n"+setting+"\n"), 0600))
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "remove manual_journal and historical_journals")
+		require.ErrorContains(t, err, "books/YYYY/capital.journal")
+	}
+}
+
+func TestCapitalJournalOwnershipAndRollover(t *testing.T) {
+	old, root := fixture(t, "")
+	dir := filepath.Join(root, "books")
+	special := filepath.Join(dir, "2020", "capital.journal")
+	require.NoError(t, os.Mkdir(filepath.Dir(special), 0700))
+	const capitalized = `2020-01-01 Journal | Fixed
+    ; id: fixed
+    Bank:131.200:Checking  $5
+    Equity:218.000:Owner  $-5
+`
+	require.NoError(t, os.WriteFile(special, []byte(capitalized), 0400))
+	first := filepath.Join(dir, "2021", "manual.journal")
+	require.NoError(t, os.WriteFile(first, []byte("; entered by hand\n"), 0600))
+	path := old.Config.configPath
+	require.ErrorContains(t, old.Check(), "yearly journals changed")
 	cfg, err := LoadConfig(path)
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(cfg.root, "books", "manual-2022.journal"), cfg.ManualJournal)
-	require.Equal(
-		t,
-		[]string{filepath.Join(cfg.root, "books", "manual-2021.journal")},
-		cfg.HistoricalJournals,
-	)
-	require.True(t, cfg.writableJournal(cfg.ManualJournal))
-	require.False(t, cfg.writableJournal(cfg.HistoricalJournals[0]))
+	b, err := Open(cfg)
+	require.NoError(t, err)
+	balance, err := b.serviceBalance("Bank:131.200:Checking", "2020-12-31")
+	require.NoError(t, err)
+	require.Equal(t, int64(500), balance)
+	require.Equal(t, 1, strings.Count(read(t, cfg.Journal), "include ../books/2020/capital.journal\n"))
+	_, _, err = b.EditDraft("fixed")
+	require.ErrorContains(t, err, "read-only")
+	_, err = b.newDraft(filepath.Join(cfg.booksDir(), "2021", "capital.journal"))
+	require.ErrorContains(t, err, "writable")
+	entry := testEntry()
+	d, err := b.NewDraft()
+	require.NoError(t, err)
+	text, err := d.Preview(entry)
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	require.Equal(t, "; entered by hand\n\n"+text, read(t, first))
+
+	d, err = b.NewDraft()
+	require.NoError(t, err)
+	entry.Date = "2022-01-01"
+	require.NoError(t, d.PreviewText(entry.journalText(d.id)))
+	second := filepath.Join(dir, "2022", "manual.journal")
+	require.NoFileExists(t, second, "preview cannot create an empty year")
+	_, err = d.Save()
+	require.NoError(t, err)
+	require.Contains(t, read(t, second), "2022-01-01 Electric company")
+	require.Equal(t, 1, strings.Count(read(t, cfg.Journal), "include ../books/2022/manual.journal"))
+	require.NoFileExists(t, filepath.Join(dir, "2022", "capital.journal"))
+	require.NoError(t, b.Check())
+	stale, err := b.NewDraft()
+	require.NoError(t, err)
+	_, err = stale.Preview(entry)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "2022", "capital.journal"), []byte("; new purchase\n"), 0600))
+	_, err = stale.Save()
+	require.ErrorContains(t, err, "yearly journals changed")
+	require.Equal(t, capitalized, read(t, special))
+	require.NoError(t, os.Symlink(special, filepath.Join(dir, "2021", "capital.journal")))
+	_, err = LoadConfig(path)
+	require.ErrorContains(t, err, "nonsymlink")
 }
 
-func TestManualJournalPathValidation(t *testing.T) {
-	base := "version: 3\nname: Water\n"
-	for _, tc := range []struct {
-		name, yaml, message string
-	}{
-		{
-			name:    "manual outside books",
-			yaml:    "manual_journal: manual-2022.journal\n",
-			message: "must name a journal inside books",
-		},
-		{
-			name:    "manual wrong extension",
-			yaml:    "manual_journal: books/manual-2022.txt\n",
-			message: "must name a .journal or .ledger file",
-		},
-		{
-			name: "active also historical",
-			yaml: "manual_journal: books/manual-2022.journal\n" +
-				"historical_journals:\n  - books/manual-2022.journal\n",
-			message: "conflicts with another configured journal",
-		},
-		{
-			name: "normalized historical duplicate",
-			yaml: "historical_journals:\n" +
-				"  - books/manual-2021.journal\n" +
-				"  - books/archive/../manual-2021.journal\n",
-			message: "conflicts with another configured journal",
-		},
-		{
-			name:    "generated journal",
-			yaml:    "manual_journal: books/accounts.journal\n",
-			message: "conflicts with a generated workspace journal",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "wat.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(base+tc.yaml), 0600))
-			_, err := LoadConfig(path)
-			require.ErrorContains(t, err, tc.message)
-		})
-	}
-}
-
-func TestYearlyManualJournalWorkspace(t *testing.T) {
-	if _, err := exec.LookPath("hledger"); err != nil {
-		t.Skip("hledger integration tests require hledger on PATH")
-	}
+func TestYearJournalMismatchHints(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, "books"), 0700))
-	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
-	for name, text := range map[string]string{
-		"wat.yaml": `version: 3
-name: Test Water
-chart_defs:
-  - reference/cpuc-u39w.yaml
-accounts:
-  - Equity:218.000:Owner
-  - Expense:615.000:Utility
-manual_journal: books/manual-2022.journal
-historical_journals:
-  - books/manual-2021.journal
-`,
-		"reference/cpuc-u39w.yaml": testChart,
-		"books/manual-2021.journal": `2021-04-05 Electric company
-    ; id: historical-entry
-    Expense:615.000:Utility  $12.34
-    Equity:218.000:Owner  $-12.34
-`,
-		"books/manual-2022.journal": "",
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
+	path := filepath.Join(root, "wat.yaml")
+	const base = "version: 3\nname: Water\nbank_accounts: [Bank:131.200:Checking]\n"
+	for _, file := range []string{"capitalized.journal", "2021/manual.journal", "2021/bank-cheking.journal", "2022/bank-checkign.journal"} {
+		name := filepath.Join(root, "books", file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0700))
+		require.NoError(t, os.WriteFile(name, []byte("; existing journal\n"), 0600))
 	}
-	cfg, err := LoadConfig(filepath.Join(root, "wat.yaml"))
+	require.NoError(t, os.WriteFile(path, []byte(base), 0600))
+	_, err := LoadConfig(path)
+	for _, hint := range []string{"books/capitalized.journal", "capital.journal",
+		"books/2021/bank-cheking.journal", "books/2022/bank-checkign.journal",
+		"Bank:131.200:Checking -> bank-checking.journal", "wat check"} {
+		require.ErrorContains(t, err, hint)
+	}
+	require.NoFileExists(t, filepath.Join(root, "generated", "books.journal"))
+
+	require.NoError(t, os.Rename(filepath.Join(root, "books/capitalized.journal"), filepath.Join(root, "books/2021/capital.journal")))
+	require.NoError(t, os.Rename(filepath.Join(root, "books/2021/bank-cheking.journal"), filepath.Join(root, "books/2021/bank-checking.journal")))
+	require.NoError(t, os.Rename(filepath.Join(root, "books/2022/bank-checkign.journal"), filepath.Join(root, "books/2022/bank-checking.journal")))
+	cfg, err := LoadConfig(path)
 	require.NoError(t, err)
-	books, err := Open(cfg)
-	require.NoError(t, err)
-	require.Contains(t, read(t, cfg.Journal), "include manual-2021.journal\n")
-	require.Contains(t, read(t, cfg.Journal), "include manual-2022.journal\n")
-	draft, err := books.NewDraft()
-	require.NoError(t, err)
-	require.Equal(t, cfg.ManualJournal, draft.target)
-	_, _, err = books.EditDraft("historical-entry")
-	require.ErrorContains(t, err, "other included journals are read-only")
+	require.Contains(t, cfg.yearJournals, filepath.Join(cfg.booksDir(), "2022", "bank-checking.journal"))
+	require.False(t, cfg.writableJournal(filepath.Join(cfg.booksDir(), "2021", "capital.journal")))
 }
 
 func TestWorkspaceFilesAreGeneratedFromConfiguration(t *testing.T) {
 	books, _ := fixture(t, "")
-	require.Equal(t, string(generatedAccounts(books.Config)), read(t, books.Config.LocalAccounts))
 	require.Equal(t, string(generatedMaster(books.Config)), read(t, books.Config.Journal))
-	files, err := books.run(books.Config.Journal, "files")
+	files, err := books.snapshot()
 	require.NoError(t, err)
 	for _, chartDef := range books.Config.ChartDefs {
 		require.NotContains(t, files, chartDef)
 	}
-	require.Contains(t, files, books.Config.LocalAccounts)
-	require.Contains(t, files, books.Config.ManualJournal)
-	require.Contains(t, files, books.Config.BankAccounts[0].Journal)
+	require.Contains(t, files, books.Config.Payees)
+	require.Contains(t, files, books.Config.fixtureManual())
+	require.Contains(t, files, bankJournal(t, books, "Bank:131.200:Checking"))
 }
 
 func TestWorkspaceRejectsSymlinkedGeneratedFiles(t *testing.T) {
 	books, root := fixture(t, "")
-	require.NoError(t, os.Remove(books.Config.LocalAccounts))
-	require.NoError(t, os.Symlink(filepath.Join(root, "wat.yaml"), books.Config.LocalAccounts))
+	require.NoError(t, os.Remove(books.Config.Journal))
+	require.NoError(t, os.Symlink(filepath.Join(root, "wat.yaml"), books.Config.Journal))
 	_, err := Open(books.Config)
 	require.ErrorContains(t, err, "generated journal must be a nonsymlink regular file")
 }
 
+func TestSingleGeneratedMaster(t *testing.T) {
+	b := enableTestPayees(t, accountFixture(t))
+	cfg := b.Config
+	legacy := read(t, cfg.Payees)
+	_, _, err := b.AddPayeeAlias("Electric company", "POWER ONLINE")
+	require.NoError(t, err)
+	d, err := b.NewRegistryDraft()
+	require.NoError(t, err)
+	_, err = d.AddAccount("Electric company", []string{"Example address"})
+	require.NoError(t, err)
+	_, err = d.Save()
+	require.NoError(t, err)
+	master := read(t, cfg.Journal)
+	require.Contains(t, master, "account "+serviceAR+"\n")
+	require.Contains(t, master, "payee Example Account\n")
+	require.Contains(t, master, "payee POWER ONLINE\n")
+	require.Equal(t, 1, strings.Count(master, "payee Electric company\n"))
+	require.NotContains(t, master, "include ../books/payees.journal")
+	require.Equal(t, legacy, read(t, cfg.Payees))
+	require.NoError(t, os.Remove(cfg.Payees))
+	require.NoError(t, os.Remove(cfg.Journal))
+	require.NoError(t, os.Remove(filepath.Dir(cfg.Journal)), "no other generated files")
+	_, err = OpenPrepared(cfg)
+	require.Error(t, err)
+	require.NoDirExists(t, filepath.Dir(cfg.Journal))
+	reopened, err := Open(cfg)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Check())
+	require.Equal(t, master, read(t, cfg.Journal))
+	for _, name := range []string{"accounts.journal", "account-payees.journal", "payees.journal", "books.journal"} {
+		require.NoFileExists(t, filepath.Join(cfg.booksDir(), name))
+	}
+}
+
 func TestBankAccountConfiguration(t *testing.T) {
-	books, _ := fixture(t, "")
 	for _, account := range []string{"Bank:131.200:Checking", "Bank:131.200:Missing", "Bank:999.000:Unknown"} {
 		t.Run(account, func(t *testing.T) {
-			cfg := books.Config
-			cfg.BankAccounts[0].Account = account
-			cfg.BankAccounts[0].Journal = filepath.Join(cfg.root, booksDirectory, bankJournalFilename(account))
-			_, err := Open(cfg)
+			books, _ := fixture(t, "")
+			path := books.Config.configPath
+			require.NoError(t, os.Remove(bankJournal(t, books, "Bank:131.200:Checking")))
+			require.NoError(t, os.WriteFile(path, []byte(strings.Replace(read(t, path), "Bank:131.200:Checking", account, 1)), 0600))
+			cfg, err := LoadConfig(path)
+			require.NoError(t, err)
+			_, err = Open(cfg)
 			if account != "Bank:999.000:Unknown" {
 				require.NoError(t, err)
 			} else {
@@ -447,26 +487,26 @@ func TestSavePreservesBytesAndBackup(t *testing.T) {
 	for _, original := range []string{"", "; retained comment", "; retained\r\n\r\n"} {
 		t.Run(fmt.Sprintf("%q", original), func(t *testing.T) {
 			books, _ := fixture(t, original)
-			require.NoError(t, os.Chmod(books.Config.ManualJournal, 0640))
+			require.NoError(t, os.Chmod(books.Config.fixtureManual(), 0640))
 			draft, err := books.NewDraft()
 			require.NoError(t, err)
 			text, err := draft.Preview(testEntry())
 			require.NoError(t, err)
-			require.Equal(t, original, read(t, books.Config.ManualJournal))
+			require.Equal(t, original, read(t, books.Config.fixtureManual()))
 			backup, err := draft.Save()
 			require.NoError(t, err)
 			require.Equal(t, original, read(t, backup))
-			saved := read(t, books.Config.ManualJournal)
+			saved := read(t, books.Config.fixtureManual())
 			require.True(t, strings.HasPrefix(saved, original))
 			require.True(t, strings.HasSuffix(saved, text))
 			require.NoError(t, books.Check())
-			info, err := os.Stat(books.Config.ManualJournal)
+			info, err := os.Stat(books.Config.fixtureManual())
 			require.NoError(t, err)
 			require.Equal(t, os.FileMode(0640), info.Mode().Perm())
 			_, err = draft.Save()
 			require.ErrorContains(t, err, "preview")
-			require.Equal(t, saved, read(t, books.Config.ManualJournal))
-			_, err = os.Stat(books.Config.ManualJournal + ".wat-lock")
+			require.Equal(t, saved, read(t, books.Config.fixtureManual()))
+			_, err = os.Stat(books.Config.fixtureManual() + ".wat-lock")
 			require.True(t, os.IsNotExist(err))
 			require.NotContains(t, saved, "* Electric")
 		})
@@ -474,7 +514,7 @@ func TestSavePreservesBytesAndBackup(t *testing.T) {
 }
 
 func TestStaleDraftAndLock(t *testing.T) {
-	for _, changed := range []string{"books/manual.journal", "books/accounts.journal", "reference/cpuc-u39w.yaml", "include-set", "lock"} {
+	for _, changed := range []string{"books/2021/manual.journal", "generated/books.journal", "reference/cpuc-u39w.yaml", "include-set", "lock"} {
 		t.Run(changed, func(t *testing.T) {
 			books, root := fixture(t, "; original\n")
 			draft, err := books.NewDraft()
@@ -484,17 +524,17 @@ func TestStaleDraftAndLock(t *testing.T) {
 			switch changed {
 			case "include-set":
 				require.NoError(t, os.WriteFile(filepath.Join(root, "books/extra.journal"), []byte("; new\n"), 0600))
-				require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\ninclude manual.journal\ninclude bank-checking.journal\ninclude extra.journal\n"), 0600))
+				require.NoError(t, os.WriteFile(books.Config.Journal, []byte(read(t, books.Config.Journal)+"include ../books/extra.journal\n"), 0600))
 			case "lock":
-				require.NoError(t, os.WriteFile(books.Config.ManualJournal+".wat-lock", []byte("other writer"), 0600))
+				require.NoError(t, os.WriteFile(books.Config.fixtureManual()+".wat-lock", []byte("other writer"), 0600))
 			default:
 				path := filepath.Join(root, changed)
 				require.NoError(t, os.WriteFile(path, []byte(read(t, path)+"; external change\n"), 0600))
 			}
-			before := read(t, books.Config.ManualJournal)
+			before := read(t, books.Config.fixtureManual())
 			_, err = draft.Save()
 			require.Error(t, err)
-			require.Equal(t, before, read(t, books.Config.ManualJournal))
+			require.Equal(t, before, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -508,33 +548,32 @@ func TestAssertionFailureDoesNotChangeBooks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.ErrorContains(t, err, "validation")
-	require.Equal(t, original, read(t, books.Config.ManualJournal))
+	require.Equal(t, original, read(t, books.Config.fixtureManual()))
 }
 
 func TestUnsupportedIncludes(t *testing.T) {
 	t.Run("absolute", func(t *testing.T) {
-		books, root := fixture(t, "")
-		includes := "include accounts.journal\ninclude bank-checking.journal\ninclude " + books.Config.ManualJournal + "\n"
-		require.NoError(t, os.WriteFile(filepath.Join(root, "books/books.journal"), []byte(includes), 0600))
+		books, _ := fixture(t, "")
+		includes := strings.Replace(read(t, books.Config.Journal), "../books/2021/manual.journal", books.Config.fixtureManual(), 1)
+		require.NoError(t, os.WriteFile(books.Config.Journal, []byte(includes), 0600))
 		draft, err := books.NewDraft()
 		require.NoError(t, err)
 		_, err = draft.Preview(testEntry())
 		require.NoError(t, err)
 		_, err = draft.Save()
 		require.ErrorContains(t, err, "escapes")
-		require.Empty(t, read(t, books.Config.ManualJournal))
+		require.Empty(t, read(t, books.Config.fixtureManual()))
 	})
 	t.Run("symlink", func(t *testing.T) {
 		books, root := fixture(t, "")
-		alias := filepath.Join(root, "books/alias.journal")
-		require.NoError(t, os.Symlink(books.Config.ManualJournal, alias))
-		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\ninclude alias.journal\n"), 0600))
+		alias := filepath.Join(root, "books/2021/capital.journal")
+		require.NoError(t, os.Symlink(books.Config.fixtureManual(), alias))
 		_, err := books.NewDraft()
 		require.ErrorContains(t, err, "nonsymlink")
 	})
 	t.Run("write-not-included", func(t *testing.T) {
 		books, _ := fixture(t, "")
-		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("include accounts.journal\n"), 0600))
+		require.NoError(t, os.WriteFile(books.Config.Journal, []byte("commodity $\n"), 0600))
 		_, err := books.NewDraft()
 		require.ErrorContains(t, err, "must exist and be included")
 	})
@@ -554,7 +593,7 @@ func TestReportsIncludeAllAccountingDates(t *testing.T) {
     Bank:131.200:Checking  $900
     Income:421.000:Misc  $-900
 `
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(history), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(history), 0600))
 	for _, name := range []string{"trial-balance", "balance-sheet"} {
 		report, err := books.Report(name)
 		require.NoError(t, err)

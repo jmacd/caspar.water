@@ -30,9 +30,9 @@ multiple services can have distinct receivables under `141`.
 
 | Record | Current behavior | Proposed treatment |
 |---|---|---|
-| `wat.yaml`, hledger postings, service ledger paths in `registry.yaml`, billing policies, approved QuickBooks mappings | The local account is already text. | Edit the exact path wherever it is an operative reference. Keep the mapping's original QuickBooks label. Regenerate `books/accounts.journal`; don't edit it. |
+| `wat.yaml`, hledger postings, service ledger paths in `registry.yaml`, billing policies, approved QuickBooks mappings | The local account is already text. | Edit the exact path wherever it is an operative reference. Keep the mapping's original QuickBooks label. Regenerate `generated/books.journal`; don't edit it. |
 | Billing cutoff | `billing-close` names the period, `billing-count` counts its assessments, and `billing-expenses` hashes every expense posting in the interval, even outside the bill. | Keep the period, assessment IDs and count. Replace the hash check with readable expense rows on the cutoff marker. |
-| Tax and insurance schedules | `recognition-source` and the posting number locate the payment; `recognition-digest` also fingerprints its full transaction. `recognitionFor` matches specific paths in Go. | Keep the source ID, posting number, schedule IDs and duplicate guards. Store the expected source transaction once per schedule, with explicit account paths. Declare the asset, expense and applicable liability in workspace configuration; keep the calendar and rounding rules in code. |
+| Tax and insurance schedules | `recognition-source` and the posting number locate the payment; `recognition-digest` also fingerprints its full transaction. `recognitionFor` matches specific paths in Go. | Keep the source ID, posting number, schedule IDs and duplicate guards. Place a financial checksum on the actual payment. Declare the asset, expense and applicable liability in workspace configuration; keep the calendar and rounding rules in code. |
 | Finished bank reconciliation | The checkpoint records row links and balances, but fingerprints entire reconciled and outstanding transactions, including their nonbank postings. | Keep the bank evidence and Finish/reopen rules. Store readable expected transactions for both sets, so changing one side of a split is still detectable. |
 | Service final-billing confirmation | The registry stores the set of related transaction IDs and their digests. An issued statement is a separate historical document. | Keep the exact transaction set and readable expected transactions in the confirmation. Never edit or reissue an already issued statement for a rename. |
 | Statement AI suggestions and check-image splits | Cached inputs and suggestions can contain the old path. Using a cached suggestion for a now-undeclared account can prevent opening the row. | Leave historical inputs alone. Warn about an obsolete suggestion and open the row for manual classification or explicit refresh. If one account in a proposed split is stale, do **not** apply a partial split. Never change a saved posting from a suggestion. |
@@ -76,7 +76,7 @@ cutoffs remain errors.
 the entry and compare its expected facts, not just its balance. For example,
 a deposit with two receivable credits must retain each address's account and
 amount, not merely the deposit total. Define one versioned representation for
-recognition, reconciliation and service confirmation: dates, payee/description,
+reconciliation and service confirmation: dates, payee/description,
 status, reference and source tags, and the ordered postings with account,
 signed amounts, and any supported posting metadata. Preserve the distinctions
 protected by today's transaction comparison (including splits, posting dates,
@@ -149,10 +149,10 @@ partially created directory. `--verify-copy` does not write. It compares the
 entire copy against the expected conversion of the same source commit.
 
 Review the cutoff's readable rows, the recognition annotations, and the rules
-in `wat.yaml`. `recognition-sources.journal` holds the original payment
-transactions once per distinct source, in native hledger text (including
-posting annotations). It includes the account declarations but **is not
-included in the books**. Payments there are evidence, not new charges. The
+in `wat.yaml`. The converter adds `recognition-lock-N` comments to source
+payments rather than creating a second journal of payment copies. See the
+[manual migration](README.md#migrate-existing-recognition-schedules) for
+workspaces already using `recognition-sources.journal`. The
 helper checks the old source digests, each scheduled entry, and the parsed
 transactions before and after. Original statements must not appear in the
 diff. Workspaces with finished bank reconciliations or final billing
@@ -172,9 +172,11 @@ go run ./cmd/wat --config wat-cutover-review/wat.yaml uncollected --as-of 2022-0
 recognition. Billing review compares the saved rows to the posted expenses,
 reports missing and unexpected rows with amounts and counts, and retains
 the cutoff. New closes use the readable format. F5 uses `recognition_rules`
-in this config. When applying a new schedule, Wat preserves the payment
-evidence before booking the schedule. If interrupted between those saves,
-an identical source can be reused on retry; no payment is posted twice.
+in this config. When applying a new schedule, Wat records a checksum on
+the payment. A payee or memo correction does not affect this checksum,
+but changing an account path does. Do not rename a locked account by text
+replacement. If interrupted between files, follow the
+[spread recovery instructions](README.md#recognition-markers) before retrying.
 `wat check` reports mismatches. Re-run the separate `--verify-copy` check if
 you want to confirm that you have not changed the copy since conversion.
 
@@ -208,7 +210,7 @@ workspace during this trial only.
    or unrecognized, identify the record and stop. Do not invent evidence for
    a month that was never fingerprinted.
 2. **Convert evidence, not money.** On that copy, replace cutoff fingerprints
-   with expense rows, replace schedule digests with readable source evidence,
+   with expense rows, replace schedule digests with payment markers,
    and declare the recognition accounts in configuration. Convert any existing
    checkpoints or confirmations; do not create them where none existed.
    Preserve transaction IDs, dates, amounts, coverage, reconciliation locks

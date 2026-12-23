@@ -784,7 +784,7 @@ func TestGenerateQuickBooksJournalEndToEnd(t *testing.T) {
 	require.Contains(t, journal, "Expense:615.000:Utility  $25.00")
 	require.NotContains(t, journal, "register.csv")
 	require.Contains(t, progress.String(), "Generated 1 balanced QuickBooks candidates")
-	require.Equal(t, priorText, read(t, books.Config.ManualJournal),
+	require.Equal(t, priorText, read(t, books.Config.fixtureManual()),
 		"candidate generation must not change the books")
 }
 

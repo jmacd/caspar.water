@@ -2,6 +2,7 @@ package wat
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -85,6 +86,20 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 			SetText(*item.value).SetChangedFunc(func(text string) { *item.value = text })
 		switch row {
 		case 1:
+			updatePayee := func(text string) {
+				entry.Payee = text
+				name := strings.TrimSpace(text)
+				if draft.revision == nil {
+					name = draft.books.canonicalPayee(name)
+				}
+				label := "Payee"
+				if name != "" && draft.requirePayee(name) != nil {
+					label = "Payee (undeclared)"
+				}
+				field.SetLabel(label)
+			}
+			updatePayee(entry.Payee)
+			field.SetChangedFunc(updatePayee)
 			completeInput(field, draft.history.matchingPayees)
 		case 2:
 			completeInput(field, func(query string) []string { return matchingText(draft.history.descriptions, query) })

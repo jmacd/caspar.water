@@ -58,7 +58,7 @@ func serviceLifecycleCommands(getBooks func() *wat.Books) []*cobra.Command {
 	}
 	settle.Flags().StringVar(&asOf, "as-of", time.Now().Format("2006-01-02"), "inclusive review end date")
 	commands = append(commands, settle)
-	for _, action := range []string{"adjust", "apply", "refund"} {
+	for _, action := range []string{"final-assessment", "adjust", "apply", "refund"} {
 		var date, through, amount, account, reference, role, transaction string
 		var save bool
 		cmd := &cobra.Command{
@@ -68,6 +68,8 @@ func serviceLifecycleCommands(getBooks func() *wat.Books) []*cobra.Command {
 				var text string
 				var err error
 				switch action {
+				case "final-assessment":
+					draft, text, err = getBooks().ServiceFinalDraft(args[0], amount, reference)
 				case "adjust":
 					draft, text, err = getBooks().ServiceAdjustmentDraft(args[0], date, through, amount, account, reference)
 				case "apply":
@@ -98,16 +100,22 @@ func serviceLifecycleCommands(getBooks func() *wat.Books) []*cobra.Command {
 			cmd.Flags().StringVar(&transaction, "transaction", "", "existing actual bank disbursement ID (revised, not duplicated)")
 			mustRequireFlags(cmd, "transaction")
 		} else {
-			cmd.Flags().StringVar(&date, "date", "", "journal posting date, YYYY-MM-DD")
-			cmd.Flags().StringVar(&amount, "amount", "", "exact USD amount; adjust accepts negative amounts for credits")
+			if action == "final-assessment" {
+				cmd.Short = "Preview a binding charge through closure; excludes past balances and replaces the regular assessment for those days"
+				cmd.Flags().StringVar(&amount, "amount", "", "final service charge only, excluding any prior balance")
+			} else {
+				cmd.Flags().StringVar(&date, "date", "", "journal posting date, YYYY-MM-DD")
+				cmd.Flags().StringVar(&amount, "amount", "", "exact USD amount; adjust accepts negative amounts for credits")
+				mustRequireFlags(cmd, "date")
+			}
 			cmd.Flags().StringVar(&reference, "reference", "", "required operator-approved policy/evidence reference")
-			mustRequireFlags(cmd, "date", "amount", "reference")
+			mustRequireFlags(cmd, "amount", "reference")
 		}
 		if action == "adjust" {
 			cmd.Flags().StringVar(&through, "through", "", "inclusive end of service actually covered by this charge/credit")
 			cmd.Flags().StringVar(&account, "account", "", "explicit approved nonbank counteraccount; no account transfers")
 			mustRequireFlags(cmd, "through", "account")
-		} else {
+		} else if action == "apply" || action == "refund" {
 			cmd.Flags().StringVar(&role, "role", "", "deposit or credit; refund also permits a receivable credit")
 			mustRequireFlags(cmd, "role")
 		}

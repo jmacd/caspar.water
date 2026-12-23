@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,14 +17,16 @@ import (
 )
 
 const (
-	booksDirectory       = "books"
-	masterJournal        = "books.journal"
-	chartJournal         = "chart.journal"
-	accountsJournal      = "accounts.journal"
-	payeesJournal        = "payees.journal"
-	accountPayeesJournal = "account-payees.journal"
-	manualJournal        = "manual.journal"
-	sourcesDirectory     = "sources"
+	booksDirectory     = "books"
+	generatedDirectory = "generated"
+	masterJournal      = "books.journal"
+	chartJournal       = "chart.journal"
+	payeesJournal      = "payees.journal"
+	manualJournal      = "manual.journal"
+	capitalJournal     = "capital.journal"
+	statementsJournal  = "statements.journal"
+	syntheticJournal   = "synthetic.journal"
+	sourcesDirectory   = "sources"
 )
 
 var (
@@ -33,43 +37,38 @@ var (
 const maxStatementTransactionPromptLength = 4000
 
 type Config struct {
-	Version                int                     `yaml:"version"`
-	Name                   string                  `yaml:"name"`
-	Accounts               []string                `yaml:"accounts"`
-	BillableExpenses       []string                `yaml:"billable_expenses,omitempty"`
-	Billing                *BillingSettings        `yaml:"billing,omitempty"`
-	BillingChecks          *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
-	EvidenceVersion        int                     `yaml:"evidence_version,omitempty"`
-	RecognitionRules       []RecognitionRuleConfig `yaml:"recognition_rules,omitempty"`
-	BankAccounts           []BankAccountConfig     `yaml:"bank_accounts"`
-	ChartDefPaths          []string                `yaml:"chart_defs,omitempty"`
-	ManualJournalPath      string                  `yaml:"manual_journal,omitempty"`
-	HistoricalJournalPaths []string                `yaml:"historical_journals,omitempty"`
-	AccountRegistry        bool                    `yaml:"account_registry,omitempty"`
-	PayeeRegistry          bool                    `yaml:"payee_registry,omitempty"`
-	Statement              StatementConfig         `yaml:"statement"`
-	Journal                string                  `yaml:"-"`
-	ChartDefs              []string                `yaml:"-"`
-	LocalAccounts          string                  `yaml:"-"`
-	Payees                 string                  `yaml:"-"`
-	AccountPayees          string                  `yaml:"-"`
-	ManualJournal          string                  `yaml:"-"`
-	HistoricalJournals     []string                `yaml:"-"`
-	Sources                string                  `yaml:"-"`
-	QuickBooksMappings     string                  `yaml:"-"`
-	Registry               string                  `yaml:"-"`
-	PayeeRegistryFile      string                  `yaml:"-"`
-	root                   string
-	configPath             string
-	configState            fileState
-	registryAccounts       []string
-	registryPayees         []string
-	payeeDeclarations      []string
+	Version            int                     `yaml:"version"`
+	Name               string                  `yaml:"name"`
+	LedgerAccounts     []string                `yaml:"ledger_accounts"`
+	BillableExpenses   []string                `yaml:"billable_expenses,omitempty"`
+	BillingClasses     map[string]string       `yaml:"billing_classes,omitempty"`
+	Billing            *BillingSettings        `yaml:"billing,omitempty"`
+	BillingChecks      *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
+	EvidenceVersion    int                     `yaml:"evidence_version,omitempty"`
+	RecognitionRules   []RecognitionRuleConfig `yaml:"recognition_rules,omitempty"`
+	BankAccounts       []BankAccountConfig     `yaml:"bank_accounts"`
+	ChartDefPaths      []string                `yaml:"chart_defs,omitempty"`
+	AccountRegistry    bool                    `yaml:"account_registry,omitempty"`
+	PayeeRegistry      bool                    `yaml:"payee_registry,omitempty"`
+	Statement          StatementConfig         `yaml:"statement"`
+	Journal            string                  `yaml:"-"`
+	ChartDefs          []string                `yaml:"-"`
+	Payees             string                  `yaml:"-"`
+	yearJournals       []string
+	Sources            string `yaml:"-"`
+	QuickBooksMappings string `yaml:"-"`
+	Registry           string `yaml:"-"`
+	PayeeRegistryFile  string `yaml:"-"`
+	root               string
+	configPath         string
+	configState        fileState
+	registryAccounts   []string
+	registryPayees     []string
+	payeeDeclarations  []string
 }
 
 type BankAccountConfig struct {
 	Account string `yaml:"account"`
-	Journal string `yaml:"-"`
 }
 
 type StatementConfig struct {
@@ -112,9 +111,22 @@ func LoadConfig(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	var doc struct {
+		Config        `yaml:",inline"`
+		OldAccounts   yaml.Node `yaml:"accounts"`
+		OldManual     yaml.Node `yaml:"manual_journal"`
+		OldHistorical yaml.Node `yaml:"historical_journals"`
+	}
+	if err := decoder.Decode(&doc); err != nil {
 		return cfg, fmt.Errorf("decode configuration: %w", err)
 	}
+	if doc.OldAccounts.Kind != 0 {
+		return cfg, fmt.Errorf("%s: rename the top-level accounts key to ledger_accounts; leave accounts in registry.yaml and the reference chart unchanged", path)
+	}
+	if doc.OldManual.Kind != 0 || doc.OldHistorical.Kind != 0 {
+		return cfg, fmt.Errorf("%s: remove manual_journal and historical_journals; Wat now reads books/YYYY/ automatically. Move capitalized.journal to books/YYYY/capital.journal and run wat check", path)
+	}
+	cfg = doc.Config
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return cfg, fmt.Errorf("configuration must contain exactly one YAML document")
@@ -181,30 +193,9 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.configPath == cfg.PayeeRegistryFile {
 		return cfg, fmt.Errorf("configuration must not use the reserved payees.yaml path")
 	}
-	books := filepath.Join(cfg.root, booksDirectory)
-	cfg.Journal = filepath.Join(books, masterJournal)
-	cfg.LocalAccounts = filepath.Join(books, accountsJournal)
+	books := cfg.booksDir()
+	cfg.Journal = filepath.Join(cfg.root, generatedDirectory, masterJournal)
 	cfg.Payees = filepath.Join(books, payeesJournal)
-	cfg.AccountPayees = filepath.Join(books, accountPayeesJournal)
-	manualPath := cfg.ManualJournalPath
-	if manualPath == "" {
-		manualPath = filepath.Join(booksDirectory, manualJournal)
-	}
-	cfg.ManualJournal, err = resolveBookJournalPath(cfg.root, "manual_journal", manualPath)
-	if err != nil {
-		return cfg, err
-	}
-	for index, path := range cfg.HistoricalJournalPaths {
-		resolved, err := resolveBookJournalPath(
-			cfg.root,
-			fmt.Sprintf("historical_journals[%d]", index),
-			path,
-		)
-		if err != nil {
-			return cfg, err
-		}
-		cfg.HistoricalJournals = append(cfg.HistoricalJournals, resolved)
-	}
 	cfg.Sources = filepath.Join(cfg.root, sourcesDirectory)
 	cfg.QuickBooksMappings = filepath.Join(cfg.root, "quickbooks-mappings.yaml")
 	if cfg.ChartDefPaths == nil {
@@ -237,31 +228,12 @@ func LoadConfig(path string) (Config, error) {
 
 	accounts := make(map[string]bool)
 	identifiers := make(map[string]bool)
-	journals := map[string]bool{
-		cfg.Journal:       true,
-		cfg.LocalAccounts: true,
-	}
-	if cfg.AccountRegistry {
-		journals[cfg.AccountPayees] = true
-	}
-	if journals[cfg.ManualJournal] {
-		return cfg, fmt.Errorf("manual_journal conflicts with a generated workspace journal")
-	}
-	journals[cfg.ManualJournal] = true
-	for index, journal := range cfg.HistoricalJournals {
-		if journals[journal] {
-			return cfg, fmt.Errorf(
-				"historical_journals[%d] conflicts with another configured journal",
-				index,
-			)
-		}
-		journals[journal] = true
-	}
-	for index, name := range cfg.Accounts {
+	journals := make(map[string]bool)
+	for index, name := range cfg.LedgerAccounts {
 		account, valid := parsePostingAccount(name)
 		if !valid || account.Category == "Bank" {
 			return cfg, fmt.Errorf(
-				"accounts[%d] %q must use Asset, Equity, Liability, Expense, or "+
+				"ledger_accounts[%d] %q must use Asset, Equity, Liability, Expense, or "+
 					"Income:xxx.yyy:local-name",
 				index,
 				name,
@@ -278,7 +250,7 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("billable_expenses[%d] must be an exact Expense:xxx.yyy:local-name account: %q", i, name)
 		}
 		if accounts[name] {
-			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across accounts and billable_expenses", name)
+			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across ledger_accounts and billable_expenses", name)
 		}
 		accounts[name] = true
 	}
@@ -299,41 +271,27 @@ func LoadConfig(path string) (Config, error) {
 		if identifier == "" || identifiers[identifier] {
 			return cfg, fmt.Errorf("bank account %q must have a unique final account-identifier component", bank.Account)
 		}
-		bank.Journal = filepath.Join(books, bankJournalFilename(bank.Account))
-		if journals[bank.Journal] {
+		name := bankJournalFilename(bank.Account)
+		if journals[name] {
 			return cfg, fmt.Errorf(
 				"bank account %q journal conflicts with another configured journal",
 				bank.Account,
 			)
 		}
-		accounts[bank.Account], identifiers[identifier], journals[bank.Journal] = true, true, true
+		accounts[bank.Account], identifiers[identifier], journals[name] = true, true, true
 	}
-	reserved := append(
-		[]string{
-			absolute,
-			cfg.Journal,
-			cfg.LocalAccounts,
-			cfg.Payees,
-			cfg.ManualJournal,
-			cfg.QuickBooksMappings,
-			cfg.Registry,
-		},
-		cfg.HistoricalJournals...,
-	)
-	reserved = append(
-		reserved,
-		cfg.writableJournals()...,
-	)
+	reserved := []string{absolute, cfg.Journal, cfg.Payees, cfg.QuickBooksMappings, cfg.Registry}
 	for index, chartDef := range cfg.ChartDefs {
-		for _, path := range reserved {
-			if chartDef == path {
-				return cfg, fmt.Errorf(
-					"chart_defs[%d] conflicts with workspace file %s",
-					index,
-					cfg.ChartDefPaths[index],
-				)
-			}
+		if slices.Contains(reserved, chartDef) || cfg.isYearJournal(chartDef) || chartDef == filepath.Join(books, manualJournal) {
+			return cfg, fmt.Errorf("chart_defs[%d] conflicts with workspace file %s", index, cfg.ChartDefPaths[index])
 		}
+	}
+	cfg.yearJournals, err = cfg.discoverYears()
+	if err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateBillingClasses(); err != nil {
+		return cfg, err
 	}
 	if err := cfg.validateRecognitionRules(); err != nil {
 		return cfg, err
@@ -344,14 +302,43 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
+func (c Config) validateBillingClasses() error {
+	if c.BillingClasses == nil {
+		return nil
+	}
+	if !c.AccountRegistry {
+		return fmt.Errorf("billing_classes requires account_registry: true")
+	}
+	if len(c.BillingClasses) == 0 {
+		return fmt.Errorf("billing_classes must define at least one class when present")
+	}
+	if c.Billing != nil {
+		if err := c.Billing.checkClassConflict(); err != nil {
+			return err
+		}
+	}
+	for _, class := range slices.Sorted(maps.Keys(c.BillingClasses)) {
+		name := c.BillingClasses[class]
+		if !localAccountPartPattern.MatchString(class) {
+			return fmt.Errorf("invalid billing class name %q", class)
+		}
+		account, ok := parsePostingAccount(name)
+		if !ok || account.Category != "Income" || !(strings.HasPrefix(account.Number, "460.") || strings.HasPrefix(account.Number, "470.")) {
+			return fmt.Errorf("billing class %q: expected an Income:460.xxx or Income:470.xxx posting account, got %q", class, name)
+		}
+	}
+	return nil
+}
+
 func (c Config) postingAccounts() []string {
-	accounts := append([]string(nil), c.Accounts...)
+	accounts := append([]string(nil), c.LedgerAccounts...)
 	accounts = append(accounts, c.BillableExpenses...)
 	seen := make(map[string]bool, len(accounts))
 	for _, account := range accounts {
 		seen[account] = true
 	}
-	for _, account := range c.registryAccounts {
+	// Keep class declarations before service accounts, in the same order as before migration.
+	for _, account := range append(slices.Sorted(maps.Values(c.BillingClasses)), c.registryAccounts...) {
 		if !seen[account] {
 			accounts = append(accounts, account)
 			seen[account] = true
@@ -393,24 +380,6 @@ func (c *Config) SetQuickBooksRegister(path string) error {
 	return nil
 }
 
-func resolveBookJournalPath(root, label, path string) (string, error) {
-	if strings.TrimSpace(path) != path ||
-		!singleLine(path) ||
-		!filepath.IsLocal(path) ||
-		filepath.Clean(path) == "." {
-		return "", fmt.Errorf("%s must be a workspace-relative journal path inside books", label)
-	}
-	clean := filepath.Clean(path)
-	if ext := filepath.Ext(clean); ext != ".journal" && ext != ".ledger" {
-		return "", fmt.Errorf("%s must name a .journal or .ledger file inside books", label)
-	}
-	resolved := filepath.Join(root, clean)
-	if !within(filepath.Join(root, booksDirectory), resolved) {
-		return "", fmt.Errorf("%s must name a journal inside books", label)
-	}
-	return resolved, nil
-}
-
 func validLocalAccountName(name string) bool {
 	if strings.TrimSpace(name) != name || !singleLine(name) {
 		return false
@@ -433,21 +402,119 @@ func (c Config) bankAccount(account string) (BankAccountConfig, bool) {
 	return BankAccountConfig{}, false
 }
 
-func (c Config) writableJournals() []string {
-	journals := []string{c.ManualJournal}
-	for _, bank := range c.BankAccounts {
-		journals = append(journals, bank.Journal)
-	}
-	return journals
+func (c Config) booksDir() string {
+	return filepath.Join(c.root, booksDirectory)
 }
 
-func (c Config) writableJournal(path string) bool {
-	for _, journal := range c.writableJournals() {
-		if path == journal {
+// The date belongs to the operation (booking, cutoff or payment), not the
+// machine clock. Callers supply a validated YYYY-MM-DD.
+func (c Config) journalAt(name, date string) string {
+	return filepath.Join(c.booksDir(), date[:4], name)
+}
+
+var yearDirectoryName = regexp.MustCompile(`^[0-9]{4}$`)
+
+func (c Config) yearFileName(name string) bool {
+	switch name {
+	case manualJournal, statementsJournal, syntheticJournal, capitalJournal:
+		return true
+	}
+	for _, bank := range c.BankAccounts {
+		if name == bankJournalFilename(bank.Account) {
 			return true
 		}
 	}
 	return false
+}
+
+func (c Config) isYearJournal(path string) bool {
+	dir := filepath.Dir(path)
+	return filepath.Dir(dir) == c.booksDir() && yearDirectoryName.MatchString(filepath.Base(dir)) && c.yearFileName(filepath.Base(path))
+}
+
+func (c Config) discoverYears() ([]string, error) {
+	dir := c.booksDir()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list yearly journals: %w", err)
+	}
+	var paths, unknown, flat []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if !yearDirectoryName.MatchString(entry.Name()) {
+			switch entry.Name() {
+			case payeesJournal, masterJournal, "accounts.journal", "account-payees.journal":
+				continue // Manual payee declarations or former generated files.
+			}
+			if (filepath.Ext(path) != ".journal" && filepath.Ext(path) != ".ledger") || slices.Contains(c.ChartDefs, path) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() || info.Size() != 0 {
+				flat = append(flat, filepath.Join(booksDirectory, entry.Name()))
+			}
+			continue
+		}
+		if !entry.IsDir() {
+			return nil, fmt.Errorf("year must be a nonsymlink directory: %s", path)
+		}
+		children, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("list journals in %s: %w", path, err)
+		}
+		for _, child := range children {
+			name := child.Name()
+			if filepath.Ext(name) != ".journal" && filepath.Ext(name) != ".ledger" {
+				continue
+			}
+			target := filepath.Join(path, name)
+			if !child.Type().IsRegular() {
+				return nil, fmt.Errorf("yearly journal must be a nonsymlink regular file: %s", target)
+			}
+			if !c.yearFileName(name) {
+				unknown = append(unknown, filepath.Join(booksDirectory, entry.Name(), name))
+				continue
+			}
+			paths = append(paths, target)
+		}
+	}
+	if len(flat) != 0 || len(unknown) != 0 {
+		var msg strings.Builder
+		if len(flat) != 0 {
+			fmt.Fprintf(&msg, "Flat journals would be omitted; move their entries into books/YYYY/:\n  %s\n", strings.Join(flat, "\n  "))
+		}
+		if len(unknown) != 0 {
+			fmt.Fprintf(&msg, "Unrecognized year journals:\n  %s\n", strings.Join(unknown, "\n  "))
+		}
+		msg.WriteString("Use manual.journal, statements.journal, synthetic.journal, capital.journal or a configured bank filename:\n")
+		for _, bank := range c.BankAccounts {
+			fmt.Fprintf(&msg, "  %s -> %s\n", bank.Account, bankJournalFilename(bank.Account))
+		}
+		msg.WriteString("Run wat check to rebuild generated/books.journal before retrying.")
+		return nil, fmt.Errorf("%s", msg.String())
+	}
+	return paths, nil
+}
+
+func (c Config) checkYears() error {
+	current, err := c.discoverYears()
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(current, c.yearJournals) {
+		return fmt.Errorf("yearly journals changed; restart Wat to refresh the included files")
+	}
+	return nil
+}
+
+func (c Config) writableJournal(path string) bool {
+	return c.isYearJournal(path) && filepath.Base(path) != capitalJournal
 }
 
 func within(root, path string) bool {

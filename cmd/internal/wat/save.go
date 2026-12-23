@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +21,7 @@ type Draft struct {
 	files         map[string]fileState
 	inputs        map[string]fileState
 	accounts      []string
+	payees        []string
 	accountSearch map[string]string
 	history       completionHistory
 	id            string
@@ -30,6 +33,9 @@ type Draft struct {
 }
 
 func (b *Books) snapshot() (map[string]fileState, error) {
+	if err := b.Config.checkYears(); err != nil {
+		return nil, err
+	}
 	text, err := b.run(b.Config.Journal, "files")
 	if err != nil {
 		return nil, err
@@ -63,23 +69,23 @@ func (b *Books) snapshot() (map[string]fileState, error) {
 		}
 		files[path] = fileState{data: data, mode: info.Mode().Perm()}
 	}
-	for _, target := range b.Config.writableJournals() {
+	for _, target := range b.Config.yearJournals {
 		if _, ok := files[target]; !ok {
-			return nil, fmt.Errorf("writable journal must exist and be included in journal: %s", target)
+			return nil, fmt.Errorf("yearly journal must exist and be included in journal: %s", target)
 		}
 	}
 	return files, nil
 }
 
 func (b *Books) NewDraft() (*Draft, error) {
-	return b.newDraft(b.Config.ManualJournal)
+	return b.newDraft("") // Manual entries acquire a target once the date is known.
 }
 
 func (b *Books) newDraft(target string) (*Draft, error) {
 	if err := b.checkInputs(); err != nil {
 		return nil, err
 	}
-	if !b.Config.writableJournal(target) {
+	if target != "" && !b.Config.writableJournal(target) {
 		return nil, fmt.Errorf("draft target is not a configured writable journal: %s", target)
 	}
 	files, err := b.snapshot()
@@ -119,13 +125,17 @@ func (b *Books) newDraft(target string) (*Draft, error) {
 	if err != nil {
 		return nil, err
 	}
+	payees, err := b.declaredPayees()
+	if err != nil {
+		return nil, err
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 	return &Draft{
 		books: b, files: files, accounts: accounts, accountSearch: accountSearch,
-		history: history, id: id, target: target, inputs: b.inputStates(),
+		history: history, payees: payees, id: id, target: target, inputs: b.inputStates(),
 	}, nil
 }
 
@@ -141,13 +151,31 @@ func (d *Draft) Preview(entry Entry) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	d.routeManual(entry.Date)
 	if d.statement != nil || d.revision != nil {
 		if err := d.PreviewText(text); err != nil {
 			return "", err
 		}
+	} else if err := d.requirePayee(strings.TrimSpace(entry.Payee)); err != nil {
+		return "", err
 	}
 	d.text = text
 	return text, nil
+}
+
+// Both preview paths have validated the transaction date. Revisions always
+// replace their original byte range, never append to a different file.
+func (d *Draft) routeManual(date string) {
+	if d.revision == nil && d.statement == nil && (d.target == "" || filepath.Base(d.target) == manualJournal) {
+		d.target = d.books.Config.journalAt(manualJournal, date)
+	}
+}
+
+func (d *Draft) withYear() Config {
+	cfg := d.books.Config
+	cfg.yearJournals = append(slices.Clone(cfg.yearJournals), d.target)
+	slices.Sort(cfg.yearJournals)
+	return cfg
 }
 
 func (d *Draft) unchanged() error {
@@ -196,10 +224,19 @@ func (d *Draft) validate(data []byte) error {
 }
 
 func (d *Draft) withProposedBooks(proposed map[string][]byte, check func(string) error) (err error) {
+	files := d.files
 	for path := range proposed {
-		if _, ok := d.files[path]; !ok {
+		if _, ok := files[path]; ok {
+			continue
+		}
+		if path != d.target || !d.books.Config.writableJournal(path) {
 			return fmt.Errorf("proposed journal is not included in the books: %s", path)
 		}
+		// Stage a first posting for a year without creating a live file.
+		cfg := d.withYear()
+		files = maps.Clone(d.files)
+		files[path] = fileState{}
+		files[cfg.Journal] = fileState{data: generatedMaster(cfg)}
 	}
 	root, err := os.MkdirTemp("", "wat-validate-")
 	if err != nil {
@@ -213,7 +250,7 @@ func (d *Draft) withProposedBooks(proposed map[string][]byte, check func(string)
 	root = resolvedRoot
 	staged := make(map[string]bool)
 	var journal string
-	for path, state := range d.files {
+	for path, state := range files {
 		relative, err := filepath.Rel(d.books.Config.root, path)
 		if err != nil {
 			return err
@@ -270,6 +307,10 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 			if err := d.books.validateReadableRecords(transactions, false); err != nil {
 				return err
 			}
+		} else if hasFinalAssessment(transactions) {
+			if _, _, err := d.books.billingRecords(transactions); err != nil {
+				return err
+			}
 		}
 		var selected []journalTransaction
 		ids := 0
@@ -285,6 +326,9 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 			return fmt.Errorf("proposed books must contain exactly one entry with ID %q; found %d", d.id, ids)
 		}
 		if err := d.checkStatement(selected[0]); err != nil {
+			return err
+		}
+		if err := d.requirePayee(selected[0].payee()); err != nil {
 			return err
 		}
 		if err := checkServiceTransactions(d.books.registry, selected); err != nil {
@@ -313,10 +357,61 @@ func (d *Draft) Save() (backup string, err error) {
 	if d.saved || d.text == "" {
 		return "", fmt.Errorf("preview an unsaved transaction before saving")
 	}
-	backup, d.saved, err = saveSingleFile(d.target, d.files[d.target], d.proposed(), d.unchanged, func() error {
-		return d.validate(d.proposed())
+	data := d.proposed()
+	backup, d.saved, err = d.saveJournal(data, func() error {
+		return d.validate(data)
 	})
 	return backup, err
+}
+
+func (d *Draft) saveJournal(data []byte, validate func() error) (string, bool, error) {
+	if !d.books.Config.writableJournal(d.target) {
+		return "", false, fmt.Errorf("not a writable journal: %s", d.target)
+	}
+	if _, exists := d.files[d.target]; !exists {
+		if err := d.unchanged(); err != nil {
+			return "", false, err
+		}
+		if err := validate(); err != nil {
+			return "", false, fmt.Errorf("proposed books failed validation: %w", err)
+		}
+		if err := d.includeNewYear(); err != nil {
+			return "", false, err
+		}
+	}
+	return saveSingleFile(d.target, d.files[d.target], data, d.unchanged, validate)
+}
+
+// Register an empty file before the ordinary single-journal save. A failure
+// during setup never leaves a financial posting outside the master.
+func (d *Draft) includeNewYear() error {
+	cfg := d.withYear()
+	if !bytes.Equal(d.files[cfg.Journal].data, generatedMaster(d.books.Config)) {
+		return fmt.Errorf("master journal changed; restart Wat before adding a year")
+	}
+	if err := d.unchanged(); err != nil {
+		return err
+	}
+	if err := ensureDirectory(filepath.Dir(d.target)); err != nil {
+		return fmt.Errorf("prepare journal year: %w", err)
+	}
+	if err := syncDirectory(cfg.booksDir()); err != nil {
+		return fmt.Errorf("sync books directory: %w", err)
+	}
+	if err := createExclusiveFile(d.target, nil); err != nil {
+		return err
+	}
+	if err := cfg.checkYears(); err != nil {
+		return err
+	}
+	master := generatedMaster(cfg)
+	if err := writeMaster(cfg); err != nil {
+		return fmt.Errorf("include empty %s; restart Wat: %w", d.target, err)
+	}
+	d.books.Config.yearJournals = cfg.yearJournals
+	d.files[cfg.Journal] = fileState{data: master, mode: 0600}
+	d.files[d.target] = fileState{mode: 0600}
+	return nil
 }
 
 func saveSingleFile(target string, state fileState, data []byte, unchanged, validate func() error) (backup string, saved bool, err error) {

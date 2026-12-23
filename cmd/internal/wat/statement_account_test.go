@@ -125,7 +125,7 @@ func TestStatementAccountContextPreservesBankDirectionAndSplitEvidence(t *testin
 	books, statement := statementAccountFixture(t)
 	statement.Rows[0].Description = "PGANDE refund"
 	addBankAccount(t, books, "Bank:131.200:Savings")
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(`
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(`
 2021-04-06 PG&E | Refund
     Bank:131.200:Checking  $5.00
     Expense:615.000:Utility  $-5.00
@@ -320,7 +320,7 @@ func TestStatementAccountCacheRejectsChangedEvidence(t *testing.T) {
 func TestGenericDepositIsNotAccountEvidence(t *testing.T) {
 	books, statement := statementAccountFixture(t)
 	configurePayees(t, books, "Deposit", "Deposit Supply")
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(`
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(`
 2021-03-01 Deposit | Open bank account
     Bank:131.200:Checking  $50.00
     Equity:218.000:Owner  $-50.00
@@ -334,7 +334,7 @@ func TestGenericDepositIsNotAccountEvidence(t *testing.T) {
     Bank:131.200:Checking  $5.00
     Expense:615.000:Utility  $-5.00
 `), 0600))
-	for _, description := range []string{"Deposit", "MOBILE DEPOSIT 04/01/21", "DEPOSIT | Customer checks"} {
+	for _, description := range []string{"Deposit", "MOBILE DEPOSIT 04/01/21", "DEPOSIT | Customer checks", "Journal | Customer checks"} {
 		statement.Rows[0].Description = description
 		status, err := books.StatementStatuses(statement)
 		require.NoError(t, err)
@@ -367,7 +367,7 @@ func TestGenericDepositIsNotAccountEvidence(t *testing.T) {
 func TestStatementAccountLearningRejectsCheckReferences(t *testing.T) {
 	books, statement := statementAccountFixture(t)
 	configurePayees(t, books, "PG&E", "1012")
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(`
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(`
 2021-04-10 1012 | Prior payment
     Bank:131.200:Checking  $-20.00
     Equity:218.000:Owner  $20.00

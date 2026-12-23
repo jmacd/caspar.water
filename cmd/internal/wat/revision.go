@@ -53,6 +53,17 @@ func (b *Books) transactionFile(tx journalTransaction) string {
 	return filepath.Clean(path)
 }
 
+func (b *Books) transactionLocation(tx journalTransaction) string {
+	path := b.transactionFile(tx)
+	if path == "" {
+		return "Source unavailable"
+	}
+	if rel, err := filepath.Rel(b.Config.root, path); err == nil && filepath.IsLocal(rel) {
+		path = rel
+	}
+	return fmt.Sprintf("%s:%d", filepath.ToSlash(path), tx.Source[0].Line)
+}
+
 func (b *Books) JournalEntries() ([]JournalEntry, error) {
 	if err := b.checkInputs(); err != nil {
 		return nil, err
@@ -152,7 +163,7 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 	if transactionTag(tx, "recognition-source") != "" {
 		return Entry{}, fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
 	}
-	if transactionTag(tx, "billing-close") != "" || transactionTag(tx, "billing-period") != "" || transactionTag(tx, "billing-month") != "" {
+	if transactionTag(tx, "billing-close") != "" || transactionTag(tx, "billing-period") != "" || transactionTag(tx, "billing-month") != "" || transactionTag(tx, "final-assessment") != "" {
 		return Entry{}, fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
 	}
 	unsupported := func() (Entry, error) {
@@ -210,7 +221,7 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 			return unsupported()
 		}
 	}
-	for index, posting := range tx.Postings {
+	for index, posting := range withoutPostingLocks(tx).Postings {
 		if posting.Type != "RegularPosting" || posting.Status != "Unmarked" ||
 			posting.Comment != "" || posting.Date != nil || posting.Date2 != nil ||
 			!generatedAccountTags(posting.Tags) || presentJSON(posting.Assertion) || presentJSON(posting.Original) ||
@@ -223,7 +234,21 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		if err != nil {
 			return Entry{}, err
 		}
-		entry.Postings = append(entry.Postings, Posting{Account: posting.Account, Amount: formatCents(cents)})
+		row := Posting{Account: posting.Account, Amount: formatCents(cents)}
+		if value := postingLock(tx, index+1); value != "" {
+			if entry.postingLocks == nil {
+				entry.postingLocks = make(map[Posting][]string)
+			}
+			// Preserve which occurrence carried the marker for equal debits.
+			var locks []string
+			for i, prior := range entry.Postings {
+				if prior == row {
+					locks = append(locks, postingLock(tx, i+1))
+				}
+			}
+			entry.postingLocks[row] = append(locks, value)
+		}
+		entry.Postings = append(entry.Postings, row)
 	}
 	return entry, nil
 }

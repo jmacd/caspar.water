@@ -21,8 +21,8 @@ go run ./cmd/wat --config wat/wat.yaml
 ```
 
 Use `--config /absolute/path/to/wat.yaml` for a workspace elsewhere. Startup
-regenerates account/include declarations and creates missing writable journals
-as empty files; it does not reconstruct missing history. Before opening a
+regenerates account/include declarations from the existing yearly journals;
+it does not reconstruct missing history. Before opening a
 restored workspace, verify that all authoritative files were restored.
 Edit configuration or reference charts only while Wat is stopped.
 
@@ -83,10 +83,7 @@ or financial activity are fabricated.
 version: 3
 name: Caspar Water
 chart_defs: [reference/cpuc-u39w.yaml]
-manual_journal: books/manual-2022.journal
-historical_journals:
-  - books/manual-2021.journal
-accounts:
+ledger_accounts:
   - Asset:151.000:Admin-Supplies
   - Expense:615.000:Electricity
   - Equity:218.000:Owner-Equity
@@ -94,48 +91,106 @@ bank_accounts:
   - Bank:131.200:SBMC:0000
 ```
 
-The live books layout is fixed; the reference chart path is configured:
+**Upgrading:** With Wat stopped, rename only the top-level `accounts:` key
+in `wat.yaml` to `ledger_accounts:`. Keep the list unchanged. Do not rename
+`accounts:` in `registry.yaml` or the CPUC reference chart. No journal edits
+or rebilling are needed.
+
+The workspace layout and reference chart paths are configured in `wat.yaml`:
 
 - `reference/cpuc-u39w.yaml` is the manually maintained CPUC reference chart.
 - additional reference YAML files may be added to `chart_defs`; account numbers
   must remain unique across the merged definitions.
-- `books/accounts.journal` is generated from `accounts`, `billable_expenses`, `bank_accounts`, and
-  the enabled registry's service accounts and class revenue accounts.
-- `books/payees.journal` is an ordinary hledger journal containing native
-  `payee NAME` directives. With `payee_registry: true`, it is generated from
-  canonical names and aliases in `payees.yaml`; otherwise it remains manually
-  maintained and may include other declaration journals.
-- `books/account-payees.journal`, when the account registry is enabled, is generated
-  from account names in `registry.yaml`. Do not edit it or duplicate those
-  names in `books/payees.journal`.
-- `books/books.journal` is the generated hledger include file.
-- `manual_journal` names the active writable journal that receives ordinary
-  entries; it defaults to `books/manual.journal`.
-- `historical_journals` names fixed, read-only journals included in every check
-  and report. At year rollover, move the previous `manual_journal` path into
-  this list and configure a new active yearly file.
+- `generated/books.journal` is the only generated ledger file. It declares
+  accounts from `wat.yaml` and service roles from `registry.yaml`, declares
+  customer names and the names and aliases in `payees.yaml`, and includes
+  the transaction journals via relative paths under `../books/`.
+- With `payee_registry: false`, Wat includes the manually maintained
+  `books/payees.journal` instead of generating vendor declarations from YAML.
+  Keep that file and any declaration journals it includes.
+- Wat discovers [yearly journals](#yearly-journals) under `books/YYYY/`.
+  No journal paths or wildcard patterns belong in `wat.yaml`.
 - `wat check` runs hledger's native `payees` check, so every transaction payee
   must be declared with a `payee` directive. Descriptions use native hledger
   syntax: a pipe and memo are optional, and without a pipe the entire
   description is the payee. Existing entries do not need to be rewritten as
-  `PAYEE | MEMO`. `Journal` and `Deposit` are ordinary declared payees; neither
-  requires special metadata. Wat additionally requires `Deposit` to have a
+  `PAYEE | MEMO`. `Journal` and `Deposit` are built-in transaction labels.
+  New drafts match these whole labels regardless of case, so a bank row
+  labeled `DEPOSIT` starts with payee `Deposit` without changing the bank
+  evidence. Wat declares both labels in the generated master for hledger's strict check.
+  Do not add them to `payees.yaml`. Wat still requires `Deposit` to have a
   `Bank:` posting and no `Expense:` posting.
-- each bank account receives a derived all-years journal, such as
-  `books/bank-sbmc-0000.journal`.
+- Each bank account has a derived journal name, such as `bank-sbmc-0000.journal`.
 - `sources/statements` holds Wat-managed statement sources and caches.
 - `registry.yaml`, when enabled, holds account/connection/service metadata.
 - `payees.yaml`, when enabled, holds canonical counterparty names and explicit aliases.
 - `sources/account-statements` holds immutable issued closing statements.
 
-Generated files carry a do-not-edit header and are refreshed when Wat opens the
-workspace. The generated account declarations include `commodity $` and declare
-the `Bank` hierarchy as hledger Asset type. Writable journals are created when
-missing and remain ordinary plain-text hledger files. All workspace files and
+### Moving to one generated master
+
+Run `wat check` once after upgrading. Point direct hledger commands at
+`generated/books.journal`. Read-only commands expect a prepared workspace
+and do not create the file. The master contains private names; keep it private
+even though Wat can rebuild it.
+
+Wat does not delete files from `books/`. After verifying the new master,
+you can archive the old `books.journal`, `accounts.journal` and
+`account-payees.journal` **if they carry Wat's generated header**. The same
+applies to `payees.journal` only with `payee_registry: true` and a generated
+header. Do not remove manual declarations or transaction journals.
+Keep `recognition-sources.journal` until you have [migrated its payment
+markers](#migrate-existing-recognition-schedules). Wat can read the old
+evidence header without the former `books/accounts.journal` file.
+
+### Yearly journals
+
+Wat reads these files from four-digit year directories. Each file is
+optional. Wat creates a writable file and its directory on the first save,
+never on preview. It never creates or writes `capital.journal`.
+
+| File under `books/YYYY/` | Which year? |
+| --- | --- |
+| `capital.journal` | Year of the company purchase or other hand-entered capital activity |
+| `manual.journal` | Transaction date for ordinary entries |
+| `statements.journal` | Cutoff date for the entire billing batch, or move-out date for a binding final assessment |
+| `synthetic.journal` | Source entry date for the entire insurance or property-tax schedule, even if coverage crosses New Year |
+| `bank-*.journal` | Each row's booking date, using the existing filename for that configured bank |
+
+A bank statement spanning December and January still has one reconciliation.
+Wat includes all years in `generated/books.journal`. Capital entries count
+in balances and financial reports but are read-only in Wat. No depreciation
+is calculated or posted automatically.
+
+**Switching by hand:** Stop Wat, back up the workspace and note balances.
+Remove `manual_journal` and the entire `historical_journals` list from
+`wat.yaml`. Move `books/capitalized.journal` to `books/YYYY/capital.journal`
+using the purchase year.
+Move transactions rather than copying them. Keep each entry intact, including
+its ID, dates, comments and bank-row tags. Keep each cutoff marker and its
+expense evidence with the assessments. Do not split a recognition schedule
+or move `recognition-sources.journal`, statement sources or reconciliation
+checkpoints. Wat reports unrecognized yearly journal names and nonempty
+transaction journals left in the old flat layout. Run `wat check` to rebuild the
+master and compare balances. No rebilling or regeneration of schedules is needed.
+
+The master carries a do-not-edit header and is refreshed when Wat opens the
+workspace. Its account declarations include `commodity $` and declare
+the `Bank` hierarchy as hledger Asset type. All workspace files and
 directories must be nonsymlink paths. Unknown configuration keys and additional
 YAML documents are errors.
 
 ### Canonical payee names and aliases
+
+Quit the TUI and run `wat check` to keep the complete undeclared payee list
+in your terminal while you edit. Redirect stdout to a file in your private
+workspace to save the list. The check still exits nonzero until the errors are
+resolved. `wat check --details` lists every occurrence and includes the
+original hledger diagnostic on stderr.
+
+In **4 — Check books**, undeclared payees appear once per spelling, with
+the number of uses and the first journal location. **Enter** lists every
+date and location for the selected name. **D** shows the original hledger
+error. **Esc** returns without changing declarations or transactions.
 
 Import the existing manual payee declarations once, then enable their YAML
 source in the configuration:
@@ -179,10 +234,16 @@ bank amounts, source rows, or reconciliation evidence. Existing entries are
 never rewritten merely by opening or searching them; editing an existing
 transaction starts with its recorded payee.
 
+Recognition markers protect financial details, not payee spelling or memo
+text. A corrected payee must still be declared. Finish the
+[marker migration](#migrate-existing-recognition-schedules) before correcting
+that text: the migration report verifies the original payment against the
+saved copy. Finished bank reconciliations remain locked independently.
+
 Wat generates native declarations for both canonical names and aliases, so old
 journal descriptions remain valid. Keep old names as aliases when renaming a
-canonical payee. Account names still come from `registry.yaml` and
-`books/account-payees.journal`; do not duplicate them in the payee registry. Aliases
+canonical payee. Customer names come from `registry.yaml`; do not duplicate
+them in the payee registry. Aliases
 cannot redirect an account name to a different canonical name.
 
 The journal browser and `wat history --search "POWER ONLINE"` show canonical
@@ -222,8 +283,8 @@ aliases and descriptions that include the payment amount without changing the
 original bank evidence. Listing statements does not make these requests, and
 workspaces without a configured statement model remain manual.
 
-`Deposit` is a valid journal payee, but not a payer identity. Wat does not
-learn an account from that label or use earlier generic deposits as examples.
+Neither `Deposit` nor `Journal` identifies a payer. Wat does not learn
+accounts from these labels or use generic deposits as examples.
 Without an independent match, choose the counteraccount yourself; for customer
 payments, open the row and press **F6** to split the deposit by payer.
 
@@ -297,9 +358,14 @@ Run `account init` only once. If `registry.yaml` already exists and
 go run ./cmd/wat account --config wat/wat.yaml
 ```
 
-An **account** identifies the responsible party. Its name and billing address are
+- `wat.yaml` uses `ledger_accounts` for posting accounts and defines utility-wide billing policy.
+- `registry.yaml` uses `accounts` for responsible parties, `connections` for
+  physical service points and `services` for dated responsibility. Each service
+  names its own receivable and any liability accounts.
+
+An **account** in the registry identifies the responsible party. Its name and billing address are
 maintained in `registry.yaml`; Wat generates native hledger payee declarations
-in `books/account-payees.journal` and includes that file automatically. Names are
+in `generated/books.journal`. Names are
 generated for all retained accounts, not just those with open service.
 A **connection** is the physical service point. A **service** links the two
 for an explicit date range. IDs are stable (`A-0001`, `C-0001`, `S-0001`);
@@ -391,23 +457,29 @@ issued statements. Update ID arguments in scripts, including
 billing policies. The old registry schema, CLI names and selectors are not aliases.
 
 Reopen with `wat account list`, `wat connection list` and `wat service list`
-to verify the links and refresh generated files. `wat accounts` (plural)
+to verify the links and refresh the generated master. `wat accounts` (plural)
 still lists *ledger posting accounts*. Run `wat check` and compare
 `wat service statement S-0001 --as-of YYYY-MM-DD` to the pre-edit balance
-at the same date. The new generated `books/account-payees.journal` replaces
-the old master include of `books/customers.journal`; do not rename a transaction
+at the same date. The master declares account names directly instead of
+including `books/customers.journal`; do not rename a transaction
 journal. Previously issued statements remain in their original directories.
 
 #### Connection billing classes
 
-For shared revenue accounts, add an undated `billing_classes` mapping to the
-private `registry.yaml`, and add a single `billing_class` to **each existing
-connection record**. Example excerpt (retain the other records and fields):
+**`wat.yaml`** defines the shared revenue accounts. Put `billing_classes`
+at the top level, alongside `billing`, not inside it. There is no need to
+repeat these accounts in `ledger_accounts`.
 
 ```yaml
+account_registry: true
 billing_classes:
   normal: Income:460.100:Water-Service
   commercial: Income:460.200:Commercial
+```
+
+**`registry.yaml`** selects one `billing_class` on each connection:
+
+```yaml
 connections:
   - id: C-0001
     name: Example shop
@@ -415,6 +487,12 @@ connections:
     billing_class: commercial
     billing_start: "2022-03-15"
 ```
+
+**Upgrading an existing class map:** Stop Wat and move the entire
+`billing_classes` block unchanged from `registry.yaml` to `wat.yaml`.
+Do not leave a copy in the registry. Leave `billing_class`, `billing_start`,
+`billing_shares`, services and ledger paths in place. No journal edits or
+rebilling are needed. Restart Wat and run `wat check`.
 
 `billing_start` is the first day this **connection** is eligible for billing.
 A March 15 start qualifies for a full share at a March 31 cutoff, but not at a
@@ -458,13 +536,13 @@ to `470` for a later conversion: this undated mapping does not encode when
 metered service began. `wat connection show C-0001 --as-of 2022-07-08`
 shows the connection's service activity and balances.
 
-To migrate, back up the private files and stop Wat. Define all classes and
+To switch from legacy revenue settings, stop Wat and back up the private files. Define all classes and
 assign them to all connections together; unknown or missing classes are
 errors. Remove `billing.revenue_account` and `billing.revenue_by_connection`
 from `wat.yaml` (keep `billing.bill_from`), and leave service dates unchanged
 unless separately correcting responsibility. Reopen normally (`wat connection
 list`) to refresh declarations before using the read-only billing commands.
-Registries without classes retain the legacy policy-based revenue settings.
+Workspaces without classes retain the legacy policy-based revenue settings.
 
 Create the records directly; no separate account payee declaration is needed:
 
@@ -497,12 +575,12 @@ account after reviewing its history. Optional `--credit ACCOUNT` and
 CPUC `233`. These options do not choose a prepayment policy or post money.
 Distinct service accounts cannot own overlapping ledger account subtrees.
 Declarations are generated from configured accounts and the registry together;
-do not edit `books/accounts.journal`.
+do not edit `generated/books.journal`.
 
 In the TUI, choose **Accounts / services (a)** for setup, edits, and
 reports. Address inputs use semicolons to separate address lines. Each F2 saves
 one authoritative file immediately. Cancelling a later step does not undo an
-earlier registry save. Registry saves refresh the derived account and account
+earlier registry save. Registry saves refresh the master account and payee
 declarations without editing `books/payees.journal`. Missing or outdated
 generated declarations are also rebuilt when Wat opens the workspace;
 if that refresh fails, Wat reports that metadata was saved and blocks further
@@ -553,15 +631,15 @@ tax allocations against the underlying records. Record any supported corrections
 in the normal journal workflow first, then regenerate. This is a worksheet,
 not proof that all liabilities have been recognized or a period lock.
 
-For ordinary billing, **move** eligible expenses from `accounts` into the
+For ordinary billing, **move** eligible expenses from `ledger_accounts` into the
 top-level `billable_expenses` list in your private `wat.yaml`. Each posting
 account is declared once: both lists are available to hledger and Wat, but
 only `billable_expenses` enters the cost pool. Keep assets and liabilities in
-`accounts`; their balances remain available for review. Example excerpt (not
+`ledger_accounts`; their balances remain available for review. Example excerpt (not
 an approved rate policy):
 
 ```yaml
-accounts:
+ledger_accounts:
   - Asset:174.001:Prepaid:Insurance
   - Liability:231.001:Payable:Treatment
 billable_expenses:
@@ -574,15 +652,15 @@ billing:
 The split alone is enough for `billing review`: until `billing.bill_from` is
 set, it shows *selected expenses*, not a time-qualified billing base. To
 `close`, also set the first billable month and configure [class revenue
-accounts in the registry](#connection-billing-classes), or use the legacy
-`billing.revenue_account` if the registry has no classes.
+accounts in wat.yaml](#connection-billing-classes), or use the legacy
+`billing.revenue_account` if the workspace has no classes.
 With neither billing setting nor a split, old workspaces continue
 to show the unclassified worksheet; no expenses become billable by default.
 Moving an existing account between lists does not change transactions.
 
 For a historical scenario, pass a [standalone policy](examples/billing-policy.yaml)
 to either command. It replaces the workspace expense selections and effective
-month for that invocation only. Registry classes still select the income
+month for that invocation only. The class map in `wat.yaml` still selects the income
 account: do not specify competing revenue settings in the override. For example:
 
 ```sh
@@ -710,11 +788,13 @@ its counterposting first rather than drafting a duplicate expense.
 
 **Previewing does not advance coverage.** For a hypothetical reconstruction,
 add `--output /private/path/2021-12.journal` to create a new file outside
-the workspace. To **book** the proposed charges, repeat the same command with
-`--apply TOKEN`, using the review token from the preview. Do not apply a
-hypothetical gross charge on top of one already billed. Apply writes the
-reviewed entries and a posting-free `Journal` transaction to the active manual
-journal in one save, with a recovery copy. The `Journal` payee must be declared.
+the workspace. To **book** charges, use `--apply` instead of `--output`.
+No prior preview or confirmation prompt is required. Wat calculates from the
+current books and checks readiness before posting. Do not apply a hypothetical
+gross charge on top of one already billed. Apply writes the assessments
+and a posting-free `Journal` transaction in one save with a
+recovery copy, to the cutoff year's `statements.journal` in the
+[year-directory layout](#yearly-journals).
 An externally generated journal deliberately included in the books also counts
 as applied; do not both include it and apply it.
 
@@ -738,10 +818,10 @@ eligible connections leaves the entire pool unbilled and produces a warning.
 There are no per-close weights, recipient selections or divisor overrides.
 Before `bill_from`, costs remain unassigned without markup or carry-forward,
 even if the review spans the start of billing. At a move, use the outgoing
-service's last day as the cutoff. Continuing accounts accumulate charges on
-their existing receivables; the next occupant gets a different service account.
-Wat does not prorate one pool across two occupants: if responsibility changes
-within the connection's eligible interval, split the close at that boundary.
+service's last day as the cutoff unless you have recorded a
+[binding final assessment](#binding-final-assessment-at-move-out).
+Continuing accounts accumulate charges on their existing receivables;
+the next occupant gets a different service account.
 
 Each nonzero assessment is dated at the cutoff, debits the responsible
 service's `141` receivable and credits the selected revenue account (reversed
@@ -777,8 +857,8 @@ billing:
   bill_from: "2021-01"
 ```
 
-In `registry.yaml`, use the [shared class map](#connection-billing-classes):
-assign `commercial` to the commercial connection and `normal` to each
+Define the [shared class map](#connection-billing-classes) in `wat.yaml`.
+In `registry.yaml`, assign `commercial` to the commercial connection and `normal` to each
 ordinary connection. This does not assign a per-connection revenue number.
 
 `bill_from` selects the first eligible **month**; `--from` below selects the
@@ -789,7 +869,8 @@ of the start of actual service responsibility, correct only the verified
 opening records with Wat stopped, then inspect the private diff. There is
 no CLI command to edit an existing service start. Keep service IDs, later
 move-ins and ownership changes intact. If responsibility really changed
-within this interval, split the billing period rather than backdating anyone.
+within this interval, split the billing period or record a documented
+binding final assessment rather than backdating anyone.
 
 **Preview in the terminal.** Open Wat normally, then press **b — Billing
 close**. Enter `2021-01-15` for **From**, `2022-03-31` for **Through**, `0`
@@ -816,7 +897,7 @@ monthly worksheet and nonbank balances stay in `wat billing review`;
 they are not repeated above the assessment.
 **Esc** lets you revise the terms. To book the displayed batch, press **p**
 and explicitly choose **Post reviewed charges** (the default is Cancel).
-No review-token copying is needed. A stale snapshot requires a new preview.
+A stale snapshot requires a new preview.
 The result includes the recovery-copy path and next unbilled day; that day is
 prefilled the next time you open Billing close. `wat billing` also opens the
 form directly when run in a terminal.
@@ -844,16 +925,13 @@ service's `141` account and the corresponding revenue credit. No part of the
 nine unbilled shares should appear as account debt. Stop if the preview
 leaves early costs outside the allocation unexpectedly or identifies a move.
 
-**Apply once, after review.** Copy the `Review token:` value just above
-`End billing assessment` in the **live close preview**, not from `billing review`, an old export or a test
-copy. Run the same command with just the token added:
+**Apply once.** This uses the current inputs, even if they changed after a preview:
 
 ```sh
-first_bill --apply 'PASTE_LIVE_REVIEW_TOKEN_HERE'
+first_bill --apply
 ```
 
-If the token does not match, run `first_bill` again and review the new
-preview. On success Wat prints the recovery-copy path and next unbilled day.
+On success Wat prints the recovery-copy path and next unbilled day.
 Verify both the cutoff and a service balance:
 
 ```sh
@@ -928,8 +1006,9 @@ wat account show A-0001 --as-of 2026-11-16
 wat connection show C-0001 --as-of 2026-11-16
 ```
 
-Reports are read-only text, using hledger's opening balances, dated registers,
-and closing balances. The end date is inclusive; the default start is the
+Reports are read-only text. Each posting shows the date, signed change,
+running balance and description. A negative receivable is a customer credit.
+The end date is inclusive; the default start is the
 service start (or the as-of date for service not yet begun). Earlier postings
 remain in the opening balance. Account/connection reports keep each service
 account and liability separate, rather than silently transferring or netting
@@ -970,7 +1049,11 @@ Later-posted noncash charges/adjustments require a transaction-level
 adds it; the ordinary ledger editor can also supply it. Unsupported postclosure
 charges are rejected, including when attempting to close an account with such
 entries already present. Later receipts, actual refunds, and applications
-between that service account's own roles remain possible. Account postings
+between that service account's own roles remain possible. For a deposit
+combining a former customer's payment and an owner contribution, use the
+transaction editor to debit the bank once and credit each account separately.
+No `service-through` tag is needed when the bank debit funds all the credits.
+Only the customer's portion reduces that service's receivable. Account postings
 must use exact USD regular postings without commodity costs or separate posting
 dates.
 
@@ -998,6 +1081,37 @@ transactions, not the contents of externally referenced source documents.
 Settlement is derived only when service has ended, confirmation is valid as of
 the requested date, and **each** configured receivable/credit/deposit balance is
 zero. Opposite balances in different roles are not silently netted.
+
+### Binding final assessment at move-out
+
+Use this only when the **charge is final** under the closing agreement,
+not for an estimate subject to adjustment, a prepayment or a security deposit.
+Close the outgoing service first. In its service menu choose **m — Binding
+final assessment at move-out**, or preview:
+
+```sh
+wat service final-assessment S-0001 --amount 150.00 --reference "Closing invoice 42"
+# Review coverage, date and both postings. Repeat with --save to record it once.
+```
+
+Enter **only the new service charge**. With $100 already due and a $250
+settlement, enter $150. Wat debits the service receivable and credits the
+configured water revenue account on the last inclusive service day. Coverage
+starts after the previous cutoff, no earlier than `billing.bill_from`,
+connection enrollment or the service start. Record the $250 bank receipt
+separately against that receivable. Neither the receipt nor `service adjust`
+substitutes for a binding assessment. Confirmation and settlement remain separate.
+
+At regular close the connection receives its usual share of the pool **once**.
+Wat divides that amount by inclusive days of responsibility, assigning any
+odd cent by largest remainder (earlier service wins a tie). The outgoing
+portion is for comparison only: **variance = final already posted minus normal
+portion**. There is no variance posting, refund or extra charge. Only the
+successor's portion is posted, never the remainder after subtracting the
+closing invoice. The cutoff links to the final assessment but does not count
+it as a new posting. If the cutoff is the move-out day, there is no new
+charge for that connection. Otherwise one successor must start the following
+day and cover the rest of the interval; gaps or further moves block the close.
 
 ### Apply liabilities and allocate an actual refund
 
@@ -1076,7 +1190,7 @@ A closed account with debt, an unapplied deposit, or a stale billing
 confirmation is a valid intermediate state; preserve it rather than changing
 money to make a checkpoint look complete. Back up the **whole workspace**:
 configuration, every configured chart, native payee declarations and includes,
-all manual/historical/bank journals, the registry, mappings/review artifacts,
+all year directories including capital journals, the registry, mappings/review artifacts,
 and the complete `sources/` tree. Bank PDFs, extractions and reconciliation
 checkpoints are needed together. Issued statements are historical artifacts;
 do not discard them as regenerable reports.
@@ -1101,10 +1215,10 @@ test ! -e /private/restores/wat-0001 &&
 ```
 
 Verify the restored file inventory and contents against the stopped snapshot
-**before** starting Wat. Missing writable journals would otherwise be recreated
-empty. Use a new directory, retain the original, and never mix registry,
-journals or checkpoints from different snapshots. Only `books/accounts.journal`
-and `books/books.journal` are regenerated declarations; other files are not
+**before** starting Wat. A missing journal may look like a year with no activity.
+Use a new directory, retain the original, and never mix registry,
+journals or checkpoints from different snapshots. Only `generated/books.journal`
+is regenerated from the workspace; other files are not
 reconstructed at startup.
 
 From the application checkout, open the copy explicitly:
@@ -1114,7 +1228,7 @@ go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml check
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml account list
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service settle S-0001 --as-of 2026-11-18
 go run ./cmd/wat --config /private/restores/wat-0001/wat.yaml service statement S-0001 --as-of 2026-11-18
-hledger --no-conf -f /private/restores/wat-0001/books/books.journal balance
+hledger --no-conf -f /private/restores/wat-0001/generated/books.journal balance
 ```
 
 Use the same account IDs and as-of dates as the pre-backup comparison. Confirm
@@ -1208,6 +1322,28 @@ before incorporating any transaction. Temporary source row identifiers appear
 only in unresolved review comments, not in balanced candidate entries intended
 for the replacement journal.
 
+## Export costs and financial statements for closed billing periods
+
+`wat billing costs` writes JSON to stdout. For example:
+
+```sh
+wat billing costs --accounts 408.1,615,618,640,650.1,650.2,684
+```
+
+Use the formal CPUC numbers for your workspace. `--accounts` is an allowlist,
+not a filter: Wat stops if any account in the **current** `billable_expenses`
+selection falls outside the list. It checks the expense evidence at each
+cutoff and reports coverage dates and signed monthly cents by formal account
+across contiguous closed periods.
+
+Add `--statements` to include aggregate profit and loss for each period and
+a balance sheet as of its inclusive cutoff. Equity includes cumulative net
+earnings. The export omits customer, payee and bank names, but a monthly
+total can still identify a single expense. Review the figures before sharing.
+
+For the proposed calendar-year report and customer guide, see
+[Plan 0100](../../docs/planning/0100-wat-accrual-accounting/README.md).
+
 ## CPUC chart and local posting accounts
 
 The master chart stores structured CPUC accounts:
@@ -1233,7 +1369,7 @@ listings and mapping choices.
 
 Local posting accounts in `wat.yaml` use
 `Category:xxx.yyy:LocalName[:MoreNames...]`. Wat materializes them as these
-declarations in generated `books/accounts.journal`:
+declarations in `generated/books.journal`:
 
 ```journal
 account Bank  ; type: A
@@ -1562,8 +1698,23 @@ alter extracted statement rows, reconciliation evidence, payee declarations,
 or journals. An exact QuickBooks
 payee takes precedence and suppresses a split for a different payee; a nonempty
 QuickBooks memo takes precedence, while a matched AI split remains editable.
-The progress screen identifies that page images are being sent to the
+The progress screen identifies when page images are being sent to the
 configured endpoint.
+
+A check-image reading is a suggestion, not a payee declaration. If the
+spelling is unknown, **Payee (undeclared)** flags it in the entry form.
+On Save, **Resolve payee** shows the check-image suggestion and confidence
+when available. Type to filter declared names and aliases, then press
+**Enter** to use the selected name for this transaction only. **Esc**
+returns to editing without accepting a name. Neither action changes the
+check-image cache or creates an alias.
+
+For a genuinely new payee, first verify or correct the spelling in the
+entry. On the resolution screen, **F2 Declare new** asks for confirmation
+before saving that name, not the filter text. The declaration is a
+separate save and remains even if you discard the transaction. Review the
+draft and press **F2** again to post it.
+
 Some statements present a dated zero-value beginning/ending balance as a row.
 `wat` omits such rows from the posting queue and shows an extraction notice;
 opening and closing balances remain part of mandatory arithmetic verification.
@@ -1575,18 +1726,49 @@ export; the operator must ensure it belongs to the supplied PDF. Neither option
 writes journal postings. Once cached, omit extraction-seed options so row
 identities remain stable.
 
-## Spread a saved payment posting over calendar months
+## Spread a saved prepaid posting over calendar months
 
 On the revision form, focus the **account or amount of the asset debit** and
 press **F5**. Save and reopen any edited source first. Alternatively press
-**F5** on the saved transaction in journal history and choose its posting;
-this also works for historical or reconciled payments with a unique ID.
-Spreading never edits the payment or posts another bank movement.
+**F5** on the saved transaction in journal history and choose its posting.
+With `evidence_version: 2`, a new spread requires a saved source entry in a
+writable journal with a unique `id` and no finished reconciliation. Wat inserts
+one comment directly below the selected prepaid debit. It never posts another
+bank movement.
+
+A bank payment is not required. An owner payment (218) can fund a prepaid
+debit. A plant-tax entry that credits the configured tax liability (236)
+uses **asset**: each month debits expense and credits the prepaid asset (174).
+The spread leaves the original funding intact. A later bank entry settling
+that payable is not another prepayment; do not spread it.
+
+For example, add a unique `; id:` under the header of an existing manual
+entry if it lacks one. Do not add a second copy of the transaction.
+
+```journal
+2021-07-01 ! Journal | Plant tax payable
+    ; id: plant-tax-2021-h2
+    Asset:174.001:Prepaid:Taxes:Plant:PARCEL  $600.00
+    Liability:236.001:Tax:Accrued:Plant:PARCEL
+```
+
+Preview by naming the prepaid account exactly as it appears in the entry:
+
+```sh
+wat spread plant-tax-2021-h2 --account Asset:174.001:Prepaid:Taxes:Plant:PARCEL --coverage 2021-H2
+```
+
+Wat looks up the account again on apply, so reordering the postings does not
+change the selection. If the account occurs more than once in the transaction,
+use F5 in journal history to choose the specific debit.
+For a pending (`!`) entry, use the CLI or F5 directly in journal history,
+not the structured revision form.
 
 - Plant tax: `Asset:174.001:Prepaid:Taxes:Plant:PARCEL` releases to
   `Expense:408.101:Tax:Property:Plant:PARCEL` at each of six month ends.
   Confirm the year and H1 (January–June) or H2 (July–December) against the tax
-  bill, not just the check date. Wat recommends **accrual**: month ends before
+  bill, not just the check date. For bank-funded tax, Wat defaults to
+  **accrual**: month ends before
   payment credit `Liability:236.001:Tax:Accrued:Plant:PARCEL`. On the payment
   date, the schedule clears just that accrued amount against the tax asset.
   The remaining prepaid amount stays in that same asset account until each
@@ -1595,14 +1777,36 @@ Spreading never edits the payment or posts another bank movement.
   [CPUC U-39-W](https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/standard-practice/sp-u-39-w.pdf),
   accounts 236.B and 174.A.
 - Insurance: select the policy's **effective month**, not necessarily the
-  payment month. Wat debits `Expense:684.000:Insurance:General` and credits
-  `Asset:174.001:Prepaid:Insurance` at twelve consecutive month ends.
+  payment month. Wat debits insurance expense (684) at twelve month ends.
+  Month ends strictly before the bank or owner payment credit the configured
+  insurance payable (231). On the payment date one entry debits that payable
+  and credits prepaid insurance (174) for the total accrued. Month ends on
+  or after payment credit prepaid insurance directly.
 
-The required posting accounts and `Journal` payee must be declared. The
+For example, add the following account to `ledger_accounts` and the `liability`
+field to the **existing** insurance rule in `wat.yaml`, then run `wat check`:
+
+```yaml
+ledger_accounts:
+  - Liability:231.002:Payable:Insurance
+
+recognition_rules:
+  - kind: insurance
+    asset: Asset:174.001:Prepaid:Insurance
+    expense: Expense:684.000:Insurance:General
+    liability: Liability:231.002:Payable:Insurance
+    billing_check: monthly_expense
+```
+
+For a new insurance schedule with a month end before payment, both the CLI
+and F5 require the payable. Neither `--method asset` nor `--acknowledge`
+bypasses that requirement. Adding a payable does not change posted schedules.
+
+The required posting accounts must be declared. The
 amount is divided in whole cents, with extra cents going to the earliest
 months. F5 previews the automatic accounting method without a method selector.
 The preview shows one row per monthly expense. Any payment-day clearing of
-accrued tax appears separately; it is not another expense. **F4** toggles the
+accrued tax or insurance appears separately; it is not another expense. **F4** toggles the
 full posting details, including exact account names and the source ID.
 Warnings remain visible in both views (`NO_COLOR=1` omits styling).
 Use PgUp/PgDn to scroll. Changing the
@@ -1614,17 +1818,98 @@ applied billing. Warnings require explicit acknowledgment; cancel if the
 costs were already recognized.
 
 ```sh
-wat spread TRANSACTION-ID --posting 3 --coverage 2022-H1
-wat spread TRANSACTION-ID --posting 2 --coverage 2023-11
+wat spread TRANSACTION-ID --account Asset:174.001:Prepaid:Insurance --coverage 2023-11
+wat spread TRANSACTION-ID --account Asset:174.001:Prepaid:Insurance --coverage 2023-11 --apply
 ```
 
-CLI preview is read-only; `--method` remains an explicit override. Existing
-schedules retain their recorded accounting method. Add `--apply REVIEW-TOKEN` to the same command,
-and `--acknowledge` only if you have reviewed warnings. Applying writes the
-linked schedule to the active manual journal in one save with a recovery
-copy. An already-applied schedule is displayed, not duplicated. Missing or
+The first command previews without writing. Wat shows where it will insert
+the lock automatically; do not paste it into the journal. The second
+command calculates and saves directly from the current books.
+
+When the preview says **No warnings**, use `--apply` to save. If a release
+would put the prepaid asset in credit, check the projected balance and date
+against the coverage and source dates. For prior activity or overlapping
+bills, confirm that the expense won't be counted twice. Use
+`--apply --acknowledge` only after resolving those questions. **Already
+recorded** means no action is needed.
+
+`--method asset` can override the bank-funded tax default. Existing schedules
+retain their recorded accounting method. In the
+[year-directory layout](#yearly-journals), the target is the source entry year's
+`synthetic.journal`. An already-applied schedule is displayed, not duplicated. Missing or
 changed entries in a partially present schedule require manual reconciliation.
-The source bank evidence, expense billing policy and prior bills are unchanged.
+The expense billing policy and prior bills are unchanged.
+
+### Rebuild manual releases and dependent assessments
+
+For historical reconstruction, stop Wat, back up the whole workspace, and
+record the cutoff dates, markup, policy and customer balances before editing.
+Keep issued statements, payments, original prepaid debits and later settlements.
+
+1. Set aside the affected assessment batches and all later batches, including
+   their cutoff markers and expense evidence. Remove only the manual releases
+   being replaced. Preserve unrelated entries and verified schedules.
+2. Give each source entry a unique `id` and run `wat check` to refresh the
+   master. Preview and apply each spread separately. Verify coverage against
+   the original documents: a January policy funded in February should show a
+   January accrual and a February clearing, not a second insurance expense.
+3. Run `wat check`. Preview and apply `wat billing close` in chronological
+   order with the original markup and policy. Use `--from` for the first
+   cutoff if no earlier cutoff remains, then only `--through` for each next
+   cutoff. Use `--apply` to record each batch. Compare expense totals
+   and customer balances against the backup: month-end timing and cent
+   rounding can move costs across cutoffs even when annual totals agree.
+
+### Recognition markers
+
+The marker belongs to the prepaid posting selected by `--account`, not to
+the transaction header:
+
+```journal
+    Bank:131.200:Checking  $-120.00
+    Asset:174.001:Prepaid:Insurance  $120.00
+        ; recognition-lock: 2023-11 asset CHECKSUM
+```
+
+Move the comment with the posting when reordering. The SHA-256 checksum
+covers the payment ID, dates, bank-row link, all accounts and amounts in
+cents (including repeated postings), the selected debit, coverage, method
+and expected schedule entries. It does not depend on posting order, payee,
+memo or filename. Each `recognition-schedule` number identifies a schedule
+within its payment, not a row. Wat verifies each linked entry and rejects a
+marker without its schedule. Finished bank reconciliations still lock the
+exact transaction. Keep private version history: checksums detect inconsistent
+edits, not deliberate rewriting of both records.
+
+Review the proposed marker and schedule before applying. Wat validates both
+together. If they share a journal, Wat saves them together. Otherwise, Wat
+saves the payment marker first and the schedule second, with a recovery copy
+for each file. These two saves are **not atomic**. If Wat reports an incomplete
+spread, stop editing, inspect both files and the reported recovery copy,
+and restore the payment only after confirming the schedule was not written.
+Run `wat check` before previewing again.
+
+### Migrate existing recognition schedules
+
+For `evidence_version: 2` with `recognition-sources.journal` or numbered
+`recognition-lock-N` comments, stop Wat and back up the books. Keep any
+old evidence file in place. Do not reorder numbered locks before migration.
+
+`wat check` and normal use require a posting lock for every recorded schedule,
+even during a partial migration. Only `wat recognition-markers` reads the old
+evidence to generate migration instructions.
+
+1. Run `wat recognition-markers`. This read-only report verifies the old
+   evidence and schedules, then prints the journal path, line, payment ID
+   and exact comment for each missing marker. It does not refresh the master.
+2. In the **original payment**, insert each indented comment directly below
+   the indicated prepaid account and amount. Remove the old numbered comment
+   if instructed. Use the ID to find the payment as line numbers shift.
+   Leave the synthetic entries unchanged: their old `recognition-posting`
+   numbers identify the original schedules after migration.
+3. Rerun `wat recognition-markers`. Only when it reports no missing markers,
+   archive `recognition-sources.journal` if present outside the workspace,
+   then run `wat check`. Do not include the archive or reapply the spreads.
 
 ## Revise working entries
 
@@ -1644,10 +1929,9 @@ the filter. Up/Down selects a row, Enter revises it, and Esc or `q` returns
 to the menu. These key instructions appear once in the footer rather than on
 every transaction.
 
-The configured `manual_journal` and the derived bank journals are writable
-sections. Configured `historical_journals` are fixed and read-only.
-Transactions are revised in the same source journal: ordinary entries stay in
-the active manual journal, and statement-derived entries stay in their bank journal.
+Manual and bank journals are writable; `capital.journal` is read-only.
+Revisions replace the entry in its original source journal,
+even if you correct a date. They never move an entry between years.
 Entries in other included journals remain read-only.
 Existing books are not migrated or changed just by opening this screen.
 Deletion and period closing are not implemented. A transaction becomes
@@ -1656,10 +1940,10 @@ removes that checkpoint without reversing journal entries.
 
 A revision preserves the transaction's stable `id`, replaces only its original
 source range, and leaves all bytes outside that range intact. It never appends
-a duplicate transaction. Transaction-level notes and additional comment tags
-are retained. IDs must be nonempty and unique across the included books.
-Entries using features the structured form cannot preserve, such as posting
-annotations, cleared/pending status, secondary dates, transaction codes,
+a duplicate transaction. Transaction-level notes, additional comment tags
+and posting recognition locks are retained. IDs must be nonempty and unique
+across the included books. Entries using features the structured form cannot
+preserve, such as other posting annotations, cleared/pending status, secondary dates, transaction codes,
 prices, or balance assertions, remain read-only rather than losing information.
 F4 is still available once an entry has been opened for revision.
 
@@ -1716,8 +2000,11 @@ incorrect total. A balanced amount total alone does not mean the entry is valid.
 Enter the actual transaction date in `YYYY-MM-DD` form. Enter the payee,
 description/memo, reference, and source reference. The form renders new entries
 as `PAYEE | MEMO`; `wat check` also accepts native descriptions without a memo.
-The payee must be declared in the books, either manually in `books/payees.journal`
-or automatically from the account registry in `books/account-payees.journal`.
+The payee must be declared in the books, through `payees.yaml` when enabled,
+through manual `books/payees.journal` declarations otherwise, or through
+the account registry. Both the structured form and ledger-text editor check
+the proposed transaction's payee, not unrelated historical entries. Use
+`wat check` to audit the whole journal.
 Every saved entry also receives a stable random `id` tag. Reference/source tags cannot contain
 commas; fields cannot contain control characters. Payee/description cannot
 contain journal delimiters `;` or `|`.
@@ -1781,8 +2068,8 @@ with the original customer. The ledger account paths and amounts are unchanged.
 The journals remain usable directly:
 
 ```sh
-hledger -f wat/books/books.journal
-hledger-ui -f wat/books/books.journal
+hledger -f wat/generated/books.journal
+hledger-ui -f wat/generated/books.journal
 ```
 
 The structured revision workflow handles supported working entries. For

@@ -100,6 +100,28 @@ func (d *Draft) PreviewText(text string) (err error) {
 	return d.previewText(text, true)
 }
 
+// Only change the payee in an already parsed single transaction. Preserve
+// leading comments, status, code, memo, postings and the original line endings.
+func replaceEditedPayee(text, old, name string) (string, bool) {
+	offset := 0
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), ";") {
+			offset += len(line)
+			continue
+		}
+		header, _, _ := strings.Cut(line, ";")
+		header, _, _ = strings.Cut(header, "|")
+		header = strings.TrimRight(header, " \t\r\n")
+		prefix, ok := strings.CutSuffix(header, old)
+		if !ok || len(prefix) < 11 || !strings.HasSuffix(prefix, " ") && !strings.HasSuffix(prefix, "\t") {
+			return text, false
+		}
+		start := offset + len(prefix)
+		return text[:start] + name + text[start+len(old):], true
+	}
+	return text, false
+}
+
 func (d *Draft) previewText(text string, requireDetail bool) (err error) {
 	if d.saved {
 		return fmt.Errorf("this transaction has already been saved")
@@ -200,6 +222,7 @@ func (d *Draft) previewText(text string, requireDetail bool) (err error) {
 	if err := d.unchanged(); err != nil {
 		return err
 	}
+	d.routeManual(tx.Date)
 	if err := d.validateBooks(d.proposedText(text), requireDetail); err != nil {
 		return fmt.Errorf("proposed books failed validation: %w", err)
 	}

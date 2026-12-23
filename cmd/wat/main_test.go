@@ -49,14 +49,14 @@ func TestStatementFlagAndCache(t *testing.T) {
 	}
 	root := t.TempDir()
 	config := filepath.Join(root, "wat.yaml")
-	require.NoError(t, os.Mkdir(filepath.Join(root, "books"), 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "books", "2021"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
 	for name, text := range map[string]string{
-		"wat.yaml":                 "version: 3\nname: Test\nchart_defs:\n  - reference/cpuc-u39w.yaml\naccounts:\n  - Equity:218.000:Owner\nbank_accounts:\n  - Bank:131.200:Checking\n",
-		"reference/cpuc-u39w.yaml": testAccountChart,
-		"books/manual.journal":     "",
-		"statement.pdf":            "%PDF-1.7\nsynthetic\n",
-		"extract.json":             `{"transactions":[{"booking_date":"2021-11-10","description":"DEPOSIT","amount":"100.00","currency":"USD","account_id":"Checking"}],"verification":{"opening_balance":"0.00","closing_balance":"100.00"}}`,
+		"wat.yaml":                  "version: 3\nname: Test\nchart_defs:\n  - reference/cpuc-u39w.yaml\nledger_accounts:\n  - Equity:218.000:Owner\nbank_accounts:\n  - Bank:131.200:Checking\n",
+		"reference/cpuc-u39w.yaml":  testAccountChart,
+		"books/2021/manual.journal": "",
+		"statement.pdf":             "%PDF-1.7\nsynthetic\n",
+		"extract.json":              `{"transactions":[{"booking_date":"2021-11-10","description":"DEPOSIT","amount":"100.00","currency":"USD","account_id":"Checking"}],"verification":{"opening_balance":"0.00","closing_balance":"100.00"}}`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
 	}
@@ -145,7 +145,7 @@ func TestStatementFlagAndCache(t *testing.T) {
 		cmd.SetArgs(append([]string{"--config", config}, args...))
 		require.Error(t, cmd.Execute())
 	}
-	content, err := os.ReadFile(filepath.Join(root, "books", "manual.journal"))
+	content, err := os.ReadFile(filepath.Join(root, "books", "2021", "manual.journal"))
 	require.NoError(t, err)
 	require.Empty(t, content, "ingesting/checking a statement must not create journal postings")
 }
@@ -172,16 +172,16 @@ func TestCheckAndReports(t *testing.T) {
 		t.Skip("hledger integration tests require hledger on PATH")
 	}
 	workspace := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(workspace, "books"), 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(workspace, "books", "2021"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(workspace, "reference"), 0700))
 	for name, text := range map[string]string{
 		"wat.yaml": "version: 3\nname: Test\nchart_defs:\n" +
-			"  - reference/cpuc-u39w.yaml\naccounts:\n" +
+			"  - reference/cpuc-u39w.yaml\nledger_accounts:\n" +
 			"  - Equity:218.000:Owner\nbank_accounts:\n" +
 			"  - Bank:131.200:Checking\n",
 		"reference/cpuc-u39w.yaml": testAccountChart,
 		"books/payees.journal":     "payee Legacy contribution\n",
-		"books/manual.journal": `2021-01-01 Legacy contribution
+		"books/2021/manual.journal": `2021-01-01 Legacy contribution
     Bank:131.200:Checking  $100
     Equity:218.000:Owner  $-100
 `,

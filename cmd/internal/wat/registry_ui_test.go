@@ -27,7 +27,7 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	frame := key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "Saved S-0001")
 	require.NotEqual(t, before, read(t, books.Config.Registry))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	key(tcell.KeyEnter, 0)
 	// Menu entries: three setup actions, account, connection, then this service.
 	for i := 0; i < 5; i++ {
@@ -61,7 +61,7 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Statement issued")
 	require.FileExists(t, filepath.Join(books.Config.Sources, "account-statements", "S-0001", "statement-0001.txt"))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 }
 
 func TestServiceAdjustmentFormRequiresPreviewBeforeSave(t *testing.T) {
@@ -85,13 +85,31 @@ func TestServiceAdjustmentFormRequiresPreviewBeforeSave(t *testing.T) {
 	frame := key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Preview - NOT SAVED")
 	require.Contains(t, frame.text, "service-through: 2021-01-31")
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
-	data, err := os.ReadFile(books.Config.ManualJournal)
+	data, err := os.ReadFile(books.Config.journalAt(manualJournal, time.Now().Format(time.DateOnly)))
 	require.NoError(t, err)
 	require.Contains(t, string(data), "Approved final service charge")
 	require.Equal(t, 1, strings.Count(string(data), "; id:"))
+}
+
+func TestBindingFinalForm(t *testing.T) {
+	b := bindingFixture(t)
+	before := read(t, b.Config.fixtureManual())
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.accountDetails("service", "S-0001") })
+	key(tcell.KeyRune, 'm')
+	for _, field := range []string{"125", "Closing invoice"} {
+		for _, r := range field {
+			key(tcell.KeyRune, r)
+		}
+		key(tcell.KeyTab, 0)
+	}
+	frame := key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Preview - NOT SAVED")
+	require.Contains(t, frame.text, "Binding final assessment S-0001 2021-04-01..2021-08-10")
+	require.Equal(t, before, read(t, b.Config.fixtureManual()))
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Transaction saved and validated")
 }
 
 func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
@@ -123,7 +141,7 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.Len(t, registry.Connections, 2)
 	require.Equal(t, []string{"200 Example Street", "Exampletown"}, registry.Connections[1].ServiceAddress.Lines)
 	require.Equal(t, "2021-05-01", registry.Connections[1].BillingStart)
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 
 	key(tcell.KeyEnter, 0)
 	key(tcell.KeyRune, 'o')
@@ -143,7 +161,24 @@ func TestAccountFormsSaveAndCancelDirectly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, registry.Services, 2)
 	require.Equal(t, "C-0002", registry.Services[1].Connection)
-	require.Contains(t, read(t, books.Config.LocalAccounts), "Asset:141.000:Accounts:S-0002")
+	require.Contains(t, read(t, books.Config.Journal), "Asset:141.000:Accounts:S-0002")
+}
+
+func TestAccountStatementKeepsAmountsBeforeLongDescriptions(t *testing.T) {
+	b := accountFixture(t)
+	saveAccountEntry(t, b, "2021-01-15", "Example Account", strings.Repeat("Long assessment description ", 6), []Posting{
+		{serviceAR, "75"}, {serviceIncome, "-75"},
+	})
+	saveAccountEntry(t, b, "2021-02-01", "Deposit", "Payment", []Posting{
+		{serviceBank, "80"}, {serviceAR, "-80"},
+	})
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.accountReportForm("account", "A-0001") })
+	key(tcell.KeyTab, 0)
+	key(tcell.KeyTab, 0)
+	frame := key(tcell.KeyEnter, 0)
+	require.Regexp(t, `2021-01-15 +\$75\.00 +\$75\.00 +Long assessment`, frame.text)
+	require.Regexp(t, `2021-02-01 +-\$80\.00 +-\$5\.00 +Deposit`, frame.text)
+	require.Contains(t, frame.text, "Closing balance: -$5.00")
 }
 
 func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
@@ -160,7 +195,7 @@ func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
 	id := saveAccountEntry(t, b, "2021-02-01", "Deposit", "Payment", []Posting{
 		{serviceBank, "20.00"}, {serviceAR, "-20.00"},
 	})
-	original := read(t, b.Config.ManualJournal)
+	original := read(t, b.Config.fixtureManual())
 	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.report("balance-sheet") })
 	require.Contains(t, frame.text, "h Customer history")
 	require.Contains(t, key(tcell.KeyRune, 'h').text, "Another customer")
@@ -174,14 +209,14 @@ func TestCustomerHistoryFromBalanceSheet(t *testing.T) {
 	require.Contains(t, frame.text, "-$20.00")
 	require.Contains(t, frame.text, "$30.00")
 	frame = key(tcell.KeyEnter, 0)
-	require.Contains(t, frame.text, "books/manual.journal:")
+	require.Contains(t, frame.text, "books/2021/manual.journal:")
 	require.Contains(t, frame.text, "id: "+id)
 	require.Contains(t, frame.text, serviceBank)
 	require.Contains(t, frame.text, serviceAR)
 	key(tcell.KeyEscape, 0)
 	key(tcell.KeyEscape, 0)
 	require.Contains(t, key(tcell.KeyEscape, 0).text, "balance-sheet")
-	require.Equal(t, original, read(t, b.Config.ManualJournal))
+	require.Equal(t, original, read(t, b.Config.fixtureManual()))
 }
 
 func TestBrowseRegistryFollowsLinksBothWays(t *testing.T) {
@@ -218,7 +253,7 @@ func TestFirstConnectionFormSavesWithLegacyJournalDescription(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, registry.Connections, 1)
 	require.Equal(t, "First house", registry.Connections[0].Name)
-	require.Equal(t, legacyAccountJournal, read(t, books.Config.ManualJournal))
+	require.Equal(t, legacyAccountJournal, read(t, books.Config.fixtureManual()))
 }
 
 func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
@@ -240,9 +275,9 @@ func TestAccountFormCreatesNameWithoutManualPayee(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, registry.Accounts, 1)
 	require.Equal(t, "New Account", registry.Accounts[0].Payee)
-	require.Contains(t, read(t, books.Config.AccountPayees), "payee New Account\n")
+	require.Contains(t, read(t, books.Config.Journal), "payee New Account\n")
 	require.Empty(t, read(t, books.Config.Payees))
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	require.NoError(t, books.Check())
 }
 
@@ -305,7 +340,7 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 	id := saveAccountEntry(t, books, "2021-04-01", "Deposit", "Payment", []Posting{
 		{"Bank:131.200:Checking", "100.00"}, {"Equity:218.000:Owner", "-100.00"},
 	})
-	original := read(t, books.Config.ManualJournal)
+	original := read(t, books.Config.fixtureManual())
 	draft, entry, err := books.EditDraft(id)
 	require.NoError(t, err)
 	require.Contains(t, draft.accountSearch["Asset:141.000:Accounts:S-0001"], "Example Account")
@@ -321,10 +356,10 @@ func TestServiceChooserRevisesOnlySelectedPosting(t *testing.T) {
 	require.Contains(t, frame.text, "Example Account")
 	frame = key(tcell.KeyEnter, 0)
 	require.Equal(t, "Asset:141.000:Accounts:S-0001", frame.value)
-	require.Equal(t, original, read(t, books.Config.ManualJournal), "choosing a service account must not save")
+	require.Equal(t, original, read(t, books.Config.fixtureManual()), "choosing a service account must not save")
 	frame = key(tcell.KeyF2, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
-	require.Equal(t, 1, strings.Count(read(t, books.Config.ManualJournal), "id: "+id))
+	require.Equal(t, 1, strings.Count(read(t, books.Config.fixtureManual()), "id: "+id))
 	transactions, err := books.transactions(books.Config.Journal)
 	require.NoError(t, err)
 	require.Len(t, transactions, 1)

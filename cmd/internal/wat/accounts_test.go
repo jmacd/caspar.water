@@ -42,13 +42,13 @@ func TestPostingAccountShape(t *testing.T) {
 
 func addAccountDeclarations(t *testing.T, books *Books, text string) {
 	t.Helper()
-	path := filepath.Join(books.Config.root, "books", "accounts.journal")
+	path := books.Config.Journal
 	require.NoError(t, os.WriteFile(path, []byte(read(t, path)+text), 0600))
 }
 
 func configureAccounts(t *testing.T, books *Books, accounts ...string) {
 	t.Helper()
-	books.Config.Accounts = append(books.Config.Accounts, accounts...)
+	books.Config.LedgerAccounts = append(books.Config.LedgerAccounts, accounts...)
 	require.NoError(t, prepareWorkspace(books.Config))
 }
 
@@ -82,12 +82,9 @@ func TestPostingAccountsRejectUnknownAndMismatchedCPUCNumbers(t *testing.T) {
 			account := strings.TrimSpace(strings.TrimPrefix(tc.declaration, "account "))
 			cfg := books.Config
 			if strings.HasPrefix(account, "Bank:") {
-				cfg.BankAccounts = append(cfg.BankAccounts, BankAccountConfig{
-					Account: account,
-					Journal: filepath.Join(cfg.root, booksDirectory, bankJournalFilename(account)),
-				})
+				cfg.BankAccounts = append(cfg.BankAccounts, BankAccountConfig{Account: account})
 			} else {
-				cfg.Accounts = append(cfg.Accounts, account)
+				cfg.LedgerAccounts = append(cfg.LedgerAccounts, account)
 			}
 			_, err := Open(cfg)
 			require.ErrorContains(t, err, tc.message)
@@ -301,7 +298,7 @@ accounts:
 	cfg := books.Config
 	cfg.ChartDefPaths = append(cfg.ChartDefPaths, "reference/supplemental.yaml")
 	cfg.ChartDefs = append(cfg.ChartDefs, path)
-	cfg.Accounts = append(cfg.Accounts, "Expense:999.000:Local-Supplement")
+	cfg.LedgerAccounts = append(cfg.LedgerAccounts, "Expense:999.000:Local-Supplement")
 	merged, err := Open(cfg)
 	require.NoError(t, err)
 	accounts, err := merged.PostingAccounts()
@@ -366,7 +363,7 @@ func TestGeneratedAccountsRejectUndeclaredLegacyEntriesAtOpen(t *testing.T) {
 	books, _ := fixture(t, "")
 	entry := testEntry()
 	entry.Postings[0].Account = "Expense:615-Power"
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(entry.journalText("legacy")), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(entry.journalText("legacy")), 0600))
 	_, err := Open(books.Config)
 	require.ErrorContains(t, err, "has not been declared")
 }
@@ -384,7 +381,7 @@ func TestNewEntriesRejectShallowAccountsInFormAndText(t *testing.T) {
 	require.ErrorContains(t, draft.PreviewText(entry.journalText(draft.id)), "Category:xxx.yyy:LocalName")
 	_, err = draft.Save()
 	require.Error(t, err)
-	require.Empty(t, read(t, books.Config.ManualJournal))
+	require.Empty(t, read(t, books.Config.fixtureManual()))
 	entry.Postings[0].Account = "Expense:615.000:PGE"
 	_, err = draft.Preview(entry)
 	require.NoError(t, err)
@@ -395,6 +392,7 @@ func TestNewEntriesRejectShallowAccountsInFormAndText(t *testing.T) {
 
 func TestBankAccountRenameRequiresStatementRebinding(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO")
 	draft, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Expense:615.000:Utility"
@@ -403,12 +401,14 @@ func TestBankAccountRenameRequiresStatementRebinding(t *testing.T) {
 	_, err = draft.Save()
 	require.NoError(t, err)
 	newAccount := "Bank:131.200:SBMC"
-	addAccountDeclarations(t, books, "account "+newAccount+"\n")
 	journal := bankJournal(t, books, statement.BankAccount)
 	original := read(t, journal)
 	require.NoError(t, os.WriteFile(journal, []byte(strings.ReplaceAll(original, statement.BankAccount, newAccount)), 0600))
-	cfg := books.Config
-	cfg.BankAccounts[0].Account = newAccount
+	require.NoError(t, os.Rename(journal, filepath.Join(filepath.Dir(journal), bankJournalFilename(newAccount))))
+	path := books.Config.configPath
+	require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(read(t, path), statement.BankAccount, newAccount)), 0600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
 	_, err = Open(cfg)
 	require.ErrorContains(t, err, "statement account identifier must match exactly one configured bank account")
 }

@@ -16,6 +16,7 @@ func TestRevisionReplacesOnlySelectedEntry(t *testing.T) {
 	last := entry.journalText("last")
 	original := "; opening notes\n" + first + "\n; keep preceding comment\n" + middle + "\n" + last + "\n; closing notes\n"
 	books, _ := fixture(t, original)
+	declareTestPayees(t, books, "Corrected utility")
 	draft, revised, err := books.EditDraft("middle")
 	require.NoError(t, err)
 	require.Equal(t, "middle", draft.id)
@@ -29,7 +30,7 @@ func TestRevisionReplacesOnlySelectedEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original, read(t, backup))
 	want := strings.Replace(original, middle, text, 1)
-	require.Equal(t, want, read(t, books.Config.ManualJournal))
+	require.Equal(t, want, read(t, books.Config.fixtureManual()))
 	require.Equal(t, 1, strings.Count(want, "; id: middle"))
 	transactions, err := books.transactions(books.Config.Journal)
 	require.NoError(t, err)
@@ -37,7 +38,7 @@ func TestRevisionReplacesOnlySelectedEntry(t *testing.T) {
 	require.Len(t, transactions[1].Postings, 3)
 	_, err = draft.Save()
 	require.Error(t, err)
-	require.Equal(t, want, read(t, books.Config.ManualJournal))
+	require.Equal(t, want, read(t, books.Config.fixtureManual()))
 }
 
 func TestRevisionPreservesTransactionNotes(t *testing.T) {
@@ -51,7 +52,7 @@ func TestRevisionPreservesTransactionNotes(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
-	saved := read(t, books.Config.ManualJournal)
+	saved := read(t, books.Config.fixtureManual())
 	require.Contains(t, saved, "; Receipt was corrected after review.")
 	require.Contains(t, saved, "; tax-year: 2021")
 	require.Contains(t, saved, "Revised description")
@@ -68,32 +69,36 @@ func TestRevisionRejectsStaleAndInvalidEdits(t *testing.T) {
 	entry.Postings[0].Amount = "999.00"
 	_, err = draft.Preview(entry)
 	require.Error(t, err)
-	require.Equal(t, original, read(t, books.Config.ManualJournal))
+	require.Equal(t, original, read(t, books.Config.fixtureManual()))
 	entry.Postings[0].Amount = "12.34"
 	_, err = draft.Preview(entry)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(original+"; concurrent change\n"), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(original+"; concurrent change\n"), 0600))
 	_, err = draft.Save()
 	require.ErrorContains(t, err, "journal changed")
-	require.Equal(t, original+"; concurrent change\n", read(t, books.Config.ManualJournal))
+	require.Equal(t, original+"; concurrent change\n", read(t, books.Config.fixtureManual()))
 }
 
 func TestRevisionIncludedJournalsAreReadOnly(t *testing.T) {
 	working := testEntry().journalText("working")
 	closed := testEntry().journalText("closed")
 	books, root := fixture(t, working)
-	path := filepath.Join(root, "books", "closed.journal")
+	path := filepath.Join(root, "books", "2021", "capital.journal")
 	require.NoError(t, os.WriteFile(path, []byte(closed), 0600))
-	require.NoError(t, os.WriteFile(books.Config.Journal, []byte(read(t, books.Config.Journal)+"include closed.journal\n"), 0600))
-	_, _, err := books.EditDraft("closed")
+	cfg, err := LoadConfig(books.Config.configPath)
+	require.NoError(t, err)
+	books, err = Open(cfg)
+	require.NoError(t, err)
+	_, _, err = books.EditDraft("closed")
 	require.ErrorContains(t, err, "read-only")
 	entries, err := books.JournalEntries()
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
-	require.Empty(t, entries[0].ReadOnly)
-	require.NotEmpty(t, entries[1].ReadOnly)
+	for _, entry := range entries {
+		require.Equal(t, entry.ID == "closed", entry.ReadOnly != "")
+	}
 	require.Equal(t, closed, read(t, path))
-	require.Equal(t, working, read(t, books.Config.ManualJournal))
+	require.Equal(t, working, read(t, books.Config.fixtureManual()))
 }
 
 func TestJournalEntriesIncludeRunningBankBalance(t *testing.T) {
@@ -141,7 +146,7 @@ func TestJournalEntriesTrackConfiguredBankAccountsIndependently(t *testing.T) {
 			{Account: "Equity:218.000:Owner", Amount: "-20.00"},
 		},
 	}.journalText("savings")
-	require.NoError(t, os.WriteFile(books.Config.ManualJournal, []byte(checking+savings), 0600))
+	require.NoError(t, os.WriteFile(books.Config.fixtureManual(), []byte(checking+savings), 0600))
 
 	entries, err := books.JournalEntries()
 	require.NoError(t, err)
@@ -167,7 +172,7 @@ func TestRevisionRejectsDuplicateOrMissingIDs(t *testing.T) {
 		for _, entry := range entries {
 			require.NotEmpty(t, entry.ReadOnly)
 		}
-		require.Equal(t, text, read(t, books.Config.ManualJournal))
+		require.Equal(t, text, read(t, books.Config.fixtureManual()))
 	}
 }
 
@@ -184,7 +189,7 @@ func TestRevisionDoesNotDropUnsupportedLedgerFeatures(t *testing.T) {
 			books, _ := fixture(t, text)
 			_, _, err := books.EditDraft("advanced")
 			require.ErrorContains(t, err, "cannot preserve")
-			require.Equal(t, text, read(t, books.Config.ManualJournal))
+			require.Equal(t, text, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -199,6 +204,7 @@ func TestRevisionSourceOffsets(t *testing.T) {
 				text = strings.ReplaceAll(text, "\n", ending) + ending
 			}
 			books, _ := fixture(t, text)
+			declareTestPayees(t, books, "Changed")
 			draft, revised, err := books.EditDraft("last")
 			require.NoError(t, err)
 			revised.Payee = "Changed"
@@ -206,7 +212,7 @@ func TestRevisionSourceOffsets(t *testing.T) {
 			require.NoError(t, err)
 			_, err = draft.Save()
 			require.NoError(t, err)
-			require.Equal(t, expected, read(t, books.Config.ManualJournal))
+			require.Equal(t, expected, read(t, books.Config.fixtureManual()))
 		})
 	}
 }
@@ -248,6 +254,7 @@ func TestRevisionOffersMissingCheckReferenceWithoutOverwritingSavedValue(t *test
 
 func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 	books, statement, _ := statementFixture(t)
+	declareTestPayees(t, books, "POWER CO", "Corrected power payee")
 	draft, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
 	entry.Postings[1].Account = "Expense:615.000:Utility"

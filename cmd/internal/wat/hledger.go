@@ -67,6 +67,10 @@ func (b *Books) transactions(journal string, options ...string) ([]journalTransa
 	if err != nil {
 		return nil, err
 	}
+	return decodeTransactions(output)
+}
+
+func decodeTransactions(output string) ([]journalTransaction, error) {
 	var transactions []journalTransaction
 	if err := json.Unmarshal([]byte(output), &transactions); err != nil {
 		return nil, fmt.Errorf("decode hledger transactions: %w", err)
@@ -77,16 +81,24 @@ func (b *Books) transactions(journal string, options ...string) ([]journalTransa
 	return transactions, nil
 }
 
+type openMode int
+
+const (
+	refreshWorkspace openMode = iota
+	preparedWorkspace
+	markerMigration
+)
+
 func Open(cfg Config) (*Books, error) {
-	return openBooks(cfg, prepareWorkspace)
+	return openBooks(cfg, refreshWorkspace)
 }
 
 // OpenPrepared never refreshes declarations or creates missing journals.
 func OpenPrepared(cfg Config) (*Books, error) {
-	return openBooks(cfg, verifyBillingWorkspace)
+	return openBooks(cfg, preparedWorkspace)
 }
 
-func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
+func openBooks(cfg Config, mode openMode) (*Books, error) {
 	binary, err := exec.LookPath("hledger")
 	if err != nil {
 		return nil, fmt.Errorf("wat requires hledger on PATH: %w", err)
@@ -133,7 +145,7 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 	var registry *AccountRegistry
 	var registryState fileState
 	if cfg.AccountRegistry {
-		registry, registryState, err = loadAccountRegistry(cfg.Registry, chart)
+		registry, registryState, err = loadAccountRegistry(cfg, chart)
 		if err != nil {
 			return nil, err
 		}
@@ -174,6 +186,13 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		registry:               registry, registryState: registryState,
 		payeeRegistry: payeeRegistry, payeeRegistryState: payeeState,
 	}
+	prepare := verifyBillingWorkspace
+	if mode == refreshWorkspace {
+		prepare = prepareWorkspace
+	}
+	if err := prepare(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.EvidenceVersion == readableEvidenceVersion {
 		if _, err := books.rawReconciliationCheckpoints(); err != nil {
 			return nil, fmt.Errorf("verify reconciliations: %w", err)
@@ -185,16 +204,16 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 		if _, included := files[filepath.Join(cfg.root, recognitionSourcesFile)]; included {
 			return nil, fmt.Errorf("%s must not be included in the books", recognitionSourcesFile)
 		}
-		txs, err := books.transactions(cfg.Journal)
-		if err != nil {
-			return nil, err
+		// The migration report verifies its own snapshot before emitting any locks.
+		if mode != markerMigration {
+			txs, err := books.transactions(cfg.Journal)
+			if err != nil {
+				return nil, err
+			}
+			if err := books.validateReadableRecords(txs, false); err != nil {
+				return nil, err
+			}
 		}
-		if err := books.validateReadableRecords(txs, false); err != nil {
-			return nil, err
-		}
-	}
-	if err := prepare(cfg); err != nil {
-		return nil, err
 	}
 	if err := books.checkSyntax(cfg.Journal); err != nil {
 		return nil, err
@@ -223,11 +242,18 @@ func openBooks(cfg Config, prepare func(Config) error) (*Books, error) {
 }
 
 func (b *Books) run(journal string, args ...string) (string, error) {
+	return b.runInput(journal, nil, args...)
+}
+
+func (b *Books) runInput(journal string, input []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	arguments := append([]string{"--no-conf", "--file", journal, "--color=no", "--pager=no"}, args...)
 	command := exec.CommandContext(ctx, b.binary, arguments...)
 	command.Dir = b.Config.root
+	if input != nil {
+		command.Stdin = bytes.NewReader(input)
+	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
@@ -267,6 +293,10 @@ func (b *Books) checkJournal(journal string, accounts []string) error {
 		if err := b.validateReadableRecords(transactions, true); err != nil {
 			return err
 		}
+	} else if hasFinalAssessment(transactions) {
+		if _, _, err := b.billingRecords(transactions); err != nil {
+			return err
+		}
 	}
 	if err := checkPostingAccounts(transactions, accounts); err != nil {
 		return err
@@ -278,7 +308,10 @@ func (b *Books) checkJournal(journal string, accounts []string) error {
 		return err
 	}
 	_, err = b.run(journal, "check", "--strict", "payees")
-	return err
+	if err != nil {
+		return b.payeeFailure(err, transactions)
+	}
+	return nil
 }
 
 func (b *Books) checkSyntax(journal string) error {
