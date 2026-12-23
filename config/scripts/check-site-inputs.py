@@ -67,6 +67,9 @@ def render(pond, work, name, config, sources, mount, env):
         extra.append(slug)
     (host / "ci-site.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     output = work / f"{name}-html"
+    if name == "caspar" and env.get("CASPAR_PREVIEW"):
+        output = Path(env["CASPAR_PREVIEW"])
+        output.mkdir()
     subprocess.run([pond, "run", "-d", host, "host+sitegen:///ci-site.yaml",
                     "--", "build", output, "--quick"], env=env, check=True)
     for slug in extra:

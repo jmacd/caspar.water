@@ -119,6 +119,12 @@ variable "deploy_selfmon" {
   default     = true
 }
 
+variable "selfmon_incremental_packs" {
+  description = "Opt Selfmon into incremental file packs with a separate daily full fsck. Requires a compatible native pond package."
+  type        = bool
+  default     = false
+}
+
 # Production deployment is opt-in so routine staging/selfmon applies never
 # quiesce the continuously running production instances. Production upgrades
 # explicitly set this flag after the `prod-<arch>` image has been promoted.

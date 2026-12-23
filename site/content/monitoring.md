@@ -7,29 +7,22 @@ section: Main
 
 ## Monitoring
 
-Caspar Water monitors well depth, tank level, system pressure, pH, and
-chlorine level for health. Find our live monitoring status below.
+Caspar Water monitors well depth, tank level, system pressure, chlorine
+feed, leak score and pH. Each chart shows the most recent readings from
+left to right. Select a tile for more history.
 
-<link rel="stylesheet" href="assets/monitor-status.css">
+<link rel="stylesheet" href="/assets/monitoring.css">
 
-<div class="monitor-summary monitor-summary-water" data-monitor data-title="Water monitoring" data-status-url="pond-status/water/status.json">
-  <p data-loading>Loading water monitoring status...</p>
-</div>
+{{ monitor_status src="/pond-status/water/status.json" title="Water monitoring" /}}
 
-<hr class="monitor-separator">
+---
 
 <div class="monitor-other-systems">
 
-<div class="monitor-summary" data-monitor data-title="Septic monitoring" data-status-url="pond-status/septic/status.json">
-  <p data-loading>Loading septic monitoring status...</p>
-</div>
+{{ monitor_status src="/pond-status/septic/status.json" title="Septic monitoring" /}}
 
-<div class="monitor-summary" data-monitor data-title="Noyo Harbor monitoring" data-status-url="pond-status/noyo/status.json">
-  <p data-loading>Loading Noyo Harbor monitoring status...</p>
-</div>
+{{ monitor_status src="/pond-status/noyo/status.json" title="Noyo Harbor monitoring" /}}
 
 </div>
-
-<script type="module" src="assets/monitor-status.js"></script>
 
 [site stats](/analytics/caspar/)

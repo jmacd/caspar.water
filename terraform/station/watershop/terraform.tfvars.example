@@ -31,6 +31,9 @@ azure_site_credentials = {
 deploy_production = false
 staging_analytics_enabled = false
 
+# Enable only after the native package supports --incremental-packs.
+selfmon_incremental_packs = false
+
 # Production timers remain active during routine applies. Set false only while
 # initializing or resetting production, then restore true after canaries pass.
 activate_production_timers = true

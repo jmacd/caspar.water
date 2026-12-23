@@ -86,8 +86,9 @@ Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
 runs the root Go module with hledger installed, plus the synthetic statement
 parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
 records its digest, and uses that image's `pond` binary and vendor assets for
-the water-config, self-monitoring, beacon, and Sitegen checks. Browser beacon
-tests use the Watertown revision pinned by this repository.
+the water-config, self-monitoring, beacon, and Sitegen checks. Browser tests
+use the pinned Watertown browser suite. The monitoring check loads the
+Caspar pages rendered by the latest image with synthetic sensor and run reports.
 
 `POND_BIN=/path/to/pond python3 config/scripts/check-site-inputs.py` checks
 the pond resource files without attaching remotes and runs Sitegen on the
@@ -548,7 +549,69 @@ it to `false` explicitly only for a controlled production initialization or
 reset, and restore it to `true` after the seed and normal-limit canaries below
 pass.
 
+### Selfmon incremental packs and the daily audit
+
+`selfmon_incremental_packs` defaults to `false`. Publish and install the
+Watertown Debian package supporting `pond maintain --incremental-packs` and
+the extended full `pond fsck` **before** opting in. On a reviewed Watershop
+apply, select Selfmon only (`deploy_selfmon=true`, `deploy_staging=false`,
+`deploy_production=false`, `reset_instances=[]`) and set
+`selfmon_incremental_packs=true`. The shared upload warning above still
+applies. Each opted-in Selfmon deployment requires a successful baseline
+check before starting the timers.
+
+The regular tick keeps its one-minute schedule, threshold of 100 and
+separate measurement transactions. Maintenance may reuse
+complete 4 MiB file pack objects, checking the crossing leaf and tail. It
+still fully repacks selected tables. An unchanged length is not proof of
+intact historical bytes. A **separate user service** runs full `fsck`
+daily at host midnight, with catch-up after downtime. It stops new ticks,
+waits for the running tick to finish and checks source leaves and retained
+pack objects. The wait, CPU, I/O and exit status belong to the audit unit,
+outside `selfmon_io` and `tick.failures`. Record the gap separately when
+comparing tick counts.
+
+On Watershop, inspect the two timers and the last audit:
+
+```bash
+systemctl --user list-timers --all 'pond-selfmon*@watershop-selfmon.timer'
+systemctl --user show pond-selfmon-fsck@watershop-selfmon.service -p Result -p ExecMainExitTimestamp
+journalctl --user -u pond-selfmon-fsck@watershop-selfmon.service --since '2 days ago'
+```
+
+Success resumes a previously active tick timer. A failed or interrupted
+check leaves `~/watertown/state/watershop-selfmon.fsck-hold` in place.
+The tick, reboot and Selfmon redeploy all respect that hold. Preserve the
+logs and pond, investigate the failure and verify the source data. Never
+reset the pond or remove the hold to bypass a failed check.
+
+After operator review and any repair, stop both timers, confirm the audit
+service is no longer running, and retry with the tick timer still stopped:
+
+```bash
+systemctl --user stop pond-selfmon@watershop-selfmon.timer pond-selfmon-fsck@watershop-selfmon.timer
+```
+
+Once ready to retry:
+
+```bash
+rmdir ~/watertown/state/watershop-selfmon.fsck-hold &&
+  systemctl --user start pond-selfmon-fsck@watershop-selfmon.service
+```
+
+After a successful retry, resume with `systemctl --user enable --now
+pond-selfmon-fsck@watershop-selfmon.timer pond-selfmon@watershop-selfmon.timer`.
+If the baseline failed during an apply, finish the reviewed deploy instead.
+To revert to full packing after a clean audit, redeploy Selfmon with the
+option off.
+
 ### Selfmon I/O diagnostics
+
+Journal ingestion resumes from its saved cursor. The runner no longer
+counts the entire retained journal before each ingest. New `_self.jsonl`
+rows keep `read.seconds` and `read.ok` null so historical measurements
+remain queryable. Compare tick time, CPU, I/O and allocation peaks only
+within the same workload; use `pack` phase counters to assess packing.
 
 The [Watershop selfmon performance plan](docs/selfmon-performance-plan.md)
 records the `0.309.228` baseline, the next fixes, and how to measure them.
@@ -726,10 +789,15 @@ tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 
 ### Status freshness and failed runs
 
-The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
-last evaluation against committed data. Water, septic and Noyo publish after
-each commit, and `pond-monitor@<instance>.timer` reevaluates the last commit
-every five minutes with `run-monitor.sh`, independently of producer ticks.
+`/monitoring.html` uses Watertown's `monitor_status` shortcode to show sensor
+readings and the reasons for each check. Site builders need `0.325.248` or
+later before pulling this page. For failed or overdue jobs, see
+[Watershop Selfmon](http://watershop.casparwater.us/selfmon/index.html).
+
+In `status.json`, `generated_at` records the last evaluation against committed
+data. Water, septic and Noyo publish after each commit, and
+`pond-monitor@<instance>.timer` reevaluates the last commit every five minutes
+with `run-monitor.sh`, independently of producer ticks.
 Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
 `run.json` is written by systemd after the service exits, including image-pull,
 ingest and maintenance failures. The first failure alarms until the next

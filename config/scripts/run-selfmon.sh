@@ -12,6 +12,13 @@ SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 BASE_DIR=$(cd "${SCRIPTS}/../.." && pwd)
 ENV_FILE="${BASE_DIR}/env/${INSTANCE}.env"
 
+# Also protect manual runs. Never include a wait for the daily audit in a tick.
+exec 9>"${BASE_DIR}/state/${INSTANCE}.lock"
+if ! flock -n 9 || [ -e "${BASE_DIR}/state/${INSTANCE}.fsck-hold" ]; then
+    echo "ERROR: ${INSTANCE} busy or held for fsck review" >&2
+    exit 1
+fi
+
 if [ ! -f "${ENV_FILE}" ]; then
     echo "ERROR: No env file for instance '${INSTANCE}' at ${ENV_FILE}"
     exit 1
@@ -236,11 +243,14 @@ trap write_tick_status EXIT
 # retention-only pruning: keep the most recent --keep-txns transactions.
 # Pruned history is unrecoverable, which is fine for selfmon.
 #
-# --collapse-versions 100 collapses data:series files with >100 live
-# versions; the threshold self-gates.
+# Retain complete file pack prefixes only with the separate audit enabled.
+PACK_ARGS=()
+if [ "${SELFMON_INCREMENTAL_PACKS:-false}" = true ]; then
+    PACK_ARGS+=(--incremental-packs)
+fi
 RUST_LOG="${RUST_LOG:-info},pond::maintain_phases=debug" \
     step maintain "${PONDBIN}" maintain --compact --collapse-versions 100 \
-    --prune --allow-no-remote --keep-txns 1000
+    "${PACK_ARGS[@]}" --prune --allow-no-remote --keep-txns 1000
 
 # Bootstrap: on first run there is no journal cursor, and journalctl
 # would dump the entire host history at once, blowing the binary's
@@ -264,52 +274,13 @@ if ! "${PONDBIN}" cat /logs/journal/.journal-cursor >/dev/null 2>&1; then
 fi
 printf 'selfmon_timing step=journal-cursor elapsed_s=%d\n' "$((SECONDS - CURSOR_START))"
 
-# Per-tick work, in dependency order:
-#
-#   1. measure  -- write fresh per-pond jsonl + _self.jsonl into
-#                  ${MEASURE_OUT_DIR}.  Done FIRST so subsequent
-#                  ingest picks up THIS tick's data and sitegen
-#                  renders it the same tick (vs the legacy ordering
-#                  which was always one tick stale).  Probes only
-#                  read pond state, never write -- safe before
-#                  ingest/maintain.
-#   2. ingest   -- journal, caddy access, per-pond perf jsonl.
-#   3. sync     -- copy site templates from host into pond.
-#   4. maintain -- delta-log checkpoint / cleanup.
-#   5. materialize -- append this tick's new /derived/perf rows into the
-#                  physical /metrics/perf.r2.series that /reduced reads.
-#   6. sitegen  -- render dashboard from /reduced into /var/www.
-
+# Collect measurements before ingest so this tick's dashboard includes them.
 export MEASURE_OUT_DIR="${SELFMON_METRICS_DIR}"
 mkdir -p "${MEASURE_OUT_DIR}"
 
 # ── Selfmon-process scope: write _self.jsonl ──────────────────────
-# Inlined (was measure-self.sh).  Two metrics:
-#   read.seconds        -- timed COUNT(*) over every ingested journal
-#                          file, a jsonlogs scan that grows with retained
-#                          log volume.  Selfmon-only: other ponds
-#                          don't have a comparable canonical path.
-#   sitegen.seconds &   -- pulled from the *prior* tick's
-#   sitegen_peak_rss.bytes  .sitegen-last.json (this tick's sitegen
-#                          hasn't run yet).
+# Sitegen and failure totals come from the previous completed tick.
 {
-    READ_SECONDS=0
-    READ_OK=0
-    # The query itself rejects an unmatched glob. Listing the directory
-    # first walks the same journal twice, even if grep stops at one match.
-    READ_START=$(date +%s.%N)
-    if "${PONDBIN}" cat 'jsonlogs:///logs/journal/*.jsonl' \
-        --sql 'SELECT COUNT(*) FROM source' --format=table >/dev/null; then
-        READ_END=$(date +%s.%N)
-        READ_SECONDS=$(awk -v a="${READ_END}" -v b="${READ_START}" \
-            'BEGIN{printf "%.3f", a-b}')
-        READ_OK=1
-    else
-        echo "ERROR: selfmon step 'read-benchmark' failed" >&2
-        FAILURE_COUNT=$((FAILURE_COUNT + 1))
-        FAILED_STEPS="${FAILED_STEPS}${FAILED_STEPS:+,}read-benchmark"
-    fi
-
     SITEGEN_FILE="${SELFMON_METRICS_DIR}/.sitegen-last.json"
     SITEGEN_SECONDS=0
     SITEGEN_PEAK_RSS_BYTES=0
@@ -326,12 +297,6 @@ mkdir -p "${MEASURE_OUT_DIR}"
             'BEGIN{printf "%.0f", m * 1048576}')
     fi
 
-    # tick.failures is the PREVIOUS tick's count, for exactly the reason
-    # sitegen.seconds is: this record is written near the top of the tick,
-    # before ingest/materialize/sitegen have had a chance to fail.  Lagging
-    # by one minute is the price of publishing it in-band, and in-band is
-    # what makes a failure visible on the dashboard instead of only in the
-    # journal.  read.ok is current-tick, since that step has already run.
     PREV_FAILURES=0
     if [ -f "${STATUS_FILE}" ]; then
         PREV_FAILURES=$(awk -F'[:,}]' '/failures/ {
@@ -340,10 +305,11 @@ mkdir -p "${MEASURE_OUT_DIR}"
         [ -z "${PREV_FAILURES}" ] && PREV_FAILURES=0
     fi
 
+    # jsonlogs infers columns per append. Keep the retired benchmark keys
+    # null so /derived/p-_self can still project historical measurements.
     TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    printf '{"ts":"%s","read.seconds":%s,"read.ok":%s,"tick.failures":%s,"sitegen.seconds":%s,"sitegen_peak_rss.bytes":%s}\n' \
-        "${TS}" "${READ_SECONDS}" "${READ_OK}" "${PREV_FAILURES}" \
-        "${SITEGEN_SECONDS}" "${SITEGEN_PEAK_RSS_BYTES}" \
+    printf '{"ts":"%s","read.seconds":null,"read.ok":null,"tick.failures":%s,"sitegen.seconds":%s,"sitegen_peak_rss.bytes":%s}\n' \
+        "${TS}" "${PREV_FAILURES}" "${SITEGEN_SECONDS}" "${SITEGEN_PEAK_RSS_BYTES}" \
         >> "${MEASURE_OUT_DIR}/_self.jsonl"
 } || {
     FAILURE_COUNT=$((FAILURE_COUNT + 1))
