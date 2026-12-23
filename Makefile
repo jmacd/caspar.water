@@ -3,7 +3,7 @@ GOCMD := go
 GODIRS := $(foreach d,$(MODULES),$(shell dirname $d))
 WATERTOWN_TARGET_DIR ?= $(CURDIR)/watertown/target
 
-.PHONY: all tidy test-water-config test-beacons finance-preview finance-sample
+.PHONY: all tidy test-water-config test-beacons
 
 all:
 	for dir in $(GODIRS); do (cd $${dir}; $(GOCMD) test ./...) || exit 1; done
@@ -11,12 +11,6 @@ all:
 
 tidy:
 	for dir in $(GODIRS); do (cd $${dir}; GOWORK=off $(GOCMD) mod tidy) || exit 1; done
-
-POND_BIN ?= $(WATERTOWN_TARGET_DIR)/debug/pond
-FINANCE_PORT ?= 8810
-finance-preview finance-sample:
-	@if [ "$(POND_BIN)" = "$(WATERTOWN_TARGET_DIR)/debug/pond" ]; then cd watertown && CARGO_TARGET_DIR="$(WATERTOWN_TARGET_DIR)" cargo build --locked -p cmd --bin pond; fi
-	go run -mod=readonly ./cmd/finance-preview --pond "$(POND_BIN)" --port "$(FINANCE_PORT)" $(if $(filter finance-sample,$@),--sample)
 
 test-water-config:
 	cd watertown && CARGO_TARGET_DIR="$(WATERTOWN_TARGET_DIR)" cargo build -p cmd

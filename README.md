@@ -30,6 +30,7 @@ for how readings survive radio and NFS outages.
 
 ### Billing
 - Custom billing program (`cmd/`)
+- [Wat accounting prototype](cmd/wat/README.md) and [Caspar Water planning history](docs/planning/README.md)
 
 ## Repository Layout
 
