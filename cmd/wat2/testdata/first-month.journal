@@ -1,0 +1,18 @@
+; All names and amounts are invented.
+2022-01-12 Example Operator | Paid by owner
+    ; id: owner-payment
+    Expense:650.200:Operations:Operator  $200.00
+    Expense:618.000:Chemical:Chlorine  $30.00
+    Equity:218.402:Owner:Cash  $-230.00
+
+2022-01-18 Example Power | Pump electricity
+    ; id: power-payment
+    ; bank-row: january-18
+    Expense:615.000:Electricity  $43.95
+    Bank:131.200:Checking  $-43.95
+
+2022-01-23 Example Lab | Water sample
+    ; id: lab-invoice
+    ; source: January binder page 5
+    Expense:650.100:Testing:Lab  $50.00  ; service-month: 2022-01
+    Liability:231.001:Payable:Treatment  $-50.00
