@@ -61,6 +61,8 @@ func ParseCents(text string) (int64, error) {
 	return sign * magnitude, nil
 }
 
+func FormatCents(cents int64) string { return formatCents(cents) }
+
 func formatCents(cents int64) string {
 	sign := ""
 	magnitude := uint64(cents)
