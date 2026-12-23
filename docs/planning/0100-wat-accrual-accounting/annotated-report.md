@@ -152,18 +152,18 @@ publication are separate approvals.
 
 ## Build and release
 
-Keep the [private Watertown SQL query](../../../site/finances/private.yaml)
-and [independent hledger comparison](../../../cmd/internal/wat/finance_query.go).
-Extend them to reporting-year activity and balances independently of
+Use the retired preview's [private Watertown SQL query][private-query] as a
+reference for the [independent hledger comparison](../../../cmd/internal/wat/finance_query.go).
+Calculate reporting-year activity and balances independently of
 [closed billing periods](../../../cmd/internal/wat/billing_costs.go). Tie
 nonfinancial cells to reviewed operational sources. Reject missing, duplicate,
-unmapped or disagreeing cells. Review the current 640/618 discrepancy in
-the [preview allowlist](../../../cmd/finance-preview/main.go), query, sample
-and presentation together before enabling any new public series.
+unmapped or disagreeing cells. The [old allowlist][preview-accounts] included
+640 Materials but omitted 618 Other Volume Related Expenses. Review both
+accounts across the query, sample and presentation before publishing figures.
 
-Build a separate public dataset from approved cells only. The [Sitegen
-stage](../../../site/finances/figures.yaml) receives those values and public
-content; keep table and chart components generic. Withhold sensitive cells
+Build a separate public dataset from approved cells only. As in the
+[draft Sitegen stage][public-figures], give the renderer only those values
+and public content. Keep table and chart components generic. Withhold sensitive cells
 and review small groups and differences between totals for re-identification.
 Use visibly labeled examples when detail would identify a person. Keep
 private fields out of HTML, downloads, tooltips, URLs, search indexes and
@@ -173,9 +173,11 @@ build inputs, rather than hiding them in the browser.
 account detail and the corresponding part of the billing calculation.
 A reader can explain the $230 example from either starting point. A reviewer
 can reproduce it privately. A stale source, unexplained difference or failed
-disclosure review stops release. The existing `site/finances/` draft remains
-a reference until this design has been reviewed on synthetic data.
+disclosure review stops release. Review the design on synthetic data first.
 
+[private-query]: https://github.com/jmacd/caspar.water/blob/9c0928da749131d3c4004005bbc46e3c9208e8ae/site/finances/private.yaml
+[preview-accounts]: https://github.com/jmacd/caspar.water/blob/9c0928da749131d3c4004005bbc46e3c9208e8ae/cmd/finance-preview/main.go#L53
+[public-figures]: https://github.com/jmacd/caspar.water/blob/9c0928da749131d3c4004005bbc46e3c9208e8ae/site/finances/figures.yaml
 [form]: https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/annual-reports/2025-annual-report-template---class-d.pdf
 [instructions]: https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/annual-reports/2025-annual-report-template---class-d.pdf#page=3
 [a-debit]: https://www.cpuc.ca.gov/-/media/cpuc-website/divisions/water-division/reports/annual-reports/2025-annual-report-template---class-d.pdf#page=6

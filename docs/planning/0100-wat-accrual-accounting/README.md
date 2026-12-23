@@ -29,10 +29,11 @@ explains why changes to historical evidence need explicit review.
 
 The [local finance preview](https://github.com/jmacd/caspar.water/commit/9c0928da749131d3c4004005bbc46e3c9208e8ae)
 demonstrated [independent checks on private aggregates](https://github.com/jmacd/caspar.water/commit/2317c75dba8a609a305d9ceea203d3168f2cc895).
-The subsequent `site/finances/` edits are an uncommitted draft. The monthly
-close, conversion of the real `./wat/` books, Class D reporting and public
-guide are proposed here. Record delivery, private acceptance and publication
-separately; keep private evidence in the private repository.
+The [draft site and launcher were removed](https://github.com/jmacd/caspar.water/commit/10e343ca87f356a31da814654411a97e9309cff4).
+Wat retains the [closed-period JSON export](../../../cmd/wat/README.md#export-costs-and-financial-statements-for-closed-billing-periods).
+The monthly close, conversion of the real `./wat/` books, Class D reporting
+and public guide are proposed here. Record delivery, private acceptance and
+publication separately; keep private evidence in the private repository.
 
 Related Watertown work: [0027 SQL-derived tables](https://github.com/jmacd/watertown/tree/3de995a9d2b17bd02195fcfbcc8b2b2afbb9ee09/docs/planning/0027-sql-derived)
 · [0056 Sitegen and the Caspar site](https://github.com/jmacd/watertown/tree/3de995a9d2b17bd02195fcfbcc8b2b2afbb9ee09/docs/planning/0056-sitegen)

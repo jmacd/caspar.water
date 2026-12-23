@@ -1322,44 +1322,27 @@ before incorporating any transaction. Temporary source row identifiers appear
 only in unresolved review comments, not in balanced candidate entries intended
 for the replacement journal.
 
-## Preview operating costs locally
+## Export costs and financial statements for closed billing periods
 
-From the repository root, run `make finance-preview` and open
-`http://127.0.0.1:8810/finances/`. Use `make finance-sample` for a synthetic
-example without access to the books. Override `FINANCE_PORT` or `POND_BIN`
-as needed. The default target builds the paired Watertown CLI. Stop with
-Ctrl-C and restart to rebuild. This uses host-mode SQL and Sitegen, not a
-persistent pond, Git import, or production deployment.
+`wat billing costs` writes JSON to stdout. For example:
 
-The read-only `wat billing costs --accounts 408.1,615,640,650.1,650.2,684`
-worksheet uses the **current** `billable_expenses` selection over contiguous
-posted billing periods. It checks the cutoff expense evidence and exports
-only coverage dates and signed monthly cents by formal CPUC account. A new
-formal account requires explicit review in `cmd/finance-preview` and
-`site/finances/site.yaml`.
-Monthly totals can still describe a single expense. This is a local draft,
-not a full `wat check`, release approval, or a copy of historical invoices.
+```sh
+wat billing costs --accounts 408.1,615,618,640,650.1,650.2,684
+```
 
-The local preview checks against the expanded `--statements` worksheet:
-each closed period includes all income and expenses in aggregate, and a
-balance sheet as of the inclusive cutoff. Billable rows use the same selection
-as the monthly chart. The chart's line averages 12 complete months. Equity
-includes net earnings since the start of the books; net plant is a book
-value, not an appraisal. No customer, payee or individual bank labels are
-exported. Without this flag the cost-only JSON is unchanged.
+Use the formal CPUC numbers for your workspace. `--accounts` is an allowlist,
+not a filter: Wat stops if any account in the **current** `billable_expenses`
+selection falls outside the list. It checks the expense evidence at each
+cutoff and reports coverage dates and signed monthly cents by formal account
+across contiguous closed periods.
 
-The private `site/finances/private.yaml` SQL-derived table reads the included
-transaction journals through `hledger://`, alongside Wat's billing classification
-and cutoff dates. The provider does not execute includes. Wat validates the
-posting-free cutoff markers and checks **every** returned cell against the
-independent hledger worksheet before passing an aggregate CSV to a separate
-host root. Missing, unexpected, duplicate or mismatched cells stop the build.
+Add `--statements` to include aggregate profit and loss for each period and
+a balance sheet as of its inclusive cutoff. Equity includes cumulative net
+earnings. The export omits customer, payee and bank names, but a monthly
+total can still identify a single expense. Review the figures before sharing.
 
-The second SQL-derived table (`site/finances/figures.yaml`) does the display
-rollups and rolling averages. Sitegen's `data_table` and `data_bars` render
-those results directly in Markdown. Only the site output directory is served.
-The loopback server exposes the rendered site to local users; do not forward
-it or run it on a shared host with private data. Nothing is auto-published.
+For the proposed calendar-year report and customer guide, see
+[Plan 0100](../../docs/planning/0100-wat-accrual-accounting/README.md).
 
 ## CPUC chart and local posting accounts
 
