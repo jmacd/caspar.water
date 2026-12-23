@@ -68,8 +68,7 @@ site_step() {
 
 # Adds this run's "Site build" check to a published site report, dates the
 # report to this run, and derives its state with the rule of Watertown's
-# monitor. The status page shows the check as an alarm while builds fail and as
-# stale when publication stops.
+# monitor. The check describes the build even when serving an older site.
 add_site_build_check() {
     python3 - "$@" <<'PY'
 import json

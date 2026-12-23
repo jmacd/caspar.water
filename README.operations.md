@@ -789,15 +789,15 @@ tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 
 ### Status freshness and failed runs
 
-`/monitoring.html` and `/status.html` use Watertown's `monitor_status`
-shortcode. Site builders need `0.325.248` or later before pulling these
-pages. Sitegen ships the sensor renderer; Caspar's `scheduled-run.js`
-shows the separate systemd outcomes on `/status.html` only.
+`/monitoring.html` uses Watertown's `monitor_status` shortcode to show sensor
+readings and the reasons for each check. Site builders need `0.325.248` or
+later before pulling this page. For failed or overdue jobs, see
+[Watershop Selfmon](http://watershop.casparwater.us/selfmon/index.html).
 
-The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
-last evaluation against committed data. Water, septic and Noyo publish after
-each commit, and `pond-monitor@<instance>.timer` reevaluates the last commit
-every five minutes with `run-monitor.sh`, independently of producer ticks.
+In `status.json`, `generated_at` records the last evaluation against committed
+data. Water, septic and Noyo publish after each commit, and
+`pond-monitor@<instance>.timer` reevaluates the last commit every five minutes
+with `run-monitor.sh`, independently of producer ticks.
 Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
 `run.json` is written by systemd after the service exits, including image-pull,
 ingest and maintenance failures. The first failure alarms until the next
