@@ -338,9 +338,11 @@ identity. Roll out in order:
    site-prod and noyo-prod builds. Enable it only after step 2, because before
    then the cloud host has no beacon endpoint.
 
-Until each production site has an accepted view, its report shows
-unavailable and the timer run fails; an empty beacon source is not yet treated
-as no data.
+Deploy a Watertown release supporting `exports[].allow_empty` on each
+analytics host before applying the template. A successful query with no
+views in the last 30 UTC days renders "No reported data available." and
+the timer succeeds. Missing required inputs and ingest, query or publication
+errors still fail the run.
 
 The following single-site configurations remain useful for standalone setups
 and integration checks:
