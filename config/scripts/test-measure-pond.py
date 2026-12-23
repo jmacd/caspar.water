@@ -8,7 +8,7 @@ from deployment_fixture import DeploymentFixture
 
 
 class PondMeasurements(DeploymentFixture):
-    scripts = ("measure-pond.sh",)
+    scripts = ("measure-pond.sh", "pond-lock.sh")
 
     def setUp(self):
         super().setUp()
@@ -18,6 +18,10 @@ class PondMeasurements(DeploymentFixture):
 echo /fixture/store
 """)
         self.executable(self.bin / "pond", """#!/bin/sh
+if [ -n "$CHECK_READ_LOCK" ]; then
+    flock -n -E 42 "$CHECK_READ_LOCK" true
+    [ "$?" = 42 ] || { echo "probe without a shared lock: $1" >&2; exit 1; }
+fi
 case "${FAIL_PROBE:-}:$1" in
     unparseable:log) echo 'no transaction number'; exit 0 ;;
     list:list|log:log|limits:limits) echo "fixture failure: $1" >&2; exit 23 ;;
@@ -45,8 +49,15 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def measure(self, **env):
+        env.setdefault("SELFMON_INSTANCE", "selfmon")
         return self.run_in_image("/bin/bash", "config/scripts/measure-pond.sh", "selfmon",
-                                 MEASURE_OUT_DIR="/fixture/metrics", SELFMON_INSTANCE="selfmon", **env)
+                                 MEASURE_OUT_DIR="/fixture/metrics", **env)
+
+    def test_probes_of_another_pond_exclude_maintenance(self):
+        self.create_pond()
+        result = self.measure(SELFMON_INSTANCE="other", XDG_RUNTIME_DIR="/fixture",
+                              CHECK_READ_LOCK=f"/fixture/watertown-{os.getuid()}-selfmon.lock")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unbootstrapped_volume_gets_a_baseline_then_real_probes_measure_the_volume(self):
         result = self.measure()

@@ -2,6 +2,7 @@
 """Check monitor dispatch and the Podman arguments used by timer ticks."""
 
 import json
+import os
 import unittest
 
 from deployment_fixture import DeploymentFixture
@@ -15,7 +16,7 @@ sys.exit(int(os.environ.get("WRAPPER_EXIT", 0)))
 
 
 class PondRuntime(DeploymentFixture):
-    scripts = ("pond.sh", "run-monitor.sh")
+    scripts = ("pond.sh", "run-monitor.sh", "pond-lock.sh")
 
     def setUp(self):
         super().setUp()
@@ -29,6 +30,18 @@ class PondRuntime(DeploymentFixture):
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertEqual(json.loads(result.stdout),
                          ["water-prod", "run", "--read-only", "/system/run/00-monitor", "push"])
+
+    def test_monitor_shares_reader_lock_and_excludes_writer(self):
+        self.instance_env("water-prod", POND_RUNTIME="native")
+        lock = self.root / f"watertown-{os.getuid()}-water-prod.lock"
+        self.executable(self.script_dir / "pond-native.sh", """#!/bin/bash
+flock -n -s "$LOCK" true || exit 1
+flock -n -E 42 "$LOCK" true
+test "$?" = 42
+""")
+        result = self.run_host("run-monitor.sh", "water-prod", XDG_RUNTIME_DIR=str(self.root),
+                               LOCK=str(lock))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_container_monitor_publishes_to_the_configured_host_directory(self):
         monitor = self.root / "monitor output"

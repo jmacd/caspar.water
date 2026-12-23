@@ -6,12 +6,12 @@ INSTANCE=$1
 SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 BASE_DIR=$(cd "${SCRIPTS}/../.." && pwd)
 ENV_FILE="${BASE_DIR}/env/${INSTANCE}.env"
-LOCK_DIR=${XDG_RUNTIME_DIR:-/tmp}
-
-exec 9>"${LOCK_DIR}/watertown-${UID}-${INSTANCE}.lock"
-flock -w 1800 9
+# shellcheck source=pond-lock.sh
+source "${SCRIPTS}/pond-lock.sh"
+lock_pond "${INSTANCE}" exclusive 1800
 
 set -a
+# shellcheck source=/dev/null
 source "${ENV_FILE}"
 set +a
 

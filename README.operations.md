@@ -798,7 +798,12 @@ In `status.json`, `generated_at` records the last evaluation against committed
 data. Water, septic and Noyo publish after each commit, and
 `pond-monitor@<instance>.timer` reevaluates the last commit every five minutes
 with `run-monitor.sh`, independently of producer ticks.
-Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
+The read-only monitor and Selfmon probes share the host lock for the pond
+they read. Writers hold it exclusively through maintenance so vacuum cannot
+remove files from an active reader's snapshot. A monitor waiting more than
+two minutes fails visibly and leaves the last report intact. A measurement
+probe waits up to ten minutes. Inspect `journalctl --user -u 'pond-monitor@*'`
+for evaluation failures.
 `run.json` is written by systemd after the service exits, including image-pull,
 ingest and maintenance failures. The first failure alarms until the next
 successful run. Neither publishing a report nor finishing a run changes the
