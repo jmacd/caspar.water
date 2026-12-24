@@ -2,7 +2,7 @@
      role="img" aria-labelledby="t d"
      font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
   <title id="t">Caspar Water telemetry system</title>
-  <desc id="d">Three sites and two OpenTelemetry collectors. A pump-house collector with one i²c pH sensor (Atlas) and four 4-20 mA sensors via an MQTT/Sparkplug device sends OTel Arrow over a low-bandwidth radio link to a gateway collector, which records OTLP/JSON metrics that feed a Watertown static site generator, and forwards live data over HTTPS to an InfluxDB on the same cloud machine that serves the public portal.</desc>
+  <desc id="d">Three sites and two OpenTelemetry collectors. A pump-house collector with one i²c pH sensor (Atlas) and four 4-20 mA sensors via an MQTT/Sparkplug device sends OTel Arrow over a low-bandwidth radio link to a gateway collector on Watershop, which records OTLP/JSON metrics that feed a Watertown static site generator, and forwards live data over HTTPS to an InfluxDB on the same cloud machine that serves the public portal.</desc>
 
   <rect x="0" y="0" width="1160" height="780" fill="#ffffff"/>
 
@@ -63,7 +63,7 @@
 
   <!-- Site titles (above the boxes) -->
   <text class="site-title" x="185"  y="88" text-anchor="middle">PUMPHOUSE</text>
-  <text class="site-title" x="580"  y="88" text-anchor="middle">GATEWAY</text>
+  <text class="site-title" x="580"  y="88" text-anchor="middle">GATEWAY / WATERSHOP</text>
   <text class="site-title" x="975" y="88" text-anchor="middle">CLOUD</text>
 
   <!-- Site sub-headers (inside, top) -->
@@ -156,7 +156,7 @@
   <use href="#otel-logo" x="554" y="174" width="52" height="52"/>
   <text class="col-title" x="580" y="262" text-anchor="middle">OpenTelemetry</text>
   <text class="col-big"   x="580" y="292" text-anchor="middle">Collector</text>
-  <text class="enclosure-label" x="455" y="347" text-anchor="start">Linux x86</text>
+  <text class="enclosure-label" x="455" y="347" text-anchor="start">Linux ARM64</text>
 
   <!-- Gateway: metrics disk (upper) and Watertown region (lower) -->
   <g>

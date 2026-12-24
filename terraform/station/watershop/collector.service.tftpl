@@ -1,0 +1,20 @@
+[Unit]
+Description=Caspar Water Watershop Collector
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=${archive_dir}
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=${user}
+Restart=always
+RestartSec=5
+TimeoutStopSec=2min
+EnvironmentFile=/etc/caspar-water-collector/collector.env
+ExecStartPre=/usr/bin/test -w ${archive_dir}
+ExecStartPre=/usr/bin/findmnt -T ${archive_dir} --types nfs,nfs4 --noheadings --output TARGET
+ExecStart=/usr/local/bin/caspar-water-collector --config /etc/caspar-water-collector/config.yaml
+
+[Install]
+WantedBy=multi-user.target
