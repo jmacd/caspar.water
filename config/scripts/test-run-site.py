@@ -63,6 +63,7 @@ class SitePublication(unittest.TestCase):
         scripts.mkdir(parents=True)
         self.run_sh = scripts / "run.sh"
         shutil.copy(ROOT / "config/scripts/run.sh", self.run_sh)
+        shutil.copy(ROOT / "config/scripts/pond-lock.sh", scripts)
         stub = scripts / "pond-native.sh"
         stub.write_text(STUB_POND)
         stub.chmod(0o755)

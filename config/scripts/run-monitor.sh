@@ -4,16 +4,17 @@
 #
 # Usage: run-monitor.sh <instance>
 #
-# Monitor checks have wall-clock windows, so their state changes while a pond
-# is idle. The read-only run opens no write transaction and takes neither the
-# pond's write lock nor run.sh's per-instance lock, so it keeps the report
-# current while a producer tick is slow or hung. Watertown keeps a report from
-# a newer transaction when an older evaluation finishes last.
+# Leave time for reevaluation within the five-minute service timeout. On
+# contention failure, keep the last published report and fail the unit.
 set -euo pipefail
 
 INSTANCE=$1
 SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 BASE_DIR=$(cd "${SCRIPTS}/../.." && pwd)
+# shellcheck source=pond-lock.sh
+source "${SCRIPTS}/pond-lock.sh"
+lock_pond "${INSTANCE}" shared 120
+# shellcheck source=/dev/null
 source "${BASE_DIR}/env/${INSTANCE}.env"
 
 if [ "${POND_RUNTIME:-container}" = "native" ]; then
@@ -22,4 +23,4 @@ else
     EXE="${SCRIPTS}/pond.sh"
 fi
 
-exec "${EXE}" "${INSTANCE}" run --read-only /system/run/00-monitor push
+"${EXE}" "${INSTANCE}" run --read-only /system/run/00-monitor push

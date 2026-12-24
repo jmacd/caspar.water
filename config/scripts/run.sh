@@ -1,23 +1,20 @@
 #!/usr/bin/env bash
 # run.sh -- Run a watertown instance (called by systemd timer).
 #
-# Usage: run.sh <instance>
+# Usage: run.sh <instance> [upkeep]
 set -e
 
 INSTANCE=$1
 SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 BASE_DIR=$(cd "${SCRIPTS}/../.." && pwd)
 ENV_FILE="${BASE_DIR}/env/${INSTANCE}.env"
-LOCK_DIR=${XDG_RUNTIME_DIR:-/tmp}
-
-# Serialize all host-launched operations for one pond. The pond also has an
-# internal write lock, but waiting here prevents a weekly email from losing its
-# only scheduled run when it overlaps the regular site build.
-exec 9>"${LOCK_DIR}/watertown-${UID}-${INSTANCE}.lock"
-flock -w 1800 9
+# shellcheck source=pond-lock.sh
+source "${SCRIPTS}/pond-lock.sh"
+lock_pond "${INSTANCE}" exclusive 1800
 
 # Source env file for variables needed by run.sh itself (e.g., CLOUD_HOST)
 if [ -f "${ENV_FILE}" ]; then
+    # shellcheck source=/dev/null
     source "${ENV_FILE}"
 fi
 
@@ -32,14 +29,27 @@ fi
 TYPE="${INSTANCE%-staging}"
 TYPE="${TYPE%-prod}"
 
-# Refresh the container image once per tick.  pond.sh uses --pull=missing for
+# Only the staging trial splits hourly upkeep from the scheduled ingest.
+WORK=all
+if [[ "${INSTANCE}" == water-staging && "${WATER_STAGING_FIVE_MINUTE_INGEST:-false}" == true ]]; then
+    WORK=ingest
+fi
+if [ "$#" -gt 1 ]; then
+    if [[ "$#" != 2 || "$2" != upkeep || "${WORK}" != ingest ]]; then
+        echo "ERROR: unexpected operation '$2' for ${INSTANCE}" >&2
+        exit 2
+    fi
+    WORK=upkeep
+fi
+
+# Refresh the container image once per upkeep. pond.sh uses --pull=missing for
 # the per-command runs below, so without this the image would never update on a
 # timer tick; with it, exactly one registry check happens per tick (instead of
 # one per sub-command).  Selfmon runs natively and has no image.
 case "${TYPE}" in
     *selfmon) : ;;
     *)
-        if [ "${POND_RUNTIME:-container}" != "native" ]; then
+        if [[ "${WORK}" != ingest && "${POND_RUNTIME:-container}" != native ]]; then
             ${EXE} "${INSTANCE}" --pull-image
         fi
         ;;
@@ -106,7 +116,9 @@ case "${TYPE}" in
         ${EXE} "${INSTANCE}" run /system/etc/20-hydrovu collect
         ;;
     water)
-        ${EXE} "${INSTANCE}" run /etc/ingest
+        if [[ "${WORK}" != upkeep ]]; then
+            "${EXE}" "${INSTANCE}" run /etc/ingest
+        fi
         ;;
     septic)
         ${EXE} "${INSTANCE}" run /etc/ingest
@@ -224,7 +236,9 @@ esac
 # as a pushable Compact bundle, so the data volume stays maintained on remotes.
 # A site run whose build failed maintains too: skipping maintenance on every
 # failed tick lets versions accumulate (see run-selfmon.sh).
-${EXE} "${INSTANCE}" maintain --compact --collapse-versions 100
+if [[ "${WORK}" != ingest ]]; then
+    "${EXE}" "${INSTANCE}" maintain --compact --collapse-versions 100
+fi
 
 if [ -n "${SITE_FAILURE}" ]; then
     echo "ERROR: site build failed (${SITE_FAILURE}); republished the last successful pages with current pond statuses" >&2

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the water-staging image and maintain its pond
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/jmacd/watertown/config/scripts/run.sh water-staging upkeep
+Environment=HOME=/home/jmacd

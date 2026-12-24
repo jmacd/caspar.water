@@ -106,6 +106,12 @@ variable "deploy_staging" {
   default     = true
 }
 
+variable "water_staging_five_minute_ingest" {
+  description = "Run water-staging ingestion every five minutes with separate hourly image refresh and maintenance."
+  type        = bool
+  default     = false
+}
+
 variable "staging_analytics_enabled" {
   description = "Enable staging beacons and one dedicated two-site analytics pond."
   type        = bool
