@@ -156,7 +156,7 @@
   <use href="#otel-logo" x="554" y="174" width="52" height="52"/>
   <text class="col-title" x="580" y="262" text-anchor="middle">OpenTelemetry</text>
   <text class="col-big"   x="580" y="292" text-anchor="middle">Collector</text>
-  <text class="enclosure-label" x="455" y="347" text-anchor="start">Linux x86</text>
+  <text class="enclosure-label" x="455" y="347" text-anchor="start">Linux ARM64</text>
 
   <!-- Gateway: metrics disk (upper) and Watertown region (lower) -->
   <g>

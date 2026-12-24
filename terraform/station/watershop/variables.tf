@@ -89,6 +89,13 @@ variable "water_data_dir" {
   default = "/home/shared/water/archive/data"
 }
 
+variable "collector_influxdb_token" {
+  description = "InfluxDB write token for the Watershop collector (same production bucket as the gateway)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "septic_data_dir" {
   default = "/home/shared/septic/archive/data"
 }

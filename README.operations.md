@@ -123,14 +123,14 @@ Set `KEEP_WATER_SMOKE=1` to retain the temporary pond for inspection.
 
 The NFS JSON archive is the record we want to keep. InfluxDB is a secondary
 destination. For a successful Arrow request, pumphouse releases its copy after
-the gateway's NFS append returns **and** the InfluxDB exporter has accepted the
-batch into its queue. This acknowledges a successful file write, not a separate
-NFS `fsync` or backup. The InfluxDB HTTP write can finish later.
+the Watershop collector's NFS append returns **and** the InfluxDB exporter has
+accepted the batch into its queue. This acknowledges a successful file write,
+not a separate NFS `fsync` or backup. The InfluxDB HTTP write can finish later.
 
 | Stage | Buffer | When the caller gets success |
 |---|---|---|
-| [Pumphouse Arrow exporter](terraform/station/pumphouse/config.yaml) | Local disk, 100,000 metric points, 128 MiB per queue database | The sensor or scraper can continue after durable enqueue. One sender forwards the batch over the radio and waits for the gateway's acknowledgment. |
-| [Gateway metrics `queue_batch`](terraform/station/gateway/config.yaml) | RAM, 100,000 metric points, one consumer | `wait_for_result: true` waits for both downstream exporters to return. `block_on_overflow: true` makes a full queue apply backpressure. |
+| [Pumphouse Arrow exporter](terraform/station/pumphouse/config.yaml) | Local disk, 100,000 metric points, 128 MiB per queue database | The sensor or scraper can continue after durable enqueue. One sender forwards the batch over the radio and waits for Watershop's acknowledgment. |
+| [Watershop metrics `queue_batch`](terraform/station/watershop/collector.yaml.tftpl) | RAM, 100,000 metric points, one consumer | `wait_for_result: true` waits for both downstream exporters to return. `block_on_overflow: true` makes a full queue apply backpressure. |
 | [InfluxDB exporter](storage/influxdbexporter/factory.go) | RAM, 1,000 **requests** by default | `wait_for_result: false` returns on enqueue; `block_on_overflow: true` waits for space if full. The exporter handles HTTP retries itself. |
 
 **Collect before the radio link.** Previously, gateway-side edgemon scrapes
@@ -139,7 +139,7 @@ scrape that never happened. Pumphouse now scrapes `127.0.0.1:8888` every 30
 seconds and sends those points through the same disk queue as Sparkplug and pH.
 The `pumphouse` job and original `instance` label preserve series identity.
 Prometheus `up` now measures the local scrape; edgemon's ping latency and loss
-still measure the link to the gateway.
+measure the link to Watershop.
 
 **Size the pumphouse queue for outages.** The previous five-minute retry budget
 expired during an otherwise recoverable stall. `timeout: 10m` gives **one
@@ -160,17 +160,17 @@ Budget room for both files: with about 959 MiB free at rollout, even allowing
 128 MiB each for the database and scratch left about 703 MiB of headroom.
 
 **Keep the acknowledgment behind the archive write.** The custom `jsonfile`
-exporter appends synchronously. The gateway therefore puts the in-memory
+exporter appends synchronously. Watershop therefore puts the in-memory
 [`queue_batch` processor](collector/build.yaml) *before* the metrics fan-out;
 the logs pipeline is unchanged. The processor's 200 ms batch flush controls
 how long it collects a batch, not how long NFS may take to write it. The
-battery-backed gateway can buffer in RAM: during a stall, pumphouse still owns
-the unacknowledged batch and accumulates the backlog on disk. Gateway capacity
+Watershop collector can buffer in RAM: during a stall, pumphouse still owns
+the unacknowledged batch and accumulates the backlog on disk. Watershop capacity
 is a burst limit, not another 62 hours of durable retention. InfluxDB retries
 transient HTTP failures with jittered exponential backoff and no time limit.
 A sustained outage can cause backpressure once its queue fills; a later HTTP
 failure alone does not replay an NFS append. InfluxDB points accepted only
-into RAM can be lost on gateway restart.
+into RAM can be lost on collector restart.
 
 **Read the archive by series and timestamp when diagnosing loss.** If the
 append succeeds but the acknowledgment times out or is lost, a retry can append
@@ -180,13 +180,67 @@ timestamps and each had 59 exact duplicate readings in the archive. Count
 missing timestamps and duplicates separately. Queue database size measures
 allocated space, not the number of points waiting to be sent.
 
-## Gateway collector boot recovery
+## Watershop collector and cutover
 
-The gateway (`192.168.80.40`, hostname `linux`) retains
-`RequiresMountsFor=/home/system` so the collector cannot write underneath an
-unmounted NFS archive. NetworkManager can finish its boot wait before Ethernet
-has carrier; a failed mount then blocks collector startup. `Restart=always`
-retries process exits, not failed dependency jobs.
+Watershop (`192.168.80.160`, hostname `watershop`) owns collection while the
+former gateway (`192.168.80.40`, hostname `linux`) is away for service. The
+Watershop collector uses the same production InfluxDB organization and bucket
+and appends to the existing NFS archive:
+`/home/shared/water/archive/data/casparwater.json` (metrics) and
+`/home/shared/water/archive/data/systemlogs.json` (legacy logs; no active sender).
+It also receives Septic Station metrics on a separate Arrow listener
+(`192.168.80.160:4319`) and writes `/home/shared/septic/archive/data/septicstation.json`.
+The Septic pipeline writes only to its own archive; it does not send to InfluxDB.
+It runs as `jmacd`, with no shell wrapper. Terraform installs a native ARM64
+collector, a system service, a retry timer, and a root-only environment file.
+Keep the existing InfluxDB production write token in Watershop's ignored
+`terraform.tfvars` as `collector_influxdb_token`, or set `TF_VAR_collector_influxdb_token`;
+do not put it in Git or in a command line.
+
+Build and deploy the receiver **before** changing either sender:
+
+```bash
+make -C collector collector.arm64
+cd terraform/station/watershop
+terraform init
+terraform plan -target=null_resource.collector
+terraform apply -target=null_resource.collector
+ssh watershop.casparwater.us 'sudo systemctl status collector.service collector-retry.timer --no-pager; sudo ss -ltnp "( sport = :4317 or sport = :4319 )"'
+```
+
+Then deploy the Pumphouse and Septic Station senders:
+
+```bash
+make -C collector collector.bbb
+make -C cmd/edgemon edgemon.bbb
+cd terraform/station/pumphouse
+terraform init
+terraform apply
+cd ../septicstation
+terraform init
+terraform apply
+```
+
+Pumphouse and Septic Station retain their disk queues while Watershop is
+unavailable. Septic Station previously wrote directly to the same NFS archive;
+its local `jsonfile` exporter is removed so only Watershop writes that file.
+Confirm fresh timestamps in both NFS metrics archives and
+`journalctl -u collector.service` on Watershop after changing the senders.
+Pumphouse Monitor is inactive and is not part of this cutover. The former
+gateway Terraform remains available for rollback; do not run both collectors
+against the archive, and disable the former gateway collector before
+reconnecting that machine when it returns.
+Restore Pumphouse's gateway endpoint only after that receiver is healthy.
+For Septic, stop the Arrow sender before restoring its direct NFS writer.
+
+### Boot recovery
+
+The Watershop unit uses `RequiresMountsFor=/home/shared/water/archive/data`.
+It checks that the path is writable and backed by NFS before starting; the
+collector writes to that real path rather than a local fallback. The archive
+is an automount. If networking or the mount is not ready, a failed dependency
+can block collector startup. `Restart=always` retries process exits, not failed
+dependency jobs.
 
 `collector-retry.timer` retries starting the service every minute, with an
 additional activation 30 seconds after boot. Starting an already-active service
@@ -210,10 +264,9 @@ sudo systemctl start collector.service
 sudo systemctl start collector-retry.timer
 ```
 
-The gateway Terraform setup installs and enables both units; teardown stops
-the timer first. Inspect recovery with `systemctl list-timers
-collector-retry.timer --all --no-pager` and `journalctl -u collector.service
--u home-system.mount --no-pager`.
+Terraform installs and enables both units. Inspect recovery on Watershop with
+`systemctl list-timers collector-retry.timer --all --no-pager` and
+`journalctl -u collector.service -u home-shared.mount --no-pager`.
 
 ## Watershop deployment
 

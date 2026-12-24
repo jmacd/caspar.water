@@ -5,11 +5,24 @@
 # uploading to a BeagleBone over a slow link.
 GOBUILD := go build -trimpath -ldflags="-s -w"
 
-all:
+.PHONY: all build collector.arm64 collector.bbb
+
+all: build
+	(cd build && GOOS=linux GOARCH=arm GOARM=7 $(GOBUILD) -o ../collector.bbb .)
+	(cd build && GOOS=linux GOARCH=amd64 $(GOBUILD) -o ../collector.linux .)
+	(cd build && GOOS=linux GOARCH=arm64 $(GOBUILD) -o ../collector.arm64 .)
+	(cd build && $(GOBUILD) -o ../collector.local .)
+	@rm -rf ./build
+
+collector.arm64: build
+	(cd build && GOOS=linux GOARCH=arm64 $(GOBUILD) -o ../collector.arm64 .)
+	@rm -rf ./build
+
+collector.bbb: build
+	(cd build && GOOS=linux GOARCH=arm GOARM=7 $(GOBUILD) -o ../collector.bbb .)
+	@rm -rf ./build
+
+build:
 	@mkdir -p ./build
 	go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
 	${HOME}/go/bin/builder --config build.yaml --skip-compilation
-	(cd build && GOOS=linux GOARCH=arm GOARM=7 $(GOBUILD) -o ../collector.bbb .)
-	(cd build && GOOS=linux GOARCH=amd64 $(GOBUILD) -o ../collector.linux .)
-	(cd build && $(GOBUILD) -o ../collector.local .)
-	@rm -rf ./build

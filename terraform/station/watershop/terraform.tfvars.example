@@ -56,5 +56,8 @@ hydrovu_key_value = ""
 water_data_dir  = "/home/shared/water/archive/data"
 septic_data_dir = "/home/shared/septic/archive/data"
 
+# Production InfluxDB write token shared with the former gateway collector.
+collector_influxdb_token = ""
+
 # Noyo archive data (laketech HTML, archived HydroVu exports)
 noyo_archive_dir = "/home/shared/noyo/archive/data"
