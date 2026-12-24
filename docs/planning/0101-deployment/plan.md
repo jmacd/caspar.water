@@ -169,3 +169,61 @@ Update the [operations guide](../../../README.operations.md) with the proven
 commands and replace local build and targeted-apply instructions. Record the
 release IDs, approvals, observations and rollback result in the [effort
 history](README.md) and update the [index](../README.md) with the same outcome.
+
+## Cutover observations, 2026-12-24 UTC
+
+**Stopping the sender and stopping the receiver had different effects.**
+The systemd journals and the NFS archive give us two cases for the
+[update and recovery checks](#3-make-the-next-update-and-the-failed-update-routine).
+Times below are UTC, eight hours ahead of Caspar on December 23.
+
+| Event | What happened to the measurements |
+|---|---|
+| Pumphouse changed its Arrow endpoint. The old process timed out on shutdown at 03:02:52; the new collector was ready at 03:03:55. | Well depth, pressure, chlorine and tank level went **188 seconds** between readings instead of 30. The disk queue can replay collected samples, but the station cannot sample while stopped. |
+| Watershop restarted to add the Septic listener. Systemd requested a stop at 03:20:45 and killed the old process at 03:22:45. | Pumphouse kept sampling. Its archive has all four signals at the usual cadence across the receiver outage. |
+
+Through 16:46 UTC, those four signals had no further gaps or duplicate
+timestamps, including across file rotation and several Arrow connection
+resets. By 16:49 UTC, all 86 Septic sweeps since the final station restart
+had reported all 37 registers. Each tier completed 13 runs of each producer
+and four site builds. For Pumphouse, check `collector` and `edgemon`;
+the old `supruglue` firmware service is unused.
+
+For the next rollout, stage downloads before interrupting sampling. Record
+the old process's exit result as well as the new process's readiness.
+Investigate why shutdown stalled with a live Arrow stream and with an
+unreachable destination. Flag a forced kill even when `restart` succeeds.
+Exercise receiver-only and sender restarts separately. Compare source
+timestamps across rotated files, count duplicates and measure the longest
+interval per signal. Require continuous sampling across a receiver restart;
+report any sender interruption explicitly.
+
+### The 7 p.m. well-depth dip
+
+The operator saw a brief downward spike near **7 p.m. PST on December 23**
+that disappeared on zoom. In the rotated `casparwater-2026-12-24T06-50-39.377.json`
+archive all 35 well-depth readings from 02:50 to 03:10 UTC were **42.5915 m**
+to four decimal places. The last reading before the gap was at 03:01:17.393
+and the first after it at 03:04:25.079. Depth during that interval is unknown.
+
+Compare the [24-hour view](https://casparwater.us/data/well-depth.html#t=1798038000000,1798124400000)
+with the [20-minute view](https://casparwater.us/data/well-depth.html#t=1798080600000,1798081800000).
+Both select one-minute data in the published manifest examined on December 24.
+The [one-minute export](https://casparwater.us/data/water/reduced/well-depth/data/res=1m/year=2026/month=12/day=24/data.parquet)
+has no row at 03:02 and null average, minimum and maximum at 03:03. The
+03:00 ten-minute and hourly buckets both have 42.5915 m for all three
+statistics. The valid one-minute values span 38.045–42.623 m in the wide
+view and are constant in the narrow view.
+
+**Likely display cause, pending reproduction.** The deployed
+[line and area marks](https://github.com/jmacd/watertown/blob/4e628d54d08fcc198847e062970d29b6913117fb/crates/sitegen/assets/vega-shared.js#L167-L183)
+set `invalid: null`. [Vega-Lite 6.5.0](https://github.com/vega/vega-lite/blob/v6.5.0/src/invalid.ts#L24-L30)
+interprets that as showing invalid values at zero or the scale minimum.
+Changing the vertical scale alone could therefore change the apparent dip.
+The [hover calculation](https://github.com/jmacd/watertown/blob/4e628d54d08fcc198847e062970d29b6913117fb/crates/sitegen/assets/chart.js#L1092-L1102)
+can substitute a neighboring value.
+
+Use this interval as a regression case for the shared chart renderer.
+Check the line, min/max band and tooltip at both widths with a missing
+minute, a null minute and a real low reading. Show the gap as missing,
+preserve the real low and leave the archive unchanged.

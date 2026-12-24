@@ -25,6 +25,13 @@ before restarting. [PR #91](https://github.com/jmacd/caspar.water/pull/91)
 was open at the [reviewed revision](https://github.com/jmacd/caspar.water/tree/e397ec37afca9e8d1eaf26b607b31c759af4a0ab).
 The five findings from that review are the starting point for this proposal.
 
+**2026-12-24 UTC — [Cutover observations and acceptance checks](plan.md#cutover-observations-2026-12-24-utc).**
+Pumphouse and Watershop timed out on shutdown during separate deployments.
+Only the Pumphouse restart interrupted water sampling. The well-depth chart
+showed a dip at the gap that disappeared on zoom. The archive contains
+the same depth on either side. The note compares the published data at
+two zoom levels and records how to check the next rollout.
+
 [Watertown 0107, section 7](https://github.com/jmacd/watertown/blob/4e628d54d08fcc198847e062970d29b6913117fb/docs/planning/0107-cleanup-dec-2026/debt-ledger.md#7-casparwater-deployment)
 left script promotion open. Caspar [#84](https://github.com/jmacd/caspar.water/pull/84)
 added deployment fixtures and [#86](https://github.com/jmacd/caspar.water/pull/86)
