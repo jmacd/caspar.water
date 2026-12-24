@@ -2,6 +2,7 @@
 """Exercise the published pond CLI and the probe failure/append contract without host services."""
 
 import json
+import os
 import unittest
 
 from deployment_fixture import DeploymentFixture
@@ -33,11 +34,15 @@ echo 'Peak memory usage: 2.50 MB'
 echo 'Run summary path=/job elapsed_s=3.250 outcome=ok'
 """)
         self.executable(self.bin / "systemctl", """#!/bin/sh
+unit=pond@selfmon
+if [ "$SELFMON_INSTANCE" = selfmon ]; then
+    unit=pond-selfmon@selfmon
+fi
 case "$*" in
-    '--user is-active pond-selfmon@selfmon.timer') echo active ;;
-    '--user show pond-selfmon@selfmon.timer -p TimersMonotonic --value') echo '{ OnUnitActiveUSec=30min ; }' ;;
-    '--user show pond-selfmon@selfmon.service -p ExecMainExitTimestamp --value') echo '2025-01-01 00:00:07 UTC' ;;
-    '--user show pond-selfmon@selfmon.service -p ExecMainStartTimestamp --value') echo '2025-01-01 00:00:00 UTC' ;;
+    "--user is-active $unit.timer") echo active ;;
+    "--user show $unit.timer -p TimersMonotonic --value") echo '{ OnUnitActiveUSec=30min ; }' ;;
+    "--user show $unit.service -p ExecMainExitTimestamp --value") echo '2025-01-01 00:00:07 UTC' ;;
+    "--user show $unit.service -p ExecMainStartTimestamp --value") echo '2025-01-01 00:00:00 UTC' ;;
     *) exit 1 ;;
 esac
 """)
