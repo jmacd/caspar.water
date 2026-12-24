@@ -39,4 +39,4 @@ Related Watertown work: [0027 SQL-derived tables](https://github.com/jmacd/water
 · [0056 Sitegen and the Caspar site](https://github.com/jmacd/watertown/tree/3de995a9d2b17bd02195fcfbcc8b2b2afbb9ee09/docs/planning/0056-sitegen)
 · [0104 External programs as factories](https://github.com/jmacd/watertown/tree/3de995a9d2b17bd02195fcfbcc8b2b2afbb9ee09/docs/planning/0104-exec-factory)
 
-Previous: none yet · [Planning history](../README.md#december-2026) · Next: none yet
+Previous: none yet · [Planning history](../README.md#december-2026) · Next: [0101 Deployment](../0101-deployment/README.md)
