@@ -5,7 +5,7 @@ System for managing and monitoring a small water system.
 ## Architecture
 
 <p align="center">
-  <img src="site/img/telemetry-system.svg" alt="Caspar Water telemetry system: a pumphouse OpenTelemetry collector sends data over a radio link to a gateway collector and Watertown, which feeds a Caddy-served cloud VM (InfluxDB + static site content)." width="100%">
+  <img src="site/img/telemetry-system.svg" alt="Caspar Water telemetry system: a pumphouse OpenTelemetry collector sends data over a radio link to the Watershop gateway collector and Watertown, which feeds a Caddy-served cloud VM (InfluxDB + static site content)." width="100%">
 </p>
 
 ## Components
@@ -40,9 +40,9 @@ for how readings survive radio and NFS outages.
 | `local/` | Local site generation for content/style development |
 | `cmd/` | OpenTelemetry collector custom components |
 | `collector/` | Compiled collector binary |
-| `terraform/station/gateway/` | Gateway provisioning (collector + watertown water/noyo) |
-| `terraform/station/cloud/` | Cloud provisioning (cross-pond sitegen + nginx) |
-| `terraform/station/staging/` | Pre-release staging on watershop |
+| `terraform/station/gateway/` | Former gateway collector provisioning (retained for rollback) |
+| `terraform/station/watershop/` | Watershop provisioning (collector + Watertown ponds) |
+| `terraform/station/cloud/` | Cloud provisioning (Caddy + InfluxDB + site publication) |
 | `opentelemetry-mqtt-sparkplug/` | Git submodule providing the MQTT Sparkplug-B receiver |
 | `measure/`, `model/`, `storage/`, `display/` | Go packages |
 
@@ -53,8 +53,7 @@ for how readings survive radio and NFS outages.
 | Iterate on content/style locally | `cd local && ./setup.sh && ./sync.sh && ./generate.sh && ./serve.sh` |
 | Refresh after editing site content | `cd local && ./refresh.sh` |
 | Re-sync data from staging | `cd local && ./sync.sh && ./generate.sh` |
-| Test full pipeline before prod | `cd terraform/station/staging && ./setup-all.sh && ./run-all.sh` |
-| Deploy to gateway | `cd terraform/station/gateway && terraform apply` |
+| Deploy staging before prod | `cd terraform/station/watershop && terraform apply -var deploy_production=false` |
+| Deploy the collector to Watershop | `make -C collector collector.arm64 && cd terraform/station/watershop && terraform apply -target=null_resource.collector` |
 | Deploy to cloud | `cd terraform/station/cloud && terraform apply` |
-| Reset one pond on gateway | SSH in, `./watertown/water/teardown.sh && ./watertown/water/setup.sh` |
 | Reset site pond on cloud | SSH in, `./watertown/teardown.sh && ./watertown/setup.sh` |

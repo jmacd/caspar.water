@@ -1,11 +1,13 @@
 [Unit]
 Description=Caspar Water Septic Station Monitoring Collector
 After=network.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 Restart=always
 RestartSec=5
+StateDirectory=otelcol/file_storage
 ExecStart=/home/debian/bin/collector --config /home/debian/etc/config.yaml
 
 [Install]
