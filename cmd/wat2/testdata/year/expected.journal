@@ -1,0 +1,22 @@
+; Independent hledger assertions for the Plan 0100 worked report.
+; Append only to the reconstructed journal for verification.
+2025-09-30 Before the October billing period
+    Expense  $0.00 =* $3040.00
+    Asset:174.000:Prepaid:Insurance  $0.00 = $60.00
+
+2025-12-31 Class D operating expenses and outstanding payable
+    Expense:615.000:Electricity  $0.00 = $1350.00
+    Expense:618.000:Chemical:Chlorine  $0.00 = $90.00
+    Expense:650.100:Testing:Lab  $0.00 = $100.00
+    Expense:650.200:Operations:Operator  $0.00 = $2400.00
+    Expense:684.000:Insurance  $0.00 = $240.00
+    Expense  $0.00 =* $4180.00
+    Asset:174.000:Prepaid:Insurance  $0.00 = $0.00
+    Equity:218.402:Owner:Cash  $0.00 = $-5200.00
+    Bank:131.200:Checking  $0.00 = $1250.00
+    Liability:231.001:Payable:Treatment  $0.00 = $-230.00
+
+2026-01-15 Payment clears the payable without repeating December expense
+    Expense  $0.00 =* $4180.00
+    Bank:131.200:Checking  $0.00 = $1020.00
+    Liability:231.001:Payable:Treatment  $0.00 = $0.00

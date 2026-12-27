@@ -1,0 +1,193 @@
+; Invented 2025 records for Plan 0100. The December operator payment
+; appears in january.journal, after the end of this accounting year.
+2025-01-01 Example Owner | Initial funding
+    ; source: Opening records p1
+    Bank:131.200:Checking  $5000.00
+    Equity:218.402:Owner:Cash  $-5000.00
+
+2025-01-02 Example Insurance | Annual premium
+    ; source: Policy 25
+    Asset:174.000:Prepaid:Insurance  $240.00
+    Bank:131.200:Checking  $-240.00
+
+2025-01-14 Example Power | Pump
+    ; source: Power binder p1
+    Expense:615.000:Electricity  $70.00  ; service-month: 2025-01
+    Bank:131.200:Checking  $-70.00
+
+2025-01-28 Example Operator | Paid by owner
+    ; source: Treatment binder p1
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-01
+    Equity:218.402:Owner:Cash  $-200.00
+
+2025-01-31 Example Insurance | January coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-01
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-02-14 Example Power | Pump
+    ; source: Power binder p2
+    Expense:615.000:Electricity  $80.00  ; service-month: 2025-02
+    Bank:131.200:Checking  $-80.00
+
+2025-02-28 Example Operator | Treatment
+    ; source: Treatment binder p2
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-02
+    Bank:131.200:Checking  $-200.00
+
+2025-02-28 Example Insurance | February coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-02
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-03-14 Example Power | Pump
+    ; source: Power binder p3
+    Expense:615.000:Electricity  $85.00  ; service-month: 2025-03
+    Bank:131.200:Checking  $-85.00
+
+2025-03-28 Example Operator | Treatment and chemicals
+    ; source: Treatment binder p3
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-03
+    Expense:618.000:Chemical:Chlorine  $30.00  ; service-month: 2025-03
+    Bank:131.200:Checking  $-230.00
+
+2025-03-31 Example Insurance | March coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-03
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-04-14 Example Power | Pump
+    ; bank-row: april-14
+    Expense:615.000:Electricity  $90.00
+    Bank:131.200:Checking  $-90.00
+
+2025-04-28 Example Operator | Treatment
+    ; source: Treatment binder p4
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-04
+    Bank:131.200:Checking  $-200.00
+
+2025-04-30 Example Insurance | April coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-04
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-05-14 Example Power | Pump
+    ; source: Power binder p5
+    Expense:615.000:Electricity  $110.00  ; service-month: 2025-05
+    Bank:131.200:Checking  $-110.00
+
+2025-05-28 Example Operator | Treatment
+    ; source: Treatment binder p5
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-05
+    Bank:131.200:Checking  $-200.00
+
+2025-05-31 Example Insurance | May coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-05
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-06-14 Example Power | Pump
+    ; source: Power binder p6
+    Expense:615.000:Electricity  $125.00  ; service-month: 2025-06
+    Bank:131.200:Checking  $-125.00
+
+2025-06-20 Example Lab | Water sample
+    ; source: Lab binder p1
+    Expense:650.100:Testing:Lab  $100.00  ; service-month: 2025-06
+    Bank:131.200:Checking  $-100.00
+
+2025-06-28 Example Operator | Treatment
+    ; source: Treatment binder p6
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-06
+    Bank:131.200:Checking  $-200.00
+
+2025-06-30 Example Insurance | June coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-06
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-07-14 Example Power | Pump
+    ; source: Power binder p7
+    Expense:615.000:Electricity  $130.00  ; service-month: 2025-07
+    Bank:131.200:Checking  $-130.00
+
+2025-07-28 Example Operator | Treatment
+    ; source: Treatment binder p7
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-07
+    Bank:131.200:Checking  $-200.00
+
+2025-07-31 Example Insurance | July coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-07
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-08-14 Example Power | Pump
+    ; source: Power binder p8
+    Expense:615.000:Electricity  $120.00  ; service-month: 2025-08
+    Bank:131.200:Checking  $-120.00
+
+2025-08-28 Example Operator | Treatment and chemicals
+    ; source: Treatment binder p8
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-08
+    Expense:618.000:Chemical:Chlorine  $30.00  ; service-month: 2025-08
+    Bank:131.200:Checking  $-230.00
+
+2025-08-31 Example Insurance | August coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-08
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-09-14 Example Power | Pump
+    ; source: Power binder p9
+    Expense:615.000:Electricity  $90.00  ; service-month: 2025-09
+    Bank:131.200:Checking  $-90.00
+
+2025-09-28 Example Operator | Treatment
+    ; source: Treatment binder p9
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-09
+    Bank:131.200:Checking  $-200.00
+
+2025-09-30 Example Insurance | September coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-09
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-10-14 Example Power | Pump
+    ; source: Power binder p10
+    Expense:615.000:Electricity  $155.00  ; service-month: 2025-10
+    Bank:131.200:Checking  $-155.00
+
+2025-10-28 Example Operator | Treatment
+    ; source: Treatment binder p10
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-10
+    Bank:131.200:Checking  $-200.00
+
+2025-10-31 Example Insurance | October coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-10
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-11-14 Example Power | Pump
+    ; source: Power binder p11
+    Expense:615.000:Electricity  $135.00  ; service-month: 2025-11
+    Bank:131.200:Checking  $-135.00
+
+2025-11-28 Example Operator | Treatment
+    ; source: Treatment binder p11
+    Expense:650.200:Operations:Operator  $200.00  ; service-month: 2025-11
+    Bank:131.200:Checking  $-200.00
+
+2025-11-30 Example Insurance | November coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-11
+    Asset:174.000:Prepaid:Insurance  $-20.00
+
+2025-12-14 Example Power | Pump
+    ; source: Power binder p12
+    Expense:615.000:Electricity  $160.00  ; service-month: 2025-12
+    Bank:131.200:Checking  $-160.00
+
+2025-12-31 Example Insurance | December coverage
+    ; source: Policy 25
+    Expense:684.000:Insurance  $20.00  ; service-month: 2025-12
+    Asset:174.000:Prepaid:Insurance  $-20.00

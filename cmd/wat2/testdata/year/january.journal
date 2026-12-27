@@ -1,0 +1,7 @@
+; This payment covers the preceding December.
+2026-01-15 Example Operator | Treatment and chemicals
+    ; id: january-payment
+    ; bank-row: january-15
+    Expense:650.200:Operations:Operator  $200.00
+    Expense:618.000:Chemical:Chlorine  $30.00
+    Bank:131.200:Checking  $-230.00

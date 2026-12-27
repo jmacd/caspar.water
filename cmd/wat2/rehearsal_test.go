@@ -16,8 +16,31 @@ import (
 )
 
 type rehearsal struct {
-	t   *testing.T
-	dir string
+	t             *testing.T
+	dir           string
+	width, height int
+}
+
+func newRehearsal(t *testing.T) rehearsal {
+	t.Helper()
+	styles := tview.Styles
+	t.Cleanup(func() { tview.Styles = styles })
+	r := rehearsal{t: t, dir: t.TempDir(), width: 120, height: 32}
+	r.run("init", "--operator", "Example Operator")
+	return r
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return data
+}
+
+func (r rehearsal) deliver(name string, data []byte) string {
+	r.t.Helper()
+	require.NoError(r.t, os.WriteFile(filepath.Join(r.dir, "inbox", name), data, 0600))
+	return firstField(r.t, r.run("inbox"), `"`+name+`"`)
 }
 
 // Each command reopens the workspace. Only the terminal device is simulated.
@@ -30,7 +53,7 @@ func (r rehearsal) execute(script func(*keyboard), args ...string) (string, erro
 			return fmt.Errorf("unexpected editor for %q", args)
 		}
 		opened = true
-		return play(r.t, app, script)
+		return r.play(app, script)
 	})
 	cmd.SetArgs(append([]string{"--workspace", r.dir}, args...))
 	cmd.SetOut(&out)
@@ -40,8 +63,13 @@ func (r rehearsal) execute(script func(*keyboard), args ...string) (string, erro
 	if script != nil && !opened && err == nil {
 		r.t.Fatal("expected the terminal editor to open")
 	}
-	if out.Len() > 0 {
+	if out.Len() > 4096 {
+		r.t.Logf("captured %d bytes", out.Len())
+	} else if out.Len() > 0 {
 		r.t.Log("\n" + out.String())
+	}
+	if err != nil {
+		r.t.Logf("wat2: %v", err)
 	}
 	return out.String(), err
 }
@@ -80,10 +108,12 @@ type keyboard struct {
 	screen string
 }
 
-func play(t *testing.T, app *tview.Application, script func(*keyboard)) error {
+func (r rehearsal) play(app *tview.Application, script func(*keyboard)) error {
+	t := r.t
 	device := tcell.NewSimulationScreen("UTF-8")
 	app.SetScreen(device)
-	device.SetSize(120, 32)
+	device.SetSize(r.width, r.height)
+	t.Logf("editor: %dx%d", r.width, r.height)
 	k := &keyboard{t: t, app: app, frames: make(chan string, 2), done: make(chan struct{})}
 	// Synchronize with the redraw of the actual key, not a resize or a timer.
 	draw := true
@@ -175,6 +205,13 @@ func (k *keyboard) tabTo(label string) {
 	k.t.Fatalf("cannot tab to %q:\n%s", label, k.screen)
 }
 
+func (k *keyboard) replace(label, text string) {
+	k.t.Helper()
+	k.tabTo(label)
+	k.key(tcell.KeyEnd, tcell.KeyCtrlU)
+	k.typeText(text)
+}
+
 func (k *keyboard) expect(text string) {
 	k.t.Helper()
 	if !strings.Contains(k.screen, text) {
@@ -193,15 +230,16 @@ func TestRehearsal(t *testing.T) {
 	if _, err := exec.LookPath("hledger"); err != nil {
 		t.Skip("rehearsal requires hledger on PATH")
 	}
-	styles := tview.Styles
-	t.Cleanup(func() { tview.Styles = styles })
-	r := rehearsal{t: t, dir: t.TempDir()}
-	r.run("init", "--operator", "Example Operator")
-	original, err := os.ReadFile("testdata/first-month.journal")
-	require.NoError(t, err)
-	path := filepath.Join(r.dir, "inbox", "first-month.journal")
-	require.NoError(t, os.WriteFile(path, original, 0600))
-	doc := firstField(t, r.run("inbox"), "first-month.journal")
+	t.Run("paper", rehearsePaper)
+	t.Run("year", rehearseYear)
+	t.Run("pdf", rehearsePDF)
+	t.Run("terminal", rehearseTerminal)
+}
+
+func rehearsePaper(t *testing.T) {
+	r := newRehearsal(t)
+	original := fixture(t, "first-month.journal")
+	doc := r.deliver("first-month.journal", original)
 	r.run("inbox", "accept", doc, "--apply")
 	month := r.run("month", "2022-01")
 	require.Contains(t, month, "Find expense evidence")
@@ -214,7 +252,7 @@ func TestRehearsal(t *testing.T) {
 	require.Contains(t, r.run("month", "2021-12"), entry)
 	require.Contains(t, r.run("month", "2022-01"), "Example Power")
 	require.Equal(t, 1, strings.Count(r.run("history", "journal"), "Equity:218.402:Owner:Cash"))
-	after, err := os.ReadFile(path)
+	after, err := os.ReadFile(filepath.Join(r.dir, "inbox", "first-month.journal"))
 	require.NoError(t, err)
 	require.Equal(t, original, after)
 

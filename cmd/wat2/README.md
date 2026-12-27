@@ -1,5 +1,12 @@
 # Wat v2: historical journals and contractor invoices
 
+**Prototype.** [Plan 0100](../../docs/planning/0100-wat-accrual-accounting/execution.md#working-through-a-statement)
+continues in the [original Wat](../wat/README.md) and its existing books.
+Use this experiment with sample data. Its separate workspace and copied
+PDFs describe the prototype, not a migration procedure.
+
+## Open your own workspace
+
 Use a **fresh private directory**, separate from the [v1 books](../wat/README.md)
 and the public repository. [Plan 0100](../../docs/planning/0100-wat-accrual-accounting/README.md)
 starts historical reconstruction from the earlier hledger journals. A
@@ -14,33 +21,50 @@ Poppler's `pdftotext` locally.
 go install ./cmd/wat2
 BOOKS="$HOME/wat-rehearsal"
 wat2 --workspace "$BOOKS" init --operator "Example Operator"
+wat2 --workspace "$BOOKS"
 ```
+
+For existing Wat v2 books, run only the last command with `BOOKS` set to
+the workspace directory. Use **i** for inbox, **m** to browse months,
+**n** for paper invoices and **F1** for help. Select entries by name using
+the arrow keys and **Enter**. In a history review, use **F3** to choose
+a supporting PDF from the inbox or enter the paper locator. Each save
+persists in this workspace. Confirming a new invoice saves the review;
+posting has a separate confirmation.
 
 `init` accepts a new or empty directory. `chart.yaml` selects local accounts
 under 650.2 (operations), 650.1 (testing), 618 (volume-related chemicals)
 and 231 (payable). `vendors.yaml` lists exact payee names for completion
 and native hledger declarations. Set these up before recording invoices.
 
-## Rehearse with invented books
+## Automated rehearsals
 
-From the repository root, with `hledger` on `PATH`:
+From the repository root, with `hledger` and Poppler's `pdftotext` on `PATH`:
 
 ```sh
 go test -mod=readonly -count=1 -run '^TestRehearsal$' -v ./cmd/wat2
 ```
 
-The [rehearsal](rehearsal_test.go) creates a temporary workspace, imports
-[three invented entries](testdata/first-month.journal), and moves the cost
-of an owner-paid January charge into December. The missing power bill stays
-on the worklist. A simulated keyboard then enters a February paper invoice,
-saves it incomplete, reopens it, splits the expense and confirms the entry.
-The last commands check the payable before and after posting and on retry.
+The [harness](rehearsal_test.go) uses the normal CLI, a simulated keyboard
+and a fresh temporary workspace for each [scenario](rehearsal_cases_test.go).
+Verbose output shows commands, editor screens and reports. To replay one
+case, use `-run '^TestRehearsal$/^year$'` with the case name in place of `year`.
 
-Verbose output shows the commands, editor screens and reports. The rehearsal
-uses the normal CLI and terminal event loop, requires no interactive terminal,
-and removes the workspace on exit. To try the same history by hand, copy
-`cmd/wat2/testdata/first-month.journal` into a fresh workspace's `inbox/`
-and follow the steps below using `month 2022-01`.
+| Scenario | What happens |
+|---|---|
+| `terminal` | Open a persistent workspace, accept a journal and verify a review survives reopening. |
+| `paper` | Import [three entries](testdata/first-month.journal), move an owner-paid cost into December and leave a power bill unresolved. At 120×32, save an incomplete paper invoice, reopen it, split the expense and post it once. |
+| `year` | Import [2025 operations](testdata/year/operations.journal) and the [January payment](testdata/year/january.journal) in both orders. Resolve an April power bill and review December treatment. Both reconstructions must match. hledger checks the [dated balances](testdata/year/expected.journal) independently. |
+| `pdf` | At 80×24, accept a January PDF before December's bill. Recognize a duplicate, read the archived source after removing the inbox copies, discard a one-cent error and verify that $470 due includes only $240 of new charges. This case skips locally if `pdftotext` is unavailable. |
+
+To walk through the year by hand, copy **only** `operations.journal` and
+`january.journal` from `cmd/wat2/testdata/year/` into a fresh workspace's
+`inbox/`. Accept both, then open `month 2025-04` and `month 2026-01`.
+Use `--paper "Power binder p4" --service-month 2025-04` for the first
+question and `--paper "Treatment binder p12" --service-month 2025-12`
+for the second. The historical reconstruction should show $4,180 in 2025
+expenses and $230 owed at year-end. `expected.journal` contains verification
+assertions for hledger, not input transactions.
 
 ## Start 2021 from the earlier journals
 
