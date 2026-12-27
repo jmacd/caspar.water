@@ -25,6 +25,10 @@ func NewApplication() *tview.Application {
 	return tview.NewApplication()
 }
 
+func NewList() *tview.List { return themedList().SetUseStyleTags(false, false) }
+
+func NewForm() *tview.Form { return themedForm() }
+
 func ShowScreen(app *tview.Application, title, journal string, body tview.Primitive, controls string) {
 	showWatScreen(app, title, journal, body, controls)
 }

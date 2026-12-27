@@ -14,7 +14,8 @@ func command(runEditor func(*tview.Application) error) *cobra.Command {
 	var workspace, operator, asOf string
 	var accept, manual, post, all bool
 	root := &cobra.Command{
-		Use: "wat2", Short: "Review prior journals and record accrued vendor expenses",
+		Use: "wat2", Short: "Open the bookkeeping terminal with --workspace DIR",
+		Args:         cobra.NoArgs,
 		SilenceUsage: true, SilenceErrors: true,
 	}
 	root.PersistentFlags().StringVar(&workspace, "workspace", "", "explicit path to the Wat v2 books (required)")
@@ -45,6 +46,9 @@ func command(runEditor func(*tview.Application) error) *cobra.Command {
 			return err
 		}
 	}
+	root.RunE = withBooks(func(b *wat2.Books, _ []string) (string, error) {
+		return "", b.Terminal(runEditor)
+	})
 	inbox := &cobra.Command{
 		Use: "inbox", Short: "List journal files, PDFs and their review status", Args: cobra.NoArgs,
 		RunE: withBooks(func(b *wat2.Books, _ []string) (string, error) { return b.ListInbox() }),

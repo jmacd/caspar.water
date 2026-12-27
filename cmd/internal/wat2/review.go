@@ -30,12 +30,30 @@ func (b *Books) ReviewPaper(locator string, run func(*tview.Application) error) 
 
 func (b *Books) edit(i *Invoice, run func(*tview.Application) error) (string, error) {
 	app := wat.NewApplication()
+	var result string
+	b.invoiceForm(app, i, func(saved bool) {
+		switch {
+		case !saved:
+			result = "Review cancelled. No changes saved.\n"
+		case b.invoices[i.ID].reviewed:
+			result = fmt.Sprintf("Confirmed %s. Preview with invoice post %s.\n", i.ID, i.ID)
+		default:
+			result = fmt.Sprintf("Saved %s pending review. No posting made.\n", i.ID)
+		}
+		app.Stop()
+	})
+	if err := run(app); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
+func (b *Books) invoiceForm(app *tview.Application, i *Invoice, done func(saved bool)) {
 	form := wat.TransactionForm{
 		Title: i.ID, Journal: masterPath, Entry: &i.Entry,
 		Accounts: b.chart.accounts(), Payees: b.vendors, Fields: i.fields(),
 	}
 	initial := i.journal(false)
-	result := "Review cancelled. No changes saved.\n"
 	show := func() { form.Show(app) }
 	page := func(title, text, keys string, confirm func()) {
 		view := tview.NewTextView().SetWordWrap(true).SetText(text)
@@ -64,10 +82,10 @@ func (b *Books) edit(i *Invoice, run func(*tview.Application) error) (string, er
 	}
 	form.Back = func() {
 		if i.journal(false) == initial {
-			app.Stop()
+			done(false)
 			return
 		}
-		page("Unsaved changes", "Discard changes to this invoice?", "F2 Discard | ", app.Stop)
+		page("Unsaved changes", "Discard changes to this invoice?", "F2 Discard | ", func() { done(false) })
 	}
 	form.Save = func() {
 		preview, err := b.Preview(*i)
@@ -83,16 +101,8 @@ func (b *Books) edit(i *Invoice, run func(*tview.Application) error) (string, er
 				page("Cannot save", err.Error(), "", nil)
 				return
 			}
-			result = fmt.Sprintf("Saved %s pending review. No posting made.\n", i.ID)
-			if approve {
-				result = fmt.Sprintf("Confirmed %s. Preview with invoice post %s.\n", i.ID, i.ID)
-			}
-			app.Stop()
+			done(true)
 		})
 	}
 	show()
-	if err := run(app); err != nil {
-		return "", err
-	}
-	return result, nil
 }
