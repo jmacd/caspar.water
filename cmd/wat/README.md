@@ -40,22 +40,27 @@ In the terminal, the bottom bar shows the main keys for the current screen.
 same field or selection without applying anything. Highlighted keys are
 shortcuts, not actions that have already run.
 
-To import statement PDFs from an existing read-only source inbox:
+Point Wat at a bank-only folder under `receipts/` in the private workspace.
+Using the bank journal's stem for the folder makes it easy to match the two:
 
 ```sh
-go run ./cmd/wat --config wat/wat.yaml --statement-inbox ../caspar_water_bank
+go run ./cmd/wat --config wat/wat.yaml --statement-inbox wat/receipts/bank-sbmc-0000
 ```
 
-Wat treats the inbox as read-only; it does not require a container mount.
-It hashes regular PDFs, copies unseen content into the workspace's
-`sources/statements/<sha256>/original.pdf`, and lists the local copy as pending.
-Identical content is imported once regardless of filename. Symlinked and
-nonregular `.pdf` entries are rejected. No extraction
-runs during startup. Choose **Bank statements** and select one
-**READY TO EXTRACT** statement. `wat` extracts only that statement, applies
-the complete original PDF through `bankstatementparser`, and opens the result
-for review. A failed extraction returns to the statement list and leaves the
-PDF pending; the inbox remains untouched.
+```text
+books/2021/bank-sbmc-0000.journal
+receipts/bank-sbmc-0000/casparwater-2021-11.pdf
+receipts/bank-sbmc-0000/casparwater-2021-11.pdf-extract.json
+```
+
+The folder name is your choice. The PDF's account identifier determines the
+bank account. Scanning the inbox is read-only. PDFs without an extraction
+appear as **READY**. Identical PDFs appear once. Wat rejects symlinked and
+nonregular PDFs. Choose **Bank statements** and select a **READY** statement.
+Wat passes that PDF to `bankstatementparser`. Only after the rows validate
+does Wat write **one JSON file beside the PDF**, appending `-extract.json`
+to the full filename. A failed extraction leaves the PDF pending. A later
+failure reading check images leaves the verified rows intact.
 
 Account setup, manual journal entry and reports do not need model
 credentials or a statement parser. New PDF extraction uses the configured
@@ -121,10 +126,113 @@ The workspace layout and reference chart paths are configured in `wat.yaml`:
   Do not add them to `payees.yaml`. Wat still requires `Deposit` to have a
   `Bank:` posting and no `Expense:` posting.
 - Each bank account has a derived journal name, such as `bank-sbmc-0000.journal`.
-- `sources/statements` holds Wat-managed statement sources and caches.
+- `receipts/` holds the original statements, vendor invoices and other evidence.
+- Each extracted statement has a neighboring `*.pdf-extract.json` file.
+- `reconciliations/` holds the review selections and finished checkpoints.
 - `registry.yaml`, when enabled, holds account/connection/service metadata.
 - `payees.yaml`, when enabled, holds canonical counterparty names and explicit aliases.
-- `sources/account-statements` holds immutable issued closing statements.
+- `account-statements/` holds immutable issued closing statements.
+
+### Accrual and receipt checks
+
+`wat check` and **Check books (4)** always audit accruals and receipts after
+the ledger, payee and account checks. They report exceptions with journal
+locations and fail until you correct them. You can open Wat and work on one
+entry at a time. Saving checks the selected entry's file links; it does not
+certify the entire accounting history. Neither check rewrites transactions.
+
+```sh
+go run ./cmd/wat --config wat/wat.yaml check
+```
+
+Use **F7 Receipts** on a transaction. Type part of a filename or directory,
+move with the arrow keys and press **Enter** to toggle a file. Select
+several if necessary. **F3** switches between all files and unused files
+plus this entry's attachments. **F2** returns the links to the form; **F2**
+on the form saves. **Esc** cancels the picker. Search the journal with
+**/** and a filename to find linked transactions.
+
+Put transaction annotations **above the postings**. For an ordinary
+invoice and payment, these are the only ones you need to know:
+
+| Annotation | Meaning |
+|---|---|
+| `id: NAME` | Stable identity for editing and linking. Wat supplies one when you save. A hand-written entry can omit it until you need to revise or amortize it in Wat. |
+| `memo: TEXT` | Optional detail such as a check number. Use the description after `\|` for the main explanation. |
+| `receipt: PATH [SHA256 [row=N]]` | One supporting file. Repeat for other files. Each path appears once in the entry. |
+
+Paths start with `receipts/` relative to `wat.yaml`. Wat quotes paths
+containing spaces. Quotes are optional when writing by hand; use them
+to distinguish the filename from trailing fields. Avoid commas, semicolons,
+pipes, backslashes, symlinks and `..`. A path alone checks readability.
+F7 adds the file's SHA-256 so `check` can also detect changed contents.
+To replace an ordinary receipt, detach it and select the reviewed file again.
+
+The statement editor adds the PDF's SHA-256 and a one-based row number on
+the same line. Wat looks up the original description in the verified
+extraction. The hash below is illustrative; let Wat supply it from the PDF.
+
+```journal
+2025-12-31 Example Operator | December treatment
+    ; id: treatment-2025-12
+    ; receipt: "receipts/operator/December 2025.pdf"
+    ; receipt: "receipts/operator/Chemicals December.pdf"
+    Expense:650.200:Operations:Operator   $200.00
+    Expense:618.000:Chemical:Chlorine      $30.00
+    Liability:231.001:Payable:Treatment  $-230.00
+
+2026-01-15 Example Operator | Payment
+    ; id: payment-2026-01-15
+    ; memo: Check 1234
+    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef row=17
+    Liability:231.001:Payable:Treatment   $230.00
+    Bank:131.200:Checking                $-230.00
+```
+
+- A bank withdrawal with an expense debit fails, even within a split.
+  Record the expense when incurred and settle the liability when paid.
+  Transfers, purchases of assets and funding a prepayment have their
+  own counteraccounts.
+- Attach support for expenses and 231 payables. A statement row documents
+  the payment; attach the invoice to the original charge. Wat verifies
+  generated [amortizations](#amortization-markers) against the source
+  posting instead of repeating its receipts every month.
+- Wat checks each 231 account's balance at the end of each effective
+  posting day. Partial payments and one check covering several invoices
+  are fine. The unpaid balance carries forward across years. A payment
+  that exceeds the accrued balance fails. Use distinct payable accounts
+  to track suppliers separately.
+
+For recurring costs, list the **expense accounts or parents** in
+`wat.yaml`. For example, adapt these names to the declared accounts:
+
+```yaml
+monthly_expenses:
+  - Expense:650.200:Operations:Operator
+  - Expense:408.101:Tax:Property:Plant
+  - Expense:684.000:Insurance:General
+  - Expense:615.000
+```
+
+Each listed account needs **at least one positive expense posting** per
+completed month in the books. A child account counts toward its parent.
+The date is the transaction date unless a posting has its own hledger
+`date:`. The January payment above covers no January expense. `check`
+skips the current and future months; billing checks use the requested
+interval. An omitted `monthly_expenses` list adds no monthly requirements.
+
+For service accounts, `approval: TEXT` records the required authorization
+for a final assessment, adjustment or application. The service commands
+take `--approval`. Wat writes [assessments and cutoffs](#assessment-and-cutoff-annotations)
+and [amortization entries](#amortization-markers) with their own compact
+identities.
+
+**Starting fresh:** Wat ignores the previous `sources/statements/` cache.
+Keep a backup until you have checked the PDFs, prior postings and any
+finished reconciliations or issued statements. If starting over without
+bank postings, point `--statement-inbox` at the PDFs to list them.
+If retaining posted rows, preserve the original extraction and row order
+instead of extracting again. Wat does not migrate private records.
 
 ### Moving to one generated master
 
@@ -166,7 +274,7 @@ Remove `manual_journal` and the entire `historical_journals` list from
 `wat.yaml`. Move `books/capitalized.journal` to `books/YYYY/capital.journal`
 using the purchase year.
 Move transactions rather than copying them. Keep each entry intact, including
-its ID, dates, comments and bank-row tags. Keep each cutoff marker and its
+its ID, dates, comments and statement receipt. Keep each cutoff marker and its
 expense evidence with the assessments. Do not split a recognition schedule
 or move `recognition-sources.journal`, statement sources or reconciliation
 checkpoints. Wat reports unrecognized yearly journal names and nonempty
@@ -288,8 +396,8 @@ accounts from these labels or use generic deposits as examples.
 Without an independent match, choose the counteraccount yourself; for customer
 payments, open the row and press **F6** to split the deposit by payer.
 
-Validated suggestions and abstentions are saved in the statement's private
-`account-suggestions.json` sidecar, together with the evidence used for inference.
+Validated suggestions and abstentions are saved in `account_suggestions`
+in the statement's `-extract.json` file, together with the evidence used for inference.
 Reopening the statement reuses this snapshot, and entering or advancing through
 transactions never calls the model. Existing exact-match defaults and check
 image splits take precedence over cached account suggestions. For a check
@@ -307,11 +415,11 @@ or modifying saved entries. Bare numeric withdrawal descriptions such as
 image must establish the payee. Differences in a caption's formatting or date
 do not prevent inspection.
 
-Statement references are retained in the entry's Reference field. When the
+Statement references are retained in the entry's Memo field. When the
 extraction has no separate reference, recognizable check numbers are taken
 from the bank description (bare numbers, labeled checks, or check captions).
-Revising an older statement entry with a blank Reference also offers that
-default; an existing saved reference is preserved. Changes are written only
+Revising an older statement entry with a blank Memo also offers that
+default; an existing saved memo is preserved. Changes are written only
 when you Save.
 
 Check numbers never establish vendor identity or an account assignment, even
@@ -707,16 +815,14 @@ To inspect an already billed period without attempting another close:
 go run ./cmd/wat --config wat/wat.yaml billing checks --from 2022-04-01 --through 2022-09-30
 ```
 
-`billing checks` groups months without a tagged charge separately from
-operator postings that need a `service-month` tag. The table shows the
-operator portion alongside the whole bank payment and points to the start
-of the journal entry. Confirm the service month from the invoice, not the
-payment date. Use `--details` for every check and supporting posting.
+`billing checks` lists months missing an operator expense and points to
+entries that need review. Confirm the expense date from the invoice.
+Use `--details` for every check and supporting posting.
 `--ai` also shows the detailed report.
 
 In `wat.yaml`, add `billing_check: monthly_expense` to each insurance or
 plant-tax `recognition_rules` entry that needs a monthly expense. Wat looks
-for one positive expense posting per covered calendar month against the
+for at least one positive expense posting per covered calendar month against the
 rule's prepaid asset or accrued liability. It does not count a payable
 clearing as another expense. The operator settings are separate; for example:
 
@@ -729,44 +835,37 @@ billing_checks:
     payable: Liability:231.001:Payable:Treatment
     owner_paid: Equity:218.402:Owner:Cash
     followup_days: 62
-    coverage_condition: Was this month's service recognized once by cutoff?
-    settlement_condition: Was service paid directly or accrued, and do repayments reduce the running operator payable?
+    coverage_condition: Is there an operator expense this month by cutoff?
+    settlement_condition: Do payments clear recorded obligations?
 ```
 
 `regular_from` anchors six-month closes. Earlier periods use their actual
-dates. For operator service, a payment from a configured bank or the optional
-owner-paid account is valid. A supported accrual still open at cutoff is valid
-too. Wat checks bank-linked entries against the original statement row. Later
+dates. For operator service, a bank payment clears an existing payable.
+The optional owner-paid account identifies owner funding. A supported
+accrual still open at cutoff is valid. Wat checks bank-linked entries
+against the original statement row. Later
 entries within `followup_days` can establish settlement or reveal a duplicate
 expense; they **never** increase the earlier bill's pool.
 
-Only the **operator expense** needs `service-month: YYYY-MM`. Wat does not
-read the month from a memo, check number, or payment date. If there is just
-one operator expense line, a transaction-level tag can supply its month.
-If a check covers two new monthly expenses, split them into two expense
-lines and tag each with its own month.
-
-A single operator bill can include supplies: a $160 tagged service expense
+Operator coverage follows the effective expense posting date. Multiple
+charges are allowed. Book work of a different kind to its own account.
+A single operator bill can include supplies: a $160 service expense
 and a $40 chlorine expense may credit the treatment payable for $200.
 Only the $160 line counts toward operator coverage. The chlorine stays in
-its own expense account and needs no service-month tag.
+its own expense account.
 
 A **payment that clears the payable needs no month tag**. Wat checks the
 opening payable, the balance at cutoff, and subsequent activity through the
 follow-up date. A debit balance (more cleared than accrued) is flagged; a
-remaining credit balance is an amount still owed. For example, this check
-pays for May service and clears $175 of earlier debt:
+remaining credit balance is an amount still owed. For example, this payment
+clears two previously recorded obligations:
 
 ```journal
 2022-05-31 Example Operator
-    Bank:131.200:Checking            $-400.00
-    Expense:650.200:Operations:Operator   $225.00  ; service-month: 2022-05
-    Liability:231.001:Payable:Treatment   $175.00
+    ; receipt: "receipts/bank/May 2022.pdf"
+    Bank:131.200:Checking                $-400.00
+    Liability:231.001:Payable:Treatment   $400.00
 ```
-
-A separately documented extra expense can carry `operator-extra: yes` on
-its posting. It still needs a service month and payment evidence and does
-not substitute for the regular fee.
 
 **A — Optional AI advice** on page 4 and `billing checks --ai` request a
 second opinion. The TUI asks for confirmation. Wat reuses matching advice if
@@ -780,7 +879,7 @@ clears a failed local check nor blocks a passing one. The response is cached pri
 Normal preview, export and posting never call the model or read that cache.
 
 **D — Draft missing accrual** is available on page 4 for an unambiguous
-missing service month. Enter the supported amount and invoice/reference,
+missing service month. Enter the supported amount and invoice path under `receipts/`,
 review the expense debit and payable credit, then explicitly save. This
 records neither a payment nor a bill; Wat rebuilds the preview afterward.
 If a later check already debits expense for that month, review and reclassify
@@ -798,12 +897,24 @@ recovery copy, to the cutoff year's `statements.journal` in the
 An externally generated journal deliberately included in the books also counts
 as applied; do not both include it and apply it.
 
-The marker records `billing-close: FIRST..LAST`, the number of assessments
-and a fingerprint of expense postings. It exists even when there were no
-billable charges. For the next review or close, supply **only** `--through`;
+### Assessment and cutoff annotations
+
+Each charge has one `assessment: SERVICE FIRST..LAST` line. `from=DATE`
+identifies a successor's first day within the interval. `final` identifies
+a binding move-out assessment, with its authorization in `approval`.
+The posting-free `cutoff: FIRST..LAST COUNT` records the interval and
+number of new assessments, even when zero. Each `cost:` line preserves one
+expense posting used for comparison, including repeated amounts:
+
+```journal
+2025-12-31 Journal | Billing cutoff
+    ; cutoff: 2025-12-01..2025-12-31 1
+    ; cost: 2025-12-31  Expense:650.200:Operations:Operator  200.00
+```
+
+For the next review or close, supply **only** `--through`;
 Wat starts the day after the last applied cutoff and rejects gaps or overlaps
-on close. An explicit range is still available for read-only inspection. Old
-`billing-month` assessment tags count as covered calendar months. Backdated
+on close. An explicit range is still available for read-only inspection. Backdated
 expense changes in a marked interval produce a warning, not a second set of bills.
 
 The markup is **on cost**: $100.00 of billable expense at `5` makes a $105.00
@@ -1034,7 +1145,7 @@ Save any reviewed final charge or credit as a separate journal step:
 ```sh
 wat service adjust S-0001 --date 2026-11-17 --through 2026-11-16 \
   --amount 25.00 --account Income:460.100:Service \
-  --reference "Approved final-charge calculation and service coverage"
+  --approval "Approved final-charge calculation and service coverage"
 # Inspect the preview, then repeat with --save.
 ```
 
@@ -1090,7 +1201,7 @@ Close the outgoing service first. In its service menu choose **m — Binding
 final assessment at move-out**, or preview:
 
 ```sh
-wat service final-assessment S-0001 --amount 150.00 --reference "Closing invoice 42"
+wat service final-assessment S-0001 --amount 150.00 --approval "Closing invoice 42"
 # Review coverage, date and both postings. Repeat with --save to record it once.
 ```
 
@@ -1115,12 +1226,12 @@ day and cover the rest of the interval; gaps or further moves block the close.
 
 ### Apply liabilities and allocate an actual refund
 
-An application needs an explicitly configured liability role, an approved
-reference, sufficient liability, and sufficient outstanding receivable:
+An application needs an explicitly configured liability role, operator
+approval, sufficient liability, and sufficient outstanding receivable:
 
 ```sh
 wat service apply S-0001 --role deposit --amount 20.00 --date 2026-11-18 \
-  --reference "Approved deposit application; policy/evidence reference"
+  --approval "Approved deposit application under closing agreement"
 # Review, then repeat with --save. Use --role credit for an approved credit liability.
 ```
 
@@ -1154,7 +1265,7 @@ wat service statement S-0001 --as-of 2026-11-18 --issue
 Issuance requires closed service and valid billing confirmation; debt or a refund
 may still be outstanding and is shown explicitly. It writes a complete,
 read-only text artifact to
-`sources/account-statements/S-0001/statement-0001.txt`. Subsequent issues use
+`account-statements/S-0001/statement-0001.txt`. Subsequent issues use
 new numbered files and never overwrite an earlier issue. Include this private
 directory in backups and version control.
 
@@ -1191,7 +1302,8 @@ confirmation is a valid intermediate state; preserve it rather than changing
 money to make a checkpoint look complete. Back up the **whole workspace**:
 configuration, every configured chart, native payee declarations and includes,
 all year directories including capital journals, the registry, mappings/review artifacts,
-and the complete `sources/` tree. Bank PDFs, extractions and reconciliation
+and the complete `receipts/`, `reconciliations/` and `account-statements/`
+trees. Bank PDFs, extractions and reconciliation
 checkpoints are needed together. Issued statements are historical artifacts;
 do not discard them as regenerable reports.
 
@@ -1420,27 +1532,23 @@ For a converted workspace, see [Run Wat on the review copy](account-renaming-des
 Before importing statements, a bank-account rename must update its declarations,
 postings, and `bank_accounts[].account` setting together. Cached statements are
 durably bound to the configured account; rebinding them after a rename is not
-implemented. The `id`, `bank-row`, and `bank-description`
-tags do not encode account names and should remain unchanged. The long values
-identify a transaction, the source PDF/row, and the original bank description;
-they are not account-name checksums.
+implemented. Keep the transaction `id` and statement `receipt` intact.
+They identify the entry and PDF row independently of the account name.
 Quit and restart `wat` after manual account/configuration renames. Open drafts
 detect external journal changes and refuse to overwrite them.
 
 ## Work through a bank statement
 
-Run `go run ./cmd/wat --config wat/wat.yaml --statement-inbox PATH` to import
-PDFs from a read-only inbox. Choose **Bank statements (5)** to see pending PDFs
-and previously extracted statements. The title reports extracted and ready
-counts. Cached entries labeled **EXTRACTED** appear first, followed by pending
-entries labeled **READY TO EXTRACT**, so a successful extraction remains visible
-at the top of the list. Selecting **READY TO EXTRACT** opens the statement
+Run `go run ./cmd/wat --config wat/wat.yaml --statement-inbox PATH` to scan
+PDFs from a bank-only directory under `receipts/`. Choose **Bank statements (1)** to see pending PDFs
+and previously extracted statements. Extracted statements appear first,
+followed by pending entries labeled **READY**. Selecting **READY** opens the statement
 immediately; no extraction questions or command-line statement flags are
 required. While extraction is running, the screen animates and shows the
 configured model and elapsed time.
 
 To reopen an imported statement later, run `go run ./cmd/wat --config wat/wat.yaml` and
-choose **Bank statements (5)**. Select a cached statement to review its pending
+choose **Bank statements (1)**. Select a cached statement to review its pending
 rows or revise its recorded entries. The list shows the bound bank account,
 actual statement period,
 journal-derived recorded/pending counts, and **RECONCILED** for finished statements.
@@ -1452,16 +1560,15 @@ before caching the result. Legacy caches without this metadata explicitly say
 **Statement dates unavailable**. Known periods are ordered by start date;
 legacy caches without dates use their earliest activity only for ordering, not
 as a displayed statement period.
-It uses the retained PDF and extraction:
-the original input path, Python process, model service, and another `--statement`
-run are not needed. Esc returns to the statement browser, then the main menu. Reopening does
+Wat verifies the linked PDF and reuses the saved extraction. The original
+receipt must remain available. Esc returns to the statement browser, then the main menu. Reopening does
 not post entries or mark anything reconciled.
 
 For a sequence, let the shell expand the glob, or supply explicit filenames:
 
 ```sh
-go run ./cmd/wat --config wat/wat.yaml --statements 2022/*.pdf
-go run ./cmd/wat --config wat/wat.yaml --statements 2022/01.pdf 2022/02.pdf
+go run ./cmd/wat --config wat/wat.yaml --statements wat/receipts/bank/2022/*.pdf
+go run ./cmd/wat --config wat/wat.yaml --statements wat/receipts/bank/2022/01.pdf wat/receipts/bank/2022/02.pdf
 ```
 
 Files are processed in exactly the supplied argument order; `wat` neither
@@ -1492,13 +1599,13 @@ press F2 to save. Acknowledge the save message to advance to the next pending
 row. Esc / Back discards the current unsaved edits and returns to the queue;
 it does not mark that row recorded. The main menu can resume the current statement
 with **Continue bank statement (6)** or open any cached statement with
-**Bank statements (5)**. Browsing another cache does not advance a command-line batch.
+**Bank statements (1)**. Browsing another cache does not advance a command-line batch.
 Enter on a recorded row reopens its existing entry for revision from that bank
 account's journal; it never creates another posting.
 
-Only Save writes journal postings. `bank-row` and `bank-description` metadata
-identify the original source row and description. They survive payee edits and
-must remain intact in F4. The original bank account, date and signed amount
+Only Save writes journal postings. The statement `receipt` identifies the
+original PDF and extracted row. Keep that line intact in F4, even when
+correcting a payee. The original bank account, date and signed amount
 are checked even for ledger-text edits; counterpostings remain editable.
 Recorded status is read from the journals, not a second bookkeeping database.
 The same PDF resumes its stable cached row order without extracting again.
@@ -1511,9 +1618,16 @@ Conflicting assignments or multi-account splits do not become a one-account
 rule. Unknown descriptions start with a blank counteraccount: this version does
 not ask an LLM to invent account assignments. A deposit is not assumed to be income.
 
-The source PDF and extracted JSON are kept privately under
-`sources/statements/<PDF-SHA256>/`. Do not reorder or edit cached rows after
-posting. Older caches can be given a `wat_statement_period` object with
+The original PDF stays under `receipts/`. The adjacent `-extract.json`
+file holds `pdf_sha256`, the parser's `extraction`, `rows_sha256` and any
+check-payee and account suggestions. Journal receipts point to the PDF;
+F7 skips the generated JSON. Wat discovers extracted statements throughout
+`receipts/` when you reopen it. Supply `--statement-inbox` on each launch
+to include unextracted PDFs from that directory.
+Keep the PDF and JSON together. Renaming the folder also changes the paths
+you need in journal receipts, so choose the name before recording rows.
+Do not reorder or edit extracted rows after posting. An extraction
+missing its period can be given a `wat_statement_period` object with
 `"start"` and `"end"` in `YYYY-MM-DD` format after checking the PDF's own
 beginning/ending balance dates; adding this metadata does not change row
 identities or journal postings. Every transaction must fall within the period.
@@ -1551,17 +1665,16 @@ an existing entry is a genuine check or deposit still outstanding at the
 statement date. An outstanding deposit increases the statement balance for
 comparison; an outstanding payment decreases it. These are displayed separately
 and net into **Adjusted statement**. The selection is saved in
-`reconciliation-work.json`, so leaving the page or restarting `wat` does not lose
+`reconciliations/<statement-hash>.work`, so leaving the page or restarting `wat` does not lose
 the work. Marking an item outstanding does not edit the journal, clear it, or
 create a balancing transaction.
 
 **Finish reconciliation** is allowed only when every statement row is recorded
 and the unexplained difference is exactly zero. `wat` recalculates under its
-journal and reconciliation locks. In a converted workspace it writes
+journal and reconciliation locks. It writes
 `reconciliations/<statement-hash>.json`: statement facts, cleared transaction
-IDs and readable postings, outstanding items, balances, and finish time.
-Pre-cutover books store `reconciliation.json` beside the PDF with digests
-instead of posting snapshots. The statement then appears as
+IDs and posting evidence, outstanding items, balances, and finish time.
+The statement then appears as
 **RECONCILED — read-only**. Its cleared transactions cannot be revised from the
 statement page, journal browser, structured form, or F4 path; the whole
 transaction, including counterpostings, is protected.
@@ -1645,7 +1758,7 @@ The CLI path is relative to the current directory. For a pending statement row,
 Wat uses only a unique match with the same date and signed payment/deposit
 amount. Check/reference or description evidence resolves otherwise-duplicate
 matches; unresolved ambiguity is shown and leaves the form blank. An exact
-match prefills its payee, memo, and reference. Its QuickBooks account prefills a
+match prefills its payee, description and memo. Its QuickBooks account prefills a
 counteraccount only after that label has been approved with
 `quickbooks --review`; unmapped labels remain explicit in the statement row
 hint. The operator must still review the form and press F2. Spreadsheet
@@ -1688,8 +1801,8 @@ check text remains legible. Wat also supplies the canonical names from
 check evidence and may return a new name when no declaration matches. This
 happens during new
 statement extraction and on the first open of an older cached statement, with
-no separate action. The validated suggestions are stored separately in
-`check-payees.json`, tied to the statement fingerprint and row numbers, and
+no separate action. The validated suggestions are stored in `check_payees`
+in the same `-extract.json` file, tied to the statement fingerprint and row numbers, and
 prefill only editable fields. For an exact configured payee, the sidecar may
 also hold a validated memo and balanced split proposed from its
 `transaction_prompts` rule. Wat omits an unusable AI memo and flags its row;
@@ -1731,7 +1844,7 @@ identities remain stable.
 On the revision form, focus the **account or amount of the asset debit** and
 press **F5**. Save and reopen any edited source first. Alternatively press
 **F5** on the saved transaction in journal history and choose its posting.
-With `evidence_version: 2`, a new spread requires a saved source entry in a
+A new spread requires a saved source entry in a
 writable journal with a unique `id` and no finished reconciliation. Wat inserts
 one comment directly below the selected prepaid debit. It never posts another
 bank movement.
@@ -1860,7 +1973,7 @@ Keep issued statements, payments, original prepaid debits and later settlements.
    and customer balances against the backup: month-end timing and cent
    rounding can move costs across cutoffs even when annual totals agree.
 
-### Recognition markers
+### Amortization markers
 
 The marker belongs to the prepaid posting selected by `--account`, not to
 the transaction header:
@@ -1868,15 +1981,29 @@ the transaction header:
 ```journal
     Bank:131.200:Checking  $-120.00
     Asset:174.001:Prepaid:Insurance  $120.00
-        ; recognition-lock: 2023-11 asset CHECKSUM
+        ; amortization: 2023-11 asset CHECKSUM
 ```
 
+The fields are coverage start, accounting method and checksum. Each
+generated entry has just one annotation:
+
+```journal
+2023-11-30 Journal | Monthly amortization 2023-11
+    ; amortizes: insurance-payment 1 1/12
+    Expense:684.000:Insurance:General  $10.00
+    Asset:174.001:Prepaid:Insurance  $-10.00
+```
+
+`insurance-payment` is the source `id`, `1` is the schedule within that
+entry, and `1/12` is the month within the policy. Tax schedules use six
+months. `clear` in place of `1/12` means the funding-day clearing of
+accrued liability; it consumes no expense month.
+
 Move the comment with the posting when reordering. The SHA-256 checksum
-covers the payment ID, dates, bank-row link, all accounts and amounts in
+covers the payment ID, dates, statement row identity, all accounts and amounts in
 cents (including repeated postings), the selected debit, coverage, method
 and expected schedule entries. It does not depend on posting order, payee,
-memo or filename. Each `recognition-schedule` number identifies a schedule
-within its payment, not a row. Wat verifies each linked entry and rejects a
+memo or filename. Wat verifies each linked entry and rejects a
 marker without its schedule. Finished bank reconciliations still lock the
 exact transaction. Keep private version history: checksums detect inconsistent
 edits, not deliberate rewriting of both records.
@@ -1914,7 +2041,7 @@ evidence to generate migration instructions.
 ## Revise working entries
 
 Choose **Review / revise journal (2)** and Enter on a working entry to reopen it
-in the structured form. Change payee, description, reference, counteraccounts,
+in the structured form. Change payee, description, memo, receipts, counteraccounts,
 amounts, or split postings as appropriate, then **F2** saves the revision and
 returns to the list. Esc / Back opens a discard confirmation for the unsaved revision.
 Recorded statement rows can also be revised directly from their statement list.
@@ -1924,7 +2051,7 @@ configured, **Bank change** and the running **Bank balance** are right-aligned
 and computed independently for each account. With multiple accounts, the table
 also identifies the affected bank account. All dated activity is shown and
 contributes to the running balances. Press `/` to search names, aliases, dates,
-IDs or memos, then Enter to return to the table; Esc in the search field clears
+IDs, receipt paths, approvals or memos, then Enter to return to the table; Esc in the search field clears
 the filter. Up/Down selects a row, Enter revises it, and Esc or `q` returns
 to the menu. These key instructions appear once in the footer rather than on
 every transaction.
@@ -1941,14 +2068,14 @@ removes that checkpoint without reversing journal entries.
 A revision preserves the transaction's stable `id`, replaces only its original
 source range, and leaves all bytes outside that range intact. It never appends
 a duplicate transaction. Transaction-level notes, additional comment tags
-and posting recognition locks are retained. IDs must be nonempty and unique
+and posting amortization markers are retained. IDs must be nonempty and unique
 across the included books. Entries using features the structured form cannot
 preserve, such as other posting annotations, cleared/pending status, secondary dates, transaction codes,
 prices, or balance assertions, remain read-only rather than losing information.
 F4 is still available once an entry has been opened for revision.
 
 For statement-linked entries, bank account, bank date, signed bank amount,
-`bank-row`, `bank-description`, and `source` must stay unchanged. Revisions are
+and the statement `receipt` must stay unchanged. Revisions are
 checked against the cached source row. Counteraccounts and splits remain
 editable, and future suggestions read the revised assignments from the journals.
 All revisions use the same strict whole-books validation, concurrent-change
@@ -1998,14 +2125,14 @@ amounts or overflow show an explicit unavailable-balance message rather than an
 incorrect total. A balanced amount total alone does not mean the entry is valid.
 
 Enter the actual transaction date in `YYYY-MM-DD` form. Enter the payee,
-description/memo, reference, and source reference. The form renders new entries
-as `PAYEE | MEMO`; `wat check` also accepts native descriptions without a memo.
+description, optional memo and receipts. The form renders new entries
+as `PAYEE | DESCRIPTION`; `wat check` also accepts a payee alone.
 The payee must be declared in the books, through `payees.yaml` when enabled,
 through manual `books/payees.journal` declarations otherwise, or through
 the account registry. Both the structured form and ledger-text editor check
 the proposed transaction's payee, not unrelated historical entries. Use
 `wat check` to audit the whole journal.
-Every saved entry also receives a stable random `id` tag. Reference/source tags cannot contain
+New manual entries receive a stable random `id` tag. Memo, approval and receipt fields cannot contain
 commas; fields cannot contain control characters. Payee/description cannot
 contain journal delimiters `;` or `|`.
 

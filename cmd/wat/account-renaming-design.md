@@ -86,11 +86,9 @@ convert that record rather than drop it. Do not hash an hledger JSON object
 that still embeds the account name in another field.
 
 Keep local accounting evidence distinct from bank evidence. In particular,
-today's `sources/statements/<hash>/reconciliation.json` is **Wat's** checkpoint,
-not the bank's statement. For new-format checkpoints, keep the editable
-accounting record outside the statement-source directory, keyed by the same
-PDF hash. A routine nonbank rename should not require editing anything in
-`sources/statements/`. Keep original PDFs, extracted bank rows, and issued
+`reconciliations/<hash>.json` is **Wat's** checkpoint, not the bank's
+statement. A routine nonbank rename should not require editing the PDF's
+neighboring `-extract.json` file. Keep original PDFs, extracted bank rows, and issued
 documents unchanged, even if historical text uses the old spelling.
 
 ## Operator workflow and its limits
@@ -176,7 +174,7 @@ in this config. When applying a new schedule, Wat records a checksum on
 the payment. A payee or memo correction does not affect this checksum,
 but changing an account path does. Do not rename a locked account by text
 replacement. If interrupted between files, follow the
-[spread recovery instructions](README.md#recognition-markers) before retrying.
+[spread recovery instructions](README.md#amortization-markers) before retrying.
 `wat check` reports mismatches. Re-run the separate `--verify-copy` check if
 you want to confirm that you have not changed the copy since conversion.
 

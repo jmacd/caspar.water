@@ -1,4 +1,183 @@
-# Executing Plan 0100 with Wat v2
+# Executing Plan 0100 in Wat
+
+Current direction, 2026-12-25 (UTC) · [Effort 0100](README.md) · [Accounting objectives](plan.md#what-governs-the-books) · [Worked report](annotated-report.md)
+
+## Working through a statement
+
+**Start with the bank row in front of you.** Keep the [statement queue](../../../cmd/wat/README.md#work-through-a-bank-statement),
+the transaction form and the option to edit hledger text by hand. The
+operator has already classified two years of transactions. Start with those
+entries, including the owner-funded ones. QuickBooks remains a reference
+for questions the journals and receipts cannot answer.
+
+The [original Wat controls](../../../cmd/wat/README.md#accrual-and-receipt-checks)
+attach documents with F7. The posting date determines the expense month;
+the payment debits the payable account.
+The [statement importer](../../../cmd/internal/wat/statement.go) uses the PDF
+in place. The target workflow below also calls for a shortcut to draft a
+missing obligation from a statement row. For now, use **Record a transaction**
+or edit the manual journal, then return to the row.
+
+1. Open a January statement. A $230 withdrawal identifies the treatment
+   operator. Look for a recorded obligation before creating an expense.
+2. If the December invoice is already recorded, check the payable balance.
+   Otherwise find the invoice under `receipts/`, review the work and its
+   dates, and draft the December accrual. If evidence is missing, leave
+   the row pending, continue the statement and return later.
+3. Preview the accrual in the ordinary transaction form. Save it to
+   December's `manual.journal`, then return to the same January row.
+   If interrupted, use journal search to find the saved invoice.
+4. Review the payment against the obligation. Preserve the statement
+   account, booking date, signed amount and row identity. Save once in
+   the existing bank journal, then advance to the next pending row.
+5. Run **Check books** or `wat check`. Resolve the exceptions in the
+   journal or editor. January operator coverage remains a separate question:
+   paying for December tells us nothing about January's work.
+
+An invoice can arrive first. Record the same manual accrual and leave the
+payable open until settlement. Either order should produce the same two
+transactions and the same balances.
+
+### What the operator sees in the journals
+
+Illustrative names, paths, IDs and fingerprint below. Each file gets one
+`receipt` line. The statement line includes the PDF fingerprint and the
+one-based row in the saved extraction.
+
+`books/2025/manual.journal`:
+
+```journal
+2025-12-31 Example Operator | December treatment
+    ; id: treatment-2025-12
+    ; receipt: "receipts/operator/December 2025.pdf"
+    Expense:650.200:Operations:Operator   $200.00
+    Expense:618.000:Chemical:Chlorine      $30.00
+    Liability:231.001:Payable:Treatment  $-230.00
+```
+
+`books/2026/bank-checking.journal`:
+
+```journal
+2026-01-15 Example Operator | Payment for December
+    ; id: payment-2026-01-15
+    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef row=17
+    Liability:231.001:Payable:Treatment   $230.00
+    Bank:131.200:Checking                $-230.00
+```
+
+The invoice explains the cost. The statement proves the cash movement.
+Both entries use the same payable. A check can clear several invoices;
+several checks can reduce one balance. Compute outstanding cents from
+postings through the requested date. A supplier's balance forward never
+creates a second expense.
+
+### Keep evidence where it was filed
+
+- Resolve paths relative to the directory containing `wat.yaml`. Thus
+  `receipts/operator/December 2025.pdf` means the same thing in every
+  [annual journal](../../../cmd/wat/README.md#yearly-journals), from any
+  working directory. Preserve spaces and case. The operator chooses the
+  folder structure. Wat reads the originals in place.
+- Use **F7 Receipts** for recursive search from the transaction form. Distinguish
+  selecting a statement for extraction from choosing a receipt as evidence.
+  A folder containing both must never send every PDF to the bank parser.
+  Show the selected path before save. Manual entries and TUI entries use
+  the same syntax and checks.
+- Quote paths containing spaces. Preserve every link on form and text
+  round trips. Keep optional notes in `memo`, separate from `approval`
+  for service actions requiring authorization.
+  Reject absolute paths, escapes from `receipts/`, symlinks and unsupported
+  journal delimiters with an actionable message. Never silently shorten a
+  filename or rewrite a tag.
+- Use a content fingerprint to verify a reviewed file, independent of its
+  name. A hand-entered path can be checked for readability immediately;
+  detecting a subsequent change requires a recorded baseline. The picker
+  records the SHA-256 after the path. The operator approves relinking.
+- Preserve the bank PDF fingerprint and row number on the same line.
+  Keep verified rows and suggestions in one adjacent file, for example
+  `casparwater-2021-11.pdf-extract.json`. Keep the accounting checkpoint
+  in `reconciliations/`. Reopening a linked statement
+  verifies the named original before reusing extracted rows. A missing or
+  changed original must never trigger silent re-extraction or reassignment.
+  Require `receipts/` links. There is no fallback to a copied PDF. Preserve
+  the private baseline and respect finished reconciliation locks.
+
+### What `check` should report
+
+The [CLI report](../../../cmd/internal/wat/payee.go) and
+[Check books](../../../cmd/internal/wat/check_ui.go) always run the
+[same audit](../../../cmd/internal/wat/accrual.go). Report all accrual
+exceptions together, with journal locations and actionable reasons. For example:
+
+```text
+books/2026/bank-checking.journal:42  2026-01-15  Example Operator  $230.00
+  Direct charge to Expense:650.200:Operations:Operator.
+  Find the obligation or record the service-period accrual, then clear 231.
+```
+
+Check the economic event, not just the account prefix. Routing vendor
+bills through a payable is a local control. A bank withdrawal with a
+direct expense debit fails even when split across accounts.
+The [CPUC accrual principle](plan.md#what-governs-the-books) concerns when
+the expense was incurred. It does not make every withdrawal a liability
+payment.
+
+| Event | Check |
+|---|---|
+| Contractor invoice | Require support for current charges. Keep separately priced treatment chemicals distinct from labor. |
+| Recurring costs | Configure `monthly_expenses` for operator, tax, insurance and electricity. Require at least one debit per account or parent per completed month, using effective posting dates. |
+| Vendor payment | Check receipts and the end-of-day balance of each 231 payable. Report payments exceeding the accrued balance. |
+| Open payable | An unpaid supported credit is valid and carries forward across year boundaries. |
+| Power | Check coverage per electric service. Distinguish actual bills, reviewed estimates and unresolved periods. Reuse the [historical PG&E approach](#pge-when-older-bills-are-unavailable) when older bills cannot be recovered. |
+| Insurance and plant taxes | Reuse [recognition schedules](../../../cmd/wat/README.md#spread-a-saved-prepaid-posting-over-calendar-months). Funding a prepaid asset (174) or settling accrued taxes (236) is distinct from monthly expense. |
+| Transfers, plant and owner funding | Preserve genuine bank transfers, asset purchases and documented owner contributions or reimbursable amounts. Review the funding side separately from the service date. |
+| Customer money | Keep assessments, receipts against 141, deposits and unapplied credits distinct. A receipt does not earn the revenue again. |
+
+**Audit first.** A failed check reports exceptions and leaves journals,
+receipts, locks and issued assessments alone. Older exceptions must not
+prevent opening Wat or correcting an unrelated entry. Keep syntax errors
+and existing reconciliation protections in force. Save verifies receipt
+links on the selected transaction. The full accrual audit is mandatory
+in both check interfaces.
+
+### Delivery and acceptance
+
+1. **Audit the current books.** Start with readable receipt paths and
+   direct bank-to-expense exceptions. Include both the failing and the
+   valid split cases. Keep the existing chart, payee and evidence checks.
+2. **Use receipts in place.** Select an existing statement and a contractor
+   invoice from different subdirectories. Save, reopen and follow both links.
+   Exercise names with spaces, a changed file, a missing file and a reviewed
+   rename. Verify no new copy of either original was created.
+3. **Recognize and settle once.** Extend the existing operator accrual
+   helper to the statement row. Rehearse the two arrival orders above,
+   partial payments, one check covering two invoices and interrupted saves.
+   Use the [synthetic year's balances](../../../cmd/wat2/testdata/year/expected.journal)
+   as independent checks: $4,180 of 2025 operating expenses, $230 owed
+   December 31 and zero outstanding after January 15. The payment adds
+   no January expense.
+4. **Review history in place.** Follow the [private baseline and restore
+   procedure](plan.md#bring-the-private-books-forward). On the review copy,
+   start with 2021 and work forward by exception. Keep IDs, bank rows,
+   funding decisions and prior assessments. For an already expensed
+   payment, reclassify the counterposting under review or make a linked
+   correction; never append an accrual on top of the same expense.
+   Respect [finished reconciliations](../../../cmd/wat/README.md#reconcile-and-finish-a-statement)
+   and reopen explicitly where required. Explain every difference before
+   the operator adopts any changes.
+5. **Close and report.** Continue the [monthly and annual review](plan.md#close-each-month-then-review-the-year)
+   and [Class D crosswalk](annotated-report.md#the-report-contract). Keep
+   accounting close, statement reconciliation and customer billing separate.
+   Only approved aggregates and public explanations reach the site.
+
+## Earlier proposal: Wat v2
+
+The 2026-12-23 proposal below records the experiment. The statement workflow
+above replaces its separate workspace, PDF copies and reconstruction step.
+Its worked examples and account-specific evidence questions remain useful.
+
+<details>
+<summary>Executing Plan 0100 with Wat v2 (historical proposal)</summary>
 
 Proposal, 2026-12-23 (UTC) · [Effort 0100](README.md) · [Accounting objectives](plan.md#what-governs-the-books) · [Worked report](annotated-report.md)
 
@@ -280,3 +459,5 @@ and currency handling. Keep accounting decisions independent of the CLI
 and filesystem paths. A later Watertown `exec` integration can supply
 transactional multi-file saves without changing invoice identity or ledger
 semantics.
+
+</details>
