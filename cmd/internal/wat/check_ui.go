@@ -12,7 +12,7 @@ import (
 func (ui *terminal) checkBooks() {
 	err := ui.books.Check()
 	if err == nil {
-		ui.message(" Check books ", "The books pass hledger strict/payee checks and CPUC account-mapping checks.\nThis does not establish bank reconciliation or completeness.", ui.menu)
+		ui.message(" Check books ", "The books pass hledger strict/payee, CPUC account, accrual and receipt checks.\nThis does not establish bank reconciliation or completeness.", ui.menu)
 		return
 	}
 	var payees *payeeCheckError

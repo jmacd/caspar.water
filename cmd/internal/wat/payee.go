@@ -126,6 +126,13 @@ func (b *Books) payeeFailure(cause error, transactions []journalTransaction) err
 // CheckReport writes a redirectable correction list but still fails the check.
 func (b *Books) CheckReport(out io.Writer, details bool) error {
 	err := b.Check()
+	var findings auditFindings
+	if errors.As(err, &findings) {
+		if _, writeErr := fmt.Fprintln(out, findings.Error()); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+		return fmt.Errorf("check failed: %d accrual or receipt exceptions", len(findings))
+	}
 	var missing *payeeCheckError
 	if !errors.As(err, &missing) {
 		return err

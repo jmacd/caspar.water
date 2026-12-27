@@ -98,12 +98,19 @@ func buildEntryGrid(app *tview.Application, entry *Entry, opts gridOptions, focu
 			box.SetBlurFunc(func() { field.SetFieldStyle(normal).SetPlaceholderStyle(placeholder) })
 		}
 	}
+	receiptLabel := "Add receipt"
+	if len(entry.receipts) != 0 {
+		receiptLabel = fmt.Sprintf("Add receipt (%d)", len(entry.receipts))
+	}
 	metadata := []EntryField{
 		{"Date (YYYY-MM-DD)", &entry.Date},
 		{"Payee", &entry.Payee},
 		{"Description", &entry.Description},
-		{"Reference", &entry.Reference},
-		{"Source reference", &entry.Source},
+		{"Memo", &entry.Memo},
+		{receiptLabel, &entry.Source},
+	}
+	if len(opts.extra) > 0 {
+		metadata[3].Label, metadata[4].Label = "Reference", "Source reference"
 	}
 	metadata = append(metadata, opts.extra...)
 	for row, item := range metadata {

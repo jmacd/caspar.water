@@ -35,6 +35,7 @@ func fixture(t *testing.T, journal string) (*Books, string) {
 		t.Skip("hledger integration tests require hledger on PATH")
 	}
 	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "receipts"), 0700))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "books", "2021"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
 	for name, text := range map[string]string{
@@ -56,6 +57,7 @@ payee Journal
 `,
 		"books/2021/manual.journal":        journal,
 		"books/2021/bank-checking.journal": "",
+		"receipts/power.pdf":               "%PDF-synthetic utility bill\n",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
 	}
@@ -69,7 +71,7 @@ payee Journal
 func testEntry() Entry {
 	return Entry{
 		Date: "2021-04-05", Payee: "Electric company", Description: "Power bill",
-		Reference: "check-7", Source: "sources/power.pdf",
+		Memo: "check-7", Source: "receipts/power.pdf",
 		Postings: []Posting{{Account: "Expense:615.000:Utility", Amount: "12.34"}, {Account: "Bank:131.200:Checking", Amount: "-12.34"}},
 	}
 }
@@ -199,7 +201,6 @@ func TestConfig(t *testing.T) {
 				[]string{filepath.Join(directory, accountChart)},
 				cfg.ChartDefs,
 			)
-			require.Equal(t, filepath.Join(directory, "sources"), cfg.Sources)
 			require.Equal(
 				t,
 				filepath.Join(directory, "quickbooks-mappings.yaml"),
@@ -277,7 +278,7 @@ func TestCapitalJournalOwnershipAndRollover(t *testing.T) {
 	require.Contains(t, read(t, second), "2022-01-01 Electric company")
 	require.Equal(t, 1, strings.Count(read(t, cfg.Journal), "include ../books/2022/manual.journal"))
 	require.NoFileExists(t, filepath.Join(dir, "2022", "capital.journal"))
-	require.NoError(t, b.Check())
+	require.ErrorContains(t, b.Check(), "direct bank expense")
 	stale, err := b.NewDraft()
 	require.NoError(t, err)
 	_, err = stale.Preview(entry)
@@ -479,7 +480,7 @@ func TestEntryValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, text, "2022-01-01 Electric company | Power bill")
 	require.Contains(t, text, "; id: test-id")
-	require.Contains(t, text, "; source: sources/power.pdf")
+	require.Contains(t, text, "; receipt: receipts/power.pdf")
 	require.Contains(t, text, "Bank:131.200:Checking  $-12.34")
 }
 
@@ -499,7 +500,7 @@ func TestSavePreservesBytesAndBackup(t *testing.T) {
 			saved := read(t, books.Config.fixtureManual())
 			require.True(t, strings.HasPrefix(saved, original))
 			require.True(t, strings.HasSuffix(saved, text))
-			require.NoError(t, books.Check())
+			require.ErrorContains(t, books.Check(), "direct bank expense")
 			info, err := os.Stat(books.Config.fixtureManual())
 			require.NoError(t, err)
 			require.Equal(t, os.FileMode(0640), info.Mode().Perm())

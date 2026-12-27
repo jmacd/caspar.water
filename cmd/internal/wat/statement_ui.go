@@ -32,8 +32,12 @@ func (ui *terminal) bankStatements() {
 	list := themedList().ShowSecondaryText(false)
 	reconciled := 0
 	firstUnrecorded := -1
+	verified := make(map[string]*Statement, len(statements))
+	for _, s := range statements {
+		verified[s.Hash] = s
+	}
 	for i, statement := range statements {
-		statuses, err := ui.books.StatementStatuses(statement)
+		statuses, err := ui.books.statementStatuses(statement, verified)
 		if err != nil {
 			ui.message(" Cannot review bank statement ", statement.Source+"\n\n"+err.Error(), ui.menu)
 			return
@@ -62,7 +66,7 @@ func (ui *terminal) bankStatements() {
 		}
 		label := fmt.Sprintf("%-14s  %s  %s", state, period, statementAccountLabel(statement.BankAccount))
 		list.AddItem(tview.Escape(label), "", 0, func() {
-			current, err := ui.books.cachedStatement(statement.Hash)
+			current, err := ui.books.statementAt(statement.Source, statement.Hash)
 			if err != nil {
 				ui.message(" Cannot open bank statement ", err.Error(), ui.bankStatements)
 				return

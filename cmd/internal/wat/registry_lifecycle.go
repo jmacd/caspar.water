@@ -311,7 +311,7 @@ func (b *Books) ServiceSettlement(id, asOf string) (ServiceSettlement, error) {
 	if err != nil {
 		return status, err
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return status, err
 	}
 	status.Service, status.AsOf = service, asOf
@@ -384,7 +384,7 @@ func (b *Books) serviceDraft(id, date, reference string) (*Draft, Service, Accou
 		return nil, service, holder, err
 	}
 	if !validServiceDate(date) || !validRegistryText(reference) {
-		return nil, service, holder, fmt.Errorf("a valid posting date and explicit review/approval reference are required")
+		return nil, service, holder, fmt.Errorf("a valid posting date and explicit approval are required")
 	}
 	draft, err := b.NewDraft()
 	return draft, service, holder, err
@@ -420,7 +420,7 @@ func (b *Books) ServiceAdjustmentDraft(id, date, through, amount, counteraccount
 		}
 	}
 	return previewServiceDraft(draft, Entry{
-		Date: date, Payee: holder.Payee, Description: "Reviewed service charge/credit " + id, Reference: reference,
+		Date: date, Payee: holder.Payee, Description: "Reviewed service charge/credit " + id, Approval: reference,
 		comments: []string{"service-through: " + through},
 		Postings: []Posting{{service.ReceivableAccount, formatCents(cents)}, {counteraccount, formatCents(-cents)}},
 	})
@@ -444,7 +444,7 @@ func (b *Books) ServiceApplyDraft(id, role, amount, date, reference string) (*Dr
 	if err != nil || cents <= 0 || account == "" {
 		return nil, "", fmt.Errorf("select a configured deposit or credit role and a positive USD amount")
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return nil, "", err
 	}
 	liability, err := b.serviceBalance(account, date)
@@ -459,7 +459,7 @@ func (b *Books) ServiceApplyDraft(id, role, amount, date, reference string) (*Dr
 		return nil, "", fmt.Errorf("application exceeds the available liability or outstanding receivable")
 	}
 	return previewServiceDraft(draft, Entry{
-		Date: date, Payee: holder.Payee, Description: "Approved " + role + " application " + id, Reference: reference,
+		Date: date, Payee: holder.Payee, Description: "Approved " + role + " application " + id, Approval: reference,
 		Postings: []Posting{{account, formatCents(cents)}, {service.ReceivableAccount, formatCents(-cents)}},
 	})
 }
@@ -483,7 +483,7 @@ func (b *Books) ServiceRefundDraft(transaction, id, role string) (*Draft, string
 	if account == "" {
 		return nil, "", fmt.Errorf("select a configured receivable, credit, or deposit role")
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return nil, "", err
 	}
 	draft, entry, err := b.EditDraft(transaction)
@@ -559,12 +559,17 @@ func (b *Books) IssueClosingStatement(id, asOf string) (path string, err error) 
 				}
 				fmt.Fprintf(&references, " | sha256:%s", digest)
 			}
-			fmt.Fprintf(&references, "\n  reference: %s\n  source: %s | bank-row: %s\n", transactionTag(tx, "reference"),
-				transactionTag(tx, "source"), transactionTag(tx, "bank-row"))
+			references.WriteByte('\n')
+			for _, tag := range tx.Tags {
+				switch tag[0] {
+				case "memo", "approval", "receipt":
+					fmt.Fprintf(&references, "  %s: %s\n", tag[0], tag[1])
+				}
+			}
 		}
 	}
-	directory := filepath.Join(b.Config.Sources, "account-statements", id)
-	for _, dir := range []string{b.Config.Sources, filepath.Dir(directory), directory} {
+	directory := filepath.Join(b.Config.root, "account-statements", id)
+	for _, dir := range []string{filepath.Dir(directory), directory} {
 		if err := ensureDirectory(dir); err != nil {
 			return "", err
 		}

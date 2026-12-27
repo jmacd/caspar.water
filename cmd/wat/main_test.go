@@ -49,13 +49,14 @@ func TestStatementFlagAndCache(t *testing.T) {
 	}
 	root := t.TempDir()
 	config := filepath.Join(root, "wat.yaml")
+	require.NoError(t, os.Mkdir(filepath.Join(root, "receipts"), 0700))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "books", "2021"), 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "reference"), 0700))
 	for name, text := range map[string]string{
 		"wat.yaml":                  "version: 3\nname: Test\nchart_defs:\n  - reference/cpuc-u39w.yaml\nledger_accounts:\n  - Equity:218.000:Owner\nbank_accounts:\n  - Bank:131.200:Checking\n",
 		"reference/cpuc-u39w.yaml":  testAccountChart,
 		"books/2021/manual.journal": "",
-		"statement.pdf":             "%PDF-1.7\nsynthetic\n",
+		"receipts/statement.pdf":    "%PDF-1.7\nsynthetic\n",
 		"extract.json":              `{"transactions":[{"booking_date":"2021-11-10","description":"DEPOSIT","amount":"100.00","currency":"USD","account_id":"Checking"}],"verification":{"opening_balance":"0.00","closing_balance":"100.00"}}`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0600))
@@ -71,7 +72,7 @@ func TestStatementFlagAndCache(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		cmd := command()
-		args := []string{"--config", config, "--statement", filepath.Join(root, "statement.pdf"), "--statement-check"}
+		args := []string{"--config", config, "--statement", filepath.Join(root, "receipts", "statement.pdf"), "--statement-check"}
 		if i == 0 {
 			args = append(args, "--statement-extraction", filepath.Join(root, "extract.json"))
 		}
@@ -105,7 +106,7 @@ func TestStatementFlagAndCache(t *testing.T) {
 	override.SetArgs([]string{
 		"--config", config,
 		"--statement-inbox", filepath.Join(root, "missing-inbox"),
-		"--statement", filepath.Join(root, "statement.pdf"),
+		"--statement", filepath.Join(root, "receipts", "statement.pdf"),
 		"--statement-check",
 	})
 	require.NoError(t, override.Execute(), "an explicit statement must override automatic inbox scanning")
@@ -117,7 +118,7 @@ func TestStatementFlagAndCache(t *testing.T) {
 		"check",
 	})
 	require.NoError(t, check.Execute(), "noninteractive subcommands must not mutate or scan the statement inbox")
-	second := filepath.Join(root, "z-statement.pdf")
+	second := filepath.Join(root, "receipts", "z-statement.pdf")
 	require.NoError(t, os.WriteFile(second, []byte("%PDF-1.7\nsecond synthetic statement\n"), 0600))
 	seed := command()
 	seed.SetOut(&bytes.Buffer{})
@@ -126,12 +127,12 @@ func TestStatementFlagAndCache(t *testing.T) {
 	batch := command()
 	var output bytes.Buffer
 	batch.SetOut(&output)
-	batch.SetArgs([]string{"--config", config, "--statements", second, filepath.Join(root, "statement.pdf"), "--statement-check"})
+	batch.SetArgs([]string{"--config", config, "--statements", second, filepath.Join(root, "receipts", "statement.pdf"), "--statement-check"})
 	require.NoError(t, batch.Execute())
 	require.Equal(t, 2, strings.Count(output.String(), "0 recorded, 1 pending"))
 	require.Contains(t, output.String(), "Statement file: "+second)
-	require.Contains(t, output.String(), "Statement file: "+filepath.Join(root, "statement.pdf"))
-	require.Less(t, strings.Index(output.String(), "Statement file: "+second), strings.Index(output.String(), "Statement file: "+filepath.Join(root, "statement.pdf")), "preserve supplied order instead of sorting")
+	require.Contains(t, output.String(), "Statement file: "+filepath.Join(root, "receipts", "statement.pdf"))
+	require.Less(t, strings.Index(output.String(), "Statement file: "+second), strings.Index(output.String(), "Statement file: "+filepath.Join(root, "receipts", "statement.pdf")), "preserve supplied order instead of sorting")
 	for _, args := range [][]string{
 		{"--statement", second, "--statements", second},
 		{"--statements", second, "--statement-extraction", filepath.Join(root, "extract.json")},

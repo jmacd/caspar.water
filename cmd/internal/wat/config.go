@@ -26,7 +26,6 @@ const (
 	capitalJournal     = "capital.journal"
 	statementsJournal  = "statements.journal"
 	syntheticJournal   = "synthetic.journal"
-	sourcesDirectory   = "sources"
 )
 
 var (
@@ -41,6 +40,7 @@ type Config struct {
 	Name               string                  `yaml:"name"`
 	LedgerAccounts     []string                `yaml:"ledger_accounts"`
 	BillableExpenses   []string                `yaml:"billable_expenses,omitempty"`
+	MonthlyExpenses    []string                `yaml:"monthly_expenses,omitempty"`
 	BillingClasses     map[string]string       `yaml:"billing_classes,omitempty"`
 	Billing            *BillingSettings        `yaml:"billing,omitempty"`
 	BillingChecks      *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
@@ -55,7 +55,6 @@ type Config struct {
 	ChartDefs          []string                `yaml:"-"`
 	Payees             string                  `yaml:"-"`
 	yearJournals       []string
-	Sources            string `yaml:"-"`
 	QuickBooksMappings string `yaml:"-"`
 	Registry           string `yaml:"-"`
 	PayeeRegistryFile  string `yaml:"-"`
@@ -196,7 +195,6 @@ func LoadConfig(path string) (Config, error) {
 	books := cfg.booksDir()
 	cfg.Journal = filepath.Join(cfg.root, generatedDirectory, masterJournal)
 	cfg.Payees = filepath.Join(books, payeesJournal)
-	cfg.Sources = filepath.Join(cfg.root, sourcesDirectory)
 	cfg.QuickBooksMappings = filepath.Join(cfg.root, "quickbooks-mappings.yaml")
 	if cfg.ChartDefPaths == nil {
 		cfg.ChartDefPaths = []string{filepath.Join(booksDirectory, chartJournal)}
@@ -253,6 +251,15 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across ledger_accounts and billable_expenses", name)
 		}
 		accounts[name] = true
+	}
+	monthly := map[string]bool{}
+	for _, name := range cfg.MonthlyExpenses {
+		if monthly[name] || !strings.HasPrefix(name, "Expense:") || !slices.ContainsFunc(cfg.postingAccounts(), func(a string) bool {
+			return a == name || strings.HasPrefix(a, name+":")
+		}) {
+			return cfg, fmt.Errorf("monthly_expenses: expected a distinct declared expense account or parent, got %q", name)
+		}
+		monthly[name] = true
 	}
 	for index := range cfg.BankAccounts {
 		bank := &cfg.BankAccounts[index]

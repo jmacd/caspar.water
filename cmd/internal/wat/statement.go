@@ -86,10 +86,6 @@ type PendingStatement struct {
 	Hash, Name, Source string
 }
 
-type statementSourceMetadata struct {
-	Name string `json:"name"`
-}
-
 func (b *Books) ImportStatementInbox(path string, progress io.Writer) error {
 	if progress == nil {
 		progress = io.Discard
@@ -105,8 +101,13 @@ func (b *Books) ImportStatementInbox(path string, progress io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read statement inbox: %w", err)
 	}
+	files, err := b.statementFiles()
+	if err != nil {
+		return err
+	}
+	inbox := make(map[string]string)
 	for _, entry := range entries {
-		if !strings.EqualFold(filepath.Ext(entry.Name()), ".pdf") {
+		if strings.HasPrefix(entry.Name(), ".") || !strings.EqualFold(filepath.Ext(entry.Name()), ".pdf") {
 			continue
 		}
 		entryInfo, err := entry.Info()
@@ -117,85 +118,19 @@ func (b *Books) ImportStatementInbox(path string, progress io.Writer) error {
 			return fmt.Errorf("statement inbox PDF is not a regular file: %s", filepath.Join(path, entry.Name()))
 		}
 		statementPath := filepath.Join(path, entry.Name())
-		imported, err := b.importPendingStatement(statementPath, entry.Name())
+		file, err := b.findStatement(files, statementPath)
 		if err != nil {
-			return fmt.Errorf("import statement inbox file %q: %w", entry.Name(), err)
+			return fmt.Errorf("scan statement inbox file %q: %w", entry.Name(), err)
 		}
-		if imported {
-			fmt.Fprintln(progress, "Copied statement inbox file into accounting storage:", entry.Name())
-		}
-	}
-	return nil
-}
-
-func (b *Books) importPendingStatement(path, name string) (bool, error) {
-	pdf, err := readStatementPDF(path)
-	if err != nil {
-		return false, err
-	}
-	hash := statementHash(pdf)
-	root, err := b.prepareStatementCacheRoot()
-	if err != nil {
-		return false, err
-	}
-	dir := filepath.Join(root, hash)
-	if info, err := os.Lstat(dir); err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return false, fmt.Errorf("statement cache is not a regular directory: %s", dir)
-		}
-		if _, err := validatedStatementPDF(dir, hash); err != nil {
-			return false, err
-		}
-		extracted := filepath.Join(dir, "extracted.json")
-		if info, err := os.Lstat(extracted); err == nil {
-			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-				return false, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
+		if file.Extraction == nil && inbox[file.Hash] == "" {
+			inbox[file.Hash] = file.source
+			if _, err := fmt.Fprintln(progress, "Pending statement:", filepath.Base(file.source)); err != nil {
+				return err
 			}
-			return false, nil
-		} else if !os.IsNotExist(err) {
-			return false, err
 		}
-		if _, err := b.pendingStatement(hash); err != nil {
-			return false, err
-		}
-		return false, nil
-	} else if !os.IsNotExist(err) {
-		return false, err
 	}
-	stage, err := os.MkdirTemp(root, ".import-")
-	if err != nil {
-		return false, err
-	}
-	defer os.RemoveAll(stage)
-	if err := createSyncedFile(filepath.Join(stage, "original.pdf"), pdf, 0600); err != nil {
-		return false, err
-	}
-	metadata, err := json.Marshal(statementSourceMetadata{Name: name})
-	if err != nil {
-		return false, err
-	}
-	metadata = append(metadata, '\n')
-	if err := createSyncedFile(filepath.Join(stage, "source.json"), metadata, 0600); err != nil {
-		return false, err
-	}
-	stageDir, err := os.Open(stage)
-	if err != nil {
-		return false, err
-	}
-	if err := errors.Join(stageDir.Sync(), stageDir.Close()); err != nil {
-		return false, err
-	}
-	if err := os.Rename(stage, dir); err != nil {
-		return false, fmt.Errorf("publish pending statement: %w", err)
-	}
-	parent, err := os.Open(root)
-	if err != nil {
-		return false, err
-	}
-	if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
-		return false, fmt.Errorf("statement imported but directory sync failed: %w", err)
-	}
-	return true, nil
+	b.statementInbox = inbox
+	return nil
 }
 
 func (s *Statement) key(index int) string {
@@ -220,159 +155,52 @@ func (b *Books) LoadStatement(path string, options StatementOptions, progress io
 	return statement, nil
 }
 
-func (b *Books) loadStatementRows(path string, options StatementOptions, progress io.Writer) (*Statement, error) {
-	if progress == nil {
-		progress = io.Discard
+func statementRowsHash(rows []StatementRow) string {
+	h := sha256.New()
+	for _, row := range rows {
+		fmt.Fprintf(h, "%q %d %q %q\n", row.Date, row.Cents, row.Description, row.Reference)
 	}
-	if len(b.Config.BankAccounts) == 0 {
-		return nil, fmt.Errorf("configure at least one bank_accounts entry before opening a statement")
-	}
-	pdf, err := readStatementPDF(path)
-	if err != nil {
-		return nil, err
-	}
-	hash := statementHash(pdf)
-	root, err := b.prepareStatementCacheRoot()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(root, hash)
-	if _, err := os.Lstat(dir); err == nil {
-		if info, extractedErr := os.Lstat(filepath.Join(dir, "extracted.json")); extractedErr == nil {
-			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
-			}
-			if options.Extraction != "" {
-				return nil, fmt.Errorf("statement already cached; omit --statement-extraction to reuse its stable row identities")
-			}
-			return b.cachedStatement(hash)
-		} else if !os.IsNotExist(extractedErr) {
-			return nil, extractedErr
-		}
-		if _, err := b.pendingStatement(hash); err != nil {
-			return nil, err
-		}
-		return b.ExtractPendingStatement(hash, options, progress)
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(root, ".extract-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := os.RemoveAll(stage); err != nil {
-			fmt.Fprintf(progress, "Statement temporary-file cleanup failed: %v\n", err)
-		}
-	}()
-	pdfFile, err := os.CreateTemp(stage, ".source-")
-	if err != nil {
-		return nil, err
-	}
-	if err := pdfFile.Close(); err != nil {
-		return nil, err
-	}
-	if err := writeSynced(pdfFile.Name(), pdf, 0600); err != nil {
-		return nil, err
-	}
-	stagedPDF := filepath.Join(stage, "original.pdf")
-	if err := os.Rename(pdfFile.Name(), stagedPDF); err != nil {
-		return nil, err
-	}
-	data, err := b.extractStatement(stagedPDF, options, progress)
-	if err != nil {
-		return nil, err
-	}
-	statement, err := b.decodeStatement(data, hash, dir)
-	if err != nil {
-		return nil, err
-	}
-	data, err = bindStatementExtraction(data, statement.BankAccount)
-	if err != nil {
-		return nil, err
-	}
-	extractionFile, err := os.CreateTemp(stage, ".source-")
-	if err != nil {
-		return nil, err
-	}
-	if err := extractionFile.Close(); err != nil {
-		return nil, err
-	}
-	if err := writeSynced(extractionFile.Name(), data, 0600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(extractionFile.Name(), filepath.Join(stage, "extracted.json")); err != nil {
-		return nil, err
-	}
-	stageDir, err := os.Open(stage)
-	if err != nil {
-		return nil, err
-	}
-	if err := errors.Join(stageDir.Sync(), stageDir.Close()); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(stage, dir); err != nil {
-		return nil, fmt.Errorf("publish statement cache: %w", err)
-	}
-	parent, err := os.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
-		return nil, fmt.Errorf("statement cached but directory sync failed: %w", err)
-	}
-	return statement, nil
+	return hex.EncodeToString(h.Sum(nil))
 }
 
-func readStatementPDF(path string) ([]byte, error) {
-	pdf, err := os.ReadFile(path)
+func (b *Books) statementInput(path string) (string, string, error) {
+	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return nil, fmt.Errorf("read statement PDF: %w", err)
+		return "", "", err
 	}
-	if !strings.HasPrefix(string(pdf), "%PDF-") {
-		return nil, fmt.Errorf("statement must be a PDF")
+	// Resolve aliases above the workspace (e.g. /var on macOS), never links
+	// inside the receipt tree.
+	for dir := filepath.Dir(absolute); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if filepath.Base(dir) != receiptDir {
+			continue
+		}
+		base, err := filepath.EvalSymlinks(filepath.Dir(dir))
+		if err != nil {
+			return "", "", err
+		}
+		if base != b.Config.root {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.Dir(dir), absolute)
+		if err != nil {
+			return "", "", err
+		}
+		source := filepath.ToSlash(rel)
+		pdf, err := b.readReceipt(source)
+		if err != nil {
+			return "", "", err
+		}
+		if !strings.EqualFold(filepath.Ext(source), ".pdf") || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+			return "", "", fmt.Errorf("statement must be a PDF: %s", source)
+		}
+		return source, statementHash(pdf), nil
 	}
-	return pdf, nil
-}
-
-func createSyncedFile(path string, data []byte, mode os.FileMode) (err error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	if _, err := file.Write(data); err != nil {
-		return err
-	}
-	return file.Sync()
+	return "", "", fmt.Errorf("statement must be under %s: %s", filepath.Join(b.Config.root, receiptDir), path)
 }
 
 func statementHash(pdf []byte) string {
 	sum := sha256.Sum256(pdf)
 	return hex.EncodeToString(sum[:])
-}
-
-func (b *Books) prepareStatementCacheRoot() (string, error) {
-	root := filepath.Join(b.Config.Sources, "statements")
-	relative, err := filepath.Rel(b.Config.root, root)
-	if err != nil || !filepath.IsLocal(relative) {
-		return "", fmt.Errorf("statement source directory must be inside the workspace")
-	}
-	current := b.Config.root
-	for _, component := range strings.Split(relative, string(filepath.Separator)) {
-		current = filepath.Join(current, component)
-		if err := os.Mkdir(current, 0700); err != nil && !os.IsExist(err) {
-			return "", err
-		}
-		info, err := os.Lstat(current)
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("statement source path is not a regular directory: %s", current)
-		}
-	}
-	return root, nil
 }
 
 func (b *Books) extractStatement(path string, options StatementOptions, progress io.Writer) ([]byte, error) {
@@ -397,233 +225,6 @@ func (b *Books) extractStatement(path string, options StatementOptions, progress
 	return data, nil
 }
 
-func (b *Books) ExtractPendingStatement(hash string, options StatementOptions, progress io.Writer) (*Statement, error) {
-	if progress == nil {
-		progress = io.Discard
-	}
-	if len(b.Config.BankAccounts) == 0 {
-		return nil, fmt.Errorf("configure at least one bank_accounts entry before opening a statement")
-	}
-	pending, err := b.pendingStatement(hash)
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(b.Config.root, filepath.Dir(pending.Source))
-	extracted := filepath.Join(dir, "extracted.json")
-	if info, err := os.Lstat(extracted); err == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
-		}
-		if options.Extraction != "" {
-			return nil, fmt.Errorf("statement already cached; omit extraction options to reuse its stable row identities")
-		}
-		return b.cachedStatement(hash)
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	data, err := b.extractStatement(filepath.Join(dir, "original.pdf"), options, progress)
-	if err != nil {
-		return nil, err
-	}
-	statement, err := b.decodeStatement(data, hash, dir)
-	if err != nil {
-		return nil, err
-	}
-	data, err = bindStatementExtraction(data, statement.BankAccount)
-	if err != nil {
-		return nil, err
-	}
-	temp, err := os.CreateTemp(dir, ".extracted-")
-	if err != nil {
-		return nil, err
-	}
-	tempName := temp.Name()
-	if err := temp.Close(); err != nil {
-		return nil, err
-	}
-	defer os.Remove(tempName)
-	if err := writeSynced(tempName, data, 0600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tempName, extracted); err != nil {
-		return nil, fmt.Errorf("publish statement extraction: %w", err)
-	}
-	cacheDir, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	if err := errors.Join(cacheDir.Sync(), cacheDir.Close()); err != nil {
-		return nil, fmt.Errorf("statement extracted but directory sync failed: %w", err)
-	}
-	return statement, nil
-}
-
-func (b *Books) statementCacheRoot() (string, error) {
-	root := filepath.Join(b.Config.Sources, "statements")
-	relative, err := filepath.Rel(b.Config.root, root)
-	if err != nil || !filepath.IsLocal(relative) {
-		return "", fmt.Errorf("statement source directory must be inside the workspace")
-	}
-	current := b.Config.root
-	for _, component := range strings.Split(relative, string(filepath.Separator)) {
-		current = filepath.Join(current, component)
-		info, err := os.Lstat(current)
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("statement source path is not a regular directory: %s", current)
-		}
-	}
-	return root, nil
-}
-
-func validatedStatementPDF(dir, hash string) ([]byte, error) {
-	path := filepath.Join(dir, "original.pdf")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
-	}
-	pdf, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read cached statement PDF: %w", err)
-	}
-	if statementHash(pdf) != hash {
-		return nil, fmt.Errorf("cached statement PDF does not match its fingerprint: %s", dir)
-	}
-	return pdf, nil
-}
-
-func (b *Books) pendingStatement(hash string) (*PendingStatement, error) {
-	fingerprint, err := hex.DecodeString(hash)
-	if err != nil || len(fingerprint) != sha256.Size || hash != strings.ToLower(hash) {
-		return nil, fmt.Errorf("invalid statement cache fingerprint")
-	}
-	root, err := b.statementCacheRoot()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(root, hash)
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("statement cache is not a regular directory: %s", dir)
-	}
-	if _, err := validatedStatementPDF(dir, hash); err != nil {
-		return nil, err
-	}
-	sourcePath := filepath.Join(dir, "source.json")
-	info, err = os.Lstat(sourcePath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
-	}
-	data, err := os.ReadFile(sourcePath)
-	if err != nil {
-		return nil, fmt.Errorf("read pending statement source: %w", err)
-	}
-	var metadata statementSourceMetadata
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		return nil, fmt.Errorf("decode pending statement source: %w", err)
-	}
-	if metadata.Name == "" || filepath.Base(metadata.Name) != metadata.Name || !strings.EqualFold(filepath.Ext(metadata.Name), ".pdf") {
-		return nil, fmt.Errorf("invalid pending statement source name: %s", sourcePath)
-	}
-	source, err := filepath.Rel(b.Config.root, filepath.Join(dir, "original.pdf"))
-	if err != nil || !filepath.IsLocal(source) {
-		return nil, fmt.Errorf("pending statement source must be inside the workspace")
-	}
-	return &PendingStatement{Hash: hash, Name: metadata.Name, Source: filepath.ToSlash(source)}, nil
-}
-
-func (b *Books) PendingStatements() ([]*PendingStatement, error) {
-	root, err := b.statementCacheRoot()
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	dirs, err := os.ReadDir(root)
-	if err != nil {
-		return nil, fmt.Errorf("list pending statements: %w", err)
-	}
-	var statements []*PendingStatement
-	for _, entry := range dirs {
-		hash := entry.Name()
-		fingerprint, err := hex.DecodeString(hash)
-		if err != nil || len(fingerprint) != sha256.Size || hash != strings.ToLower(hash) {
-			continue
-		}
-		if info, err := os.Lstat(filepath.Join(root, hash, "extracted.json")); err == nil {
-			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", filepath.Join(root, hash))
-			}
-			continue
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-		statement, err := b.pendingStatement(hash)
-		if err != nil {
-			return nil, fmt.Errorf("pending statement %s: %w", hash, err)
-		}
-		statements = append(statements, statement)
-	}
-	slices.SortStableFunc(statements, func(a, b *PendingStatement) int {
-		if byName := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); byName != 0 {
-			return byName
-		}
-		return strings.Compare(a.Hash, b.Hash)
-	})
-	return statements, nil
-}
-
-func (b *Books) cachedStatement(hash string) (*Statement, error) {
-	if len(b.Config.BankAccounts) == 0 {
-		return nil, fmt.Errorf("configure at least one bank_accounts entry before opening a statement")
-	}
-	fingerprint, err := hex.DecodeString(hash)
-	if err != nil || len(fingerprint) != sha256.Size || hash != strings.ToLower(hash) {
-		return nil, fmt.Errorf("invalid statement cache fingerprint")
-	}
-	root, err := b.statementCacheRoot()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(root, hash)
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("statement cache is not a regular directory: %s", dir)
-	}
-	if _, err := validatedStatementPDF(dir, hash); err != nil {
-		return nil, err
-	}
-	extracted := filepath.Join(dir, "extracted.json")
-	info, err = os.Lstat(extracted)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("statement cache is incomplete or contains nonregular files: %s", dir)
-	}
-	data, err := os.ReadFile(extracted)
-	if err != nil {
-		return nil, fmt.Errorf("read cached statement: %w", err)
-	}
-	statement, err := b.decodeStatement(data, hash, dir)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.loadStatementCheckPayees(statement, dir); err != nil {
-		return nil, err
-	}
-	if err := loadStatementAccountSuggestions(statement, dir); err != nil {
-		return nil, err
-	}
-	return statement, nil
-}
-
 func (s *Statement) sortDate() string {
 	if s.Period != nil {
 		return s.Period.Start
@@ -637,46 +238,7 @@ func (s *Statement) sortDate() string {
 	return first
 }
 
-func (b *Books) CachedStatements() ([]*Statement, error) {
-	root, err := b.statementCacheRoot()
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	dirs, err := os.ReadDir(root)
-	if err != nil {
-		return nil, fmt.Errorf("list cached statements: %w", err)
-	}
-	var statements []*Statement
-	for _, dir := range dirs {
-		hash := dir.Name()
-		fingerprint, err := hex.DecodeString(hash)
-		if err != nil || len(fingerprint) != sha256.Size || hash != strings.ToLower(hash) {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(root, hash, "extracted.json")); os.IsNotExist(err) {
-			if _, err := b.pendingStatement(hash); err != nil {
-				return nil, fmt.Errorf("pending statement %s: %w", hash, err)
-			}
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		statement, err := b.cachedStatement(hash)
-		if err != nil {
-			return nil, fmt.Errorf("cached statement %s: %w", hash, err)
-		}
-		statements = append(statements, statement)
-	}
-	slices.SortStableFunc(statements, func(a, b *Statement) int {
-		return strings.Compare(a.sortDate(), b.sortDate())
-	})
-	return statements, nil
-}
-
-func (b *Books) decodeStatement(data []byte, hash, dir string) (*Statement, error) {
+func (b *Books) decodeStatement(data []byte, hash, source string) (*Statement, error) {
 	var raw struct {
 		Period       *StatementPeriod `json:"wat_statement_period"`
 		BankAccount  string           `json:"wat_bank_account"`
@@ -714,10 +276,6 @@ func (b *Books) decodeStatement(data []byte, hash, dir string) (*Statement, erro
 	closing, err := ParseCents(raw.Verification.Closing)
 	if err != nil {
 		return nil, fmt.Errorf("statement closing balance: %w", err)
-	}
-	source, err := filepath.Rel(b.Config.root, filepath.Join(dir, "original.pdf"))
-	if err != nil {
-		return nil, err
 	}
 	extractedAccountID := ""
 	for _, tx := range raw.Transactions {
@@ -921,6 +479,10 @@ func singleCounteraccount(tx journalTransaction, bank string) string {
 }
 
 func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
+	return b.statementStatuses(s, make(map[string]*Statement))
+}
+
+func (b *Books) statementStatuses(s *Statement, seen map[string]*Statement) ([]StatementStatus, error) {
 	if _, ok := b.Config.bankAccount(s.BankAccount); !ok {
 		return nil, fmt.Errorf("statement bank account is no longer configured: %s", s.BankAccount)
 	}
@@ -935,6 +497,27 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 	rules, err := b.canonicalTransactionPrompts()
 	if err != nil {
 		return nil, err
+	}
+	// Preserve the bank's description for learning even if the journal payee
+	// was corrected. The saved extraction, not a second journal tag, owns it.
+	original := make(map[string]string)
+	for _, tx := range transactions {
+		link := bankReceipt(tx.receipts)
+		if link.row == 0 {
+			continue
+		}
+		previous := seen[link.hash]
+		if previous == nil {
+			previous, err = b.statementAt(link.path, link.hash)
+			if err != nil {
+				return nil, err
+			}
+			seen[link.hash] = previous
+		}
+		if link.path != previous.Source || link.row > len(previous.Rows) {
+			return nil, fmt.Errorf("%s: invalid statement receipt %s", b.transactionLocation(tx), link)
+		}
+		original[link.key()] = descriptionKey(previous.Rows[link.row-1].Description)
 	}
 	statuses := make([]StatementStatus, len(s.Rows))
 	for index, row := range s.Rows {
@@ -953,29 +536,22 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 		choices := make(map[string]bool)
 		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && statementAccountHasIdentity(b.canonicalDescription(row.Description))
 		for _, tx := range transactions {
-			for _, name := range []string{"bank-row", "bank-description"} {
-				count := 0
-				for _, tag := range tx.Tags {
-					if tag[0] == name {
-						count++
-					}
-				}
-				if count > 1 {
-					return nil, fmt.Errorf("journal contains duplicate %s tags", name)
-				}
-			}
+			key := bankReceipt(tx.receipts).key()
 			amount, err := bankAmount(tx, s.BankAccount)
 			if err != nil {
 				return nil, err
 			}
 			payee, _, _ := strings.Cut(tx.Description, "|")
 			payee = strings.TrimSpace(payee)
-			if transactionTag(tx, "bank-row") == s.key(index) {
+			if key == s.key(index) {
 				if statuses[index].Recorded {
 					return nil, fmt.Errorf("statement row %d is recorded more than once", index+1)
 				}
-				if tx.Date != row.Date || amount != row.Cents || transactionTag(tx, "bank-description") != descriptionKey(row.Description) {
-					return nil, b.statementRowMismatchError(index, row, tx, amount)
+				if err := checkBankPostingDate(tx, s.BankAccount); err != nil {
+					return nil, fmt.Errorf("%s: %w", b.transactionLocation(tx), err)
+				}
+				if tx.Date != row.Date || amount != row.Cents || original[key] != descriptionKey(row.Description) {
+					return nil, b.statementRowMismatchError(index, row, tx, amount, original[key])
 				}
 				statuses[index].Recorded = true
 				statuses[index].RecordedPayee = payee
@@ -986,7 +562,7 @@ func (b *Books) StatementStatuses(s *Statement) ([]StatementStatus, error) {
 			}
 			if !learn ||
 				amount == 0 || (amount < 0) != (row.Cents < 0) ||
-				(transactionTag(tx, "bank-description") != descriptionKey(row.Description) &&
+				(original[key] != descriptionKey(row.Description) &&
 					descriptionKey(b.canonicalPayee(payee)) != descriptionKey(b.canonicalPayee(row.Description))) {
 				continue
 			}
@@ -1029,6 +605,7 @@ func (b *Books) statementRowMismatchError(
 	row StatementRow,
 	tx journalTransaction,
 	amount int64,
+	original string,
 ) error {
 	var mismatches []string
 	if tx.Date != row.Date {
@@ -1037,7 +614,7 @@ func (b *Books) statementRowMismatchError(
 	if amount != row.Cents {
 		mismatches = append(mismatches, "bank amount")
 	}
-	if transactionTag(tx, "bank-description") != descriptionKey(row.Description) {
+	if original != descriptionKey(row.Description) {
 		mismatches = append(mismatches, "original bank description link")
 	}
 	id := transactionTag(tx, "id")
@@ -1177,8 +754,8 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 			postings = append(postings, Posting{posting.Account, posting.Amount})
 		}
 	}
-	entry := Entry{Date: row.Date, Payee: payee, Description: description, Reference: reference, Source: s.Source,
-		BankRow: s.key(index), BankDescription: descriptionKey(row.Description),
+	entry := Entry{Date: row.Date, Payee: payee, Description: description, Memo: reference,
+		receipts: []receipt{{path: s.Source, hash: s.Hash, row: index + 1}},
 		Postings: postings}
 	return entry, notice, nil
 }
@@ -1198,22 +775,14 @@ func (d *Draft) checkStatement(tx journalTransaction) error {
 			return fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s", checkpoint.Period.Start, checkpoint.Period.End)
 		}
 	}
+	return source.checkRow(tx)
+}
+
+func (source *statementDraft) checkRow(tx journalTransaction) error {
 	row := source.statement.Rows[source.index]
-	for name, expected := range map[string]string{
-		"bank-row": source.statement.key(source.index), "bank-description": descriptionKey(row.Description),
-	} {
-		count := 0
-		for _, tag := range tx.Tags {
-			if tag[0] == name {
-				count++
-				if tag[1] != expected {
-					return fmt.Errorf("keep statement provenance tag %s unchanged", name)
-				}
-			}
-		}
-		if count != 1 {
-			return fmt.Errorf("keep exactly one statement provenance tag %s", name)
-		}
+	link := bankReceipt(tx.receipts)
+	if link.path != source.statement.Source || link.key() != source.statement.key(source.index) {
+		return fmt.Errorf("keep the statement receipt path, fingerprint and row unchanged")
 	}
 	amount, err := bankAmount(tx, source.bankAccount)
 	if err != nil {
@@ -1221,6 +790,15 @@ func (d *Draft) checkStatement(tx journalTransaction) error {
 	}
 	if tx.Date != row.Date || amount != row.Cents {
 		return fmt.Errorf("keep the statement's bank account, date and signed bank amount unchanged; edit only the counterpostings")
+	}
+	return checkBankPostingDate(tx, source.bankAccount)
+}
+
+func checkBankPostingDate(tx journalTransaction, account string) error {
+	for i, p := range tx.Postings {
+		if p.Account == account && postingDate(tx, i) != tx.Date {
+			return fmt.Errorf("keep the statement's bank posting date unchanged: %s", tx.Date)
+		}
 	}
 	return nil
 }

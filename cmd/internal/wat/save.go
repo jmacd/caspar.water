@@ -303,7 +303,7 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 		if err != nil {
 			return err
 		}
-		if d.books.Config.EvidenceVersion == readableEvidenceVersion {
+		if d.books.Config.EvidenceVersion == readableEvidenceVersion || hasCompactRecords(transactions) {
 			if err := d.books.validateReadableRecords(transactions, false); err != nil {
 				return err
 			}
@@ -327,6 +327,20 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 		}
 		if err := d.checkStatement(selected[0]); err != nil {
 			return err
+		}
+		if link := bankReceipt(selected[0].receipts); link.row != 0 {
+			if err := d.books.verifyBankRow(selected[0], link, make(map[string]*Statement)); err != nil {
+				return err
+			}
+			for _, tx := range transactions {
+				if transactionTag(tx, "id") != d.id && bankReceipt(tx.receipts).key() == link.key() {
+					return fmt.Errorf("statement row %d is recorded more than once", link.row)
+				}
+			}
+		}
+		receipts := receiptReader{books: d.books}
+		if issues := receipts.check(selected[0]); len(issues) != 0 {
+			return fmt.Errorf("receipt links: %s", strings.Join(issues, "; "))
 		}
 		if err := d.requirePayee(selected[0].payee()); err != nil {
 			return err

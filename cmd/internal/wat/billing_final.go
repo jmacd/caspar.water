@@ -144,9 +144,9 @@ func (b *Books) ServiceFinalDraft(id, amount, reference string) (*Draft, string,
 	draft.id = "final-assessment-" + id
 	draft.target = b.Config.journalAt(statementsJournal, f.span.last)
 	return previewServiceDraft(draft, Entry{
-		Date: f.span.last, Payee: holder.Payee, Reference: reference,
+		Date: f.span.last, Payee: holder.Payee, Approval: reference, derivedID: true,
 		Description: "Binding final assessment " + id + " " + f.span.key(),
-		comments:    []string{"final-assessment: " + id, "service-from: " + f.span.first, "service-through: " + f.span.last},
+		comments:    []string{"assessment: " + id + " " + f.span.key() + " final"},
 		Postings:    []Posting{{service.ReceivableAccount, formatCents(cents)}, {f.income, formatCents(-cents)}},
 	})
 }
@@ -157,11 +157,11 @@ func (b *Books) readFinal(tx journalTransaction, spans []billingSpan) (finalAsse
 	if err != nil {
 		return f, err
 	}
-	f.ref = transactionTag(tx, "reference")
-	if len(tx.Tags) != 5 || transactionTag(tx, "id") != "final-assessment-"+id || !validRegistryText(f.ref) ||
+	f.ref = transactionTag(tx, "approval")
+	if len(tx.Tags) != 5+len(tx.receipts) || transactionTag(tx, "id") != "final-assessment-"+id || !validRegistryText(f.ref) ||
 		tx.Date != f.span.last || tx.Date2 != nil || transactionTag(tx, "service-from") != f.span.first ||
 		transactionTag(tx, "service-through") != f.span.last {
-		return f, fmt.Errorf("%s: invalid binding assessment evidence; expected coverage %s and an explicit reference", id, f.span.key())
+		return f, fmt.Errorf("%s: invalid binding assessment evidence; expected coverage %s and explicit approval", id, f.span.key())
 	}
 	if len(tx.Postings) != 2 || tx.Postings[0].Account != f.service.ReceivableAccount || tx.Postings[1].Account != f.income {
 		return f, fmt.Errorf("%s: binding assessment must debit %s and credit %s", id, f.service.ReceivableAccount, f.income)

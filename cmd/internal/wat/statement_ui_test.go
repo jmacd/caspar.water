@@ -86,7 +86,7 @@ func TestBankStatementsMenuResumesRecordedRows(t *testing.T) {
 	require.NoError(t, err)
 	journal := bankJournal(t, books, statement.BankAccount)
 	saved := read(t, journal)
-	require.NoError(t, os.Remove(pdf), "the original import path is no longer needed")
+	require.FileExists(t, pdf)
 	ui := &terminal{app: tview.NewApplication(), books: books}
 	press := func(key tcell.Key, r rune) {
 		t.Helper()
@@ -126,7 +126,7 @@ func TestBankStatementsMenuResumesRecordedRows(t *testing.T) {
 
 func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) {
 	b, root := fixture(t, "")
-	pdf, extraction := filepath.Join(root, "review.pdf"), filepath.Join(root, "review.json")
+	pdf, extraction := filepath.Join(root, "receipts", "review.pdf"), filepath.Join(root, "review.json")
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nsynthetic review\n"), 0600))
 	rows := strings.Replace(strings.Replace(statementJSON, "OPENING DEPOSIT", "DEPOSIT", 1), "POWER CO", "Check 123", 1)
 	rows = strings.Replace(rows, "POWER CO", "Check 124", 1)
@@ -141,7 +141,7 @@ func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) 
 		if i == 0 {
 			require.Equal(t, "Deposit", entry.Payee)
 			require.Equal(t, "DEPOSIT", s.Rows[i].Description)
-			require.Equal(t, descriptionKey("DEPOSIT"), entry.BankDescription)
+			require.Equal(t, s.key(i), bankReceipt(entry.receipts).key())
 			entry.Postings[1].Amount = "-60.00"
 			entry.Postings = append(entry.Postings, Posting{"Equity:218.000:Owner", "-40.00"})
 		} else {
@@ -182,7 +182,7 @@ func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) 
 func TestBankStatementsDoesNotInventMissingPeriod(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	legacy := strings.Replace(statementJSON, ` "wat_statement_period":{"start":"2021-04-01","end":"2021-05-31"},`, "", 1)
-	require.NoError(t, os.WriteFile(filepath.Join(books.Config.root, filepath.Dir(statement.Source), "extracted.json"), []byte(legacy), 0600))
+	replaceTestExtraction(t, books, statement, legacy)
 	ui := &terminal{app: tview.NewApplication(), books: books}
 	ui.bankStatements()
 	label, _ := ui.app.GetFocus().(*tview.List).GetItemText(0)
@@ -195,7 +195,7 @@ func TestBankStatementsFocusesOldestWithUnrecordedRows(t *testing.T) {
 	books, first, _ := statementFixture(t)
 	recordStatement(t, books, first) // Fully recorded, but not reconciled.
 	for _, year := range []string{"2023", "2022"} {
-		pdf := filepath.Join(books.Config.root, year+".pdf")
+		pdf := filepath.Join(books.Config.root, "receipts", year+".pdf")
 		extraction := filepath.Join(books.Config.root, year+".json")
 		require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\n"+year+"\n"), 0600))
 		require.NoError(t, os.WriteFile(extraction, []byte(strings.ReplaceAll(statementJSON, "2021", year)), 0600))
@@ -221,7 +221,8 @@ func TestBankStatementsFocusesOldestWithUnrecordedRows(t *testing.T) {
 
 func TestBankStatementsListsExtractedBeforeReadyStatements(t *testing.T) {
 	books, _, _ := statementFixture(t)
-	inbox := t.TempDir()
+	inbox := filepath.Join(books.Config.root, "receipts", "bank")
+	require.NoError(t, os.Mkdir(inbox, 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "pending.pdf"), []byte("%PDF-1.7\npending\n"), 0600))
 	require.NoError(t, books.ImportStatementInbox(inbox, nil))
 
@@ -295,8 +296,8 @@ func TestBankStatementsMenuEmptyAndInvalidCache(t *testing.T) {
 		require.Equal(t, "OK", button.GetLabel())
 	})
 	t.Run("invalid", func(t *testing.T) {
-		books, _, _ := statementFixture(t)
-		books.Config.Sources = books.Config.fixtureManual()
+		books, _, pdf := statementFixture(t)
+		require.NoError(t, os.WriteFile(pdf+"-extract.json", []byte("{"), 0600))
 		ui := &terminal{app: tview.NewApplication(), books: books}
 		ui.bankStatements()
 		button, ok := ui.app.GetFocus().(*tview.Button)
@@ -307,7 +308,7 @@ func TestBankStatementsMenuEmptyAndInvalidCache(t *testing.T) {
 
 func TestBankStatementsShowsPendingInboxPDFsWithoutExtracting(t *testing.T) {
 	books, root := fixture(t, "")
-	inbox := filepath.Join(root, "inbox")
+	inbox := filepath.Join(root, "receipts", "bank")
 	require.NoError(t, os.Mkdir(inbox, 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "2021-12.pdf"), []byte("%PDF-1.7\nDecember\n"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "2022-01.pdf"), []byte("%PDF-1.7\nJanuary\n"), 0600))
@@ -326,6 +327,9 @@ func TestBankStatementsShowsPendingInboxPDFsWithoutExtracting(t *testing.T) {
 	pending, err := books.PendingStatements()
 	require.NoError(t, err)
 	require.Len(t, pending, 2)
+	files, err := os.ReadDir(inbox)
+	require.NoError(t, err)
+	require.Len(t, files, 2, "browsing pending statements must leave only the original PDFs")
 }
 
 func TestStatementExtractionStatusShowsProgress(t *testing.T) {
@@ -468,7 +472,7 @@ func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	require.Contains(t, key(tcell.KeyF2, 0), "Transaction saved and validated")
 	journal := bankJournal(t, books, statement.BankAccount)
 	saved := read(t, journal)
-	require.Contains(t, saved, "; bank-row: "+statement.key(1))
+	require.Contains(t, saved, "; receipt: "+statement.Source+" "+statement.Hash+" row=2")
 	require.Contains(t, saved, "Bank:131.200:Checking  $-12.34")
 	require.Contains(t, key(tcell.KeyEnter, 0), "Statement row 3/3")
 	focused, ok = app.GetFocus().(*tview.InputField)
@@ -488,7 +492,7 @@ func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	}
 	require.Contains(t, key(tcell.KeyF2, 0), "Transaction saved and validated")
 	require.Contains(t, key(tcell.KeyEnter, 0), "1/3 recorded")
-	require.Equal(t, 1, strings.Count(read(t, journal), "; bank-row: "+statement.key(1)))
+	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
 	statuses, err := books.StatementStatuses(statement)
 	require.NoError(t, err)
 	require.Equal(t, "Income:421.000:Misc", statuses[2].Suggestion)

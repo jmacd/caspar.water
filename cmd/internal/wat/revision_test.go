@@ -20,7 +20,7 @@ func TestRevisionReplacesOnlySelectedEntry(t *testing.T) {
 	draft, revised, err := books.EditDraft("middle")
 	require.NoError(t, err)
 	require.Equal(t, "middle", draft.id)
-	require.Equal(t, entry, revised)
+	require.Equal(t, middle, revised.journalText(draft.id))
 	revised.Payee = "Corrected utility"
 	revised.Postings[0].Amount = "7.34"
 	revised.Postings = append(revised.Postings, Posting{Account: "Income:421.000:Misc", Amount: "5.00"})
@@ -219,15 +219,15 @@ func TestRevisionSourceOffsets(t *testing.T) {
 
 func TestRevisionOffersMissingCheckReferenceWithoutOverwritingSavedValue(t *testing.T) {
 	books, statement, _ := statementFixture(t)
-	path := filepath.Join(books.Config.root, filepath.Dir(statement.Source), "extracted.json")
 	extraction := strings.Replace(statementJSON, `"description":"POWER CO"`, `"description":"1013"`, 1)
-	require.NoError(t, os.WriteFile(path, []byte(extraction), 0600))
+	statement.Rows[1].Description = "1013"
+	replaceTestExtraction(t, books, statement, extraction)
 	statement, err := books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	draft, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
-	require.Equal(t, "1013", entry.Reference)
-	entry.Reference = ""
+	require.Equal(t, "1013", entry.Memo)
+	entry.Memo = ""
 	entry.Payee = "Electric company"
 	entry.Description = "Existing payment"
 	entry.Postings[1].Account = "Expense:615.000:Utility"
@@ -239,17 +239,17 @@ func TestRevisionOffersMissingCheckReferenceWithoutOverwritingSavedValue(t *test
 	original := read(t, journal)
 	revision, revised, err := books.EditStatementDraft(statement, 1)
 	require.NoError(t, err)
-	require.Equal(t, "1013", revised.Reference)
+	require.Equal(t, "1013", revised.Memo)
 	require.Equal(t, original, read(t, journal), "opening a revision must not change the journal")
-	revised.Reference = "reviewed-1013"
+	revised.Memo = "reviewed-1013"
 	_, err = revision.Preview(revised)
 	require.NoError(t, err)
 	_, err = revision.Save()
 	require.NoError(t, err)
 	_, revised, err = books.EditDraft(draft.id)
 	require.NoError(t, err)
-	require.Equal(t, "reviewed-1013", revised.Reference)
-	require.Equal(t, 1, strings.Count(read(t, journal), "; bank-row: "+statement.key(1)))
+	require.Equal(t, "reviewed-1013", revised.Memo)
+	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
 }
 
 func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
@@ -269,11 +269,12 @@ func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 	require.Equal(t, draft.id, revision.id)
 	for _, text := range []string{
 		strings.Replace(original, "2021-04-05", "2021-04-06", 1),
+		strings.Replace(original, "$-12.34", "$-12.34  ; date: 2021-04-06", 1),
 		strings.ReplaceAll(original, "12.34", "13.34"),
-		strings.Replace(original, "bank-row:", "lost-row:", 1),
-		strings.Replace(original, "bank-description:", "lost-description:", 1),
-		strings.Replace(original, "source:", "lost-source:", 1),
-		strings.Replace(original, "source: "+entry.Source, "source: other.pdf", 1),
+		strings.Replace(original, "row=2", "row=3", 1),
+		strings.Replace(original, statement.Hash, strings.Repeat("a", 64), 1),
+		strings.Replace(original, "receipt:", "lost-receipt:", 1),
+		strings.Replace(original, statement.Source, "receipts/other.pdf", 1),
 	} {
 		require.Error(t, revision.PreviewText(text))
 		require.Equal(t, original, read(t, journal))
@@ -290,8 +291,8 @@ func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 	require.Equal(t, "Income:421.000:Misc", statuses[2].Suggestion)
 	saved := read(t, journal)
 	require.Equal(t, 1, strings.Count(saved, "; id: "+draft.id))
-	require.Equal(t, 1, strings.Count(saved, "; bank-row: "+statement.key(1)))
+	require.Equal(t, 1, strings.Count(saved, "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
 	require.Contains(t, saved, "Bank:131.200:Checking  $-12.34")
-	require.Contains(t, saved, "; source: "+entry.Source)
+	require.Contains(t, saved, "; receipt: "+statement.Source)
 	require.Contains(t, saved, "Corrected power payee")
 }

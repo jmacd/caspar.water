@@ -120,21 +120,6 @@ func (s *transactionSnapshot) validID(id string) bool {
 	return found == 1
 }
 
-func (s *transactionSnapshot) tag(name string) string {
-	v := ""
-	found := false
-	for _, t := range s.Tags {
-		if t[0] == name {
-			if found {
-				return ""
-			}
-			found = true
-			v = t[1]
-		}
-	}
-	return v
-}
-
 func (s *transactionSnapshot) matchesBank(account string, cents int64) bool {
 	found := false
 	total := new(big.Rat)

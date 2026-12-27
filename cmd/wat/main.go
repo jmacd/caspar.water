@@ -120,8 +120,8 @@ func command() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().StringVar(&config, "config", "wat.yaml", "workspace YAML configuration")
-	root.PersistentFlags().StringVar(&statementInbox, "statement-inbox", "", "read-only import inbox for statement PDFs and QuickBooks files")
-	root.Flags().StringVar(&statement, "statement", "", "extract or resume review of a bank statement PDF")
+	root.PersistentFlags().StringVar(&statementInbox, "statement-inbox", "", "statement PDF directory under receipts/ (or input directory for quickbooks)")
+	root.Flags().StringVar(&statement, "statement", "", "extract or resume a bank statement PDF under receipts/")
 	root.Flags().BoolVar(&statements, "statements", false, "review PDF file arguments in supplied order, one at a time")
 	root.Flags().StringVar(&extraction, "statement-extraction", "", "seed a new statement cache from reviewed bankstatementparser JSON")
 	root.Flags().BoolVar(&statementCheck, "statement-check", false, "extract/validate a statement and print progress without opening the terminal")
@@ -167,14 +167,14 @@ func command() *cobra.Command {
 	var checkDetails bool
 	check := &cobra.Command{
 		Use:   "check",
-		Short: "Validate books, declared payees, and posting account depth",
+		Short: "Validate books, payees, posting accounts, accruals and linked receipts",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := books.CheckReport(cmd.OutOrStdout(), checkDetails); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee checks and CPUC account-mapping checks.")
-			return nil
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Books pass hledger strict/payee, CPUC account, accrual and receipt checks.")
+			return err
 		},
 	}
 	check.Flags().BoolVar(&checkDetails, "details", false, "show every undeclared payee location and the original hledger diagnostic")

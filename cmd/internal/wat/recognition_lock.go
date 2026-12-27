@@ -69,7 +69,7 @@ func recognitionMarkerFor(tx journalTransaction, number, schedule int, coverage,
 		version = 2
 	}
 	fmt.Fprintf(h, "wat-recognition-%d %q %q %q %q %d %q %q\n",
-		version, id, tx.Date, date(tx.Date2), transactionTag(tx, "bank-row"), schedule, coverage, method)
+		version, id, tx.Date, date(tx.Date2), bankReceipt(tx.receipts).key(), schedule, coverage, method)
 	if !legacy {
 		fmt.Fprint(h, "selected ", facts[number-1])
 		slices.Sort(facts)

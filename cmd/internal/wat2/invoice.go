@@ -61,8 +61,8 @@ func (b *Books) validate(i Invoice) (int64, error) {
 	if !slices.Contains(b.vendors, e.Payee) {
 		return 0, fmt.Errorf("select a declared vendor in vendors.yaml, got %q", e.Payee)
 	}
-	if !cleanText(e.Description) || e.Description == "" || !cleanText(e.Reference) || !cleanText(e.Source) ||
-		e.Source == "" || strings.ContainsAny(e.Reference+e.Source, ",") {
+	if !cleanText(e.Description) || e.Description == "" || !cleanText(e.Memo) || !cleanText(e.Source) ||
+		e.Source == "" || strings.ContainsAny(e.Memo+e.Source, ",") {
 		return 0, errors.New("provide a description and source reference; use single lines without journal delimiters")
 	}
 	if i.Document != "" && e.Source != sourcePath(i.Document) {
@@ -136,8 +136,8 @@ func (b *Books) review(i Invoice) (int64, error) {
 		if other.ID == i.ID || !strings.EqualFold(i.Entry.Payee, other.Entry.Payee) {
 			continue
 		}
-		sameRef := i.Entry.Reference != "" && strings.EqualFold(other.Entry.Reference, i.Entry.Reference)
-		samePeriod := i.Month == other.Month && (i.Entry.Reference == "" || other.Entry.Reference == "")
+		sameRef := i.Entry.Memo != "" && strings.EqualFold(other.Entry.Memo, i.Entry.Memo)
+		samePeriod := i.Month == other.Month && (i.Entry.Memo == "" || other.Entry.Memo == "")
 		// A second scan stays pending without making the first unpostable.
 		if (sameRef || samePeriod) && (other.posted || other.reviewed || other.ID < i.ID) {
 			return 0, fmt.Errorf("possible duplicate of %s for %s; review the invoice numbers and service month", other.ID, i.Entry.Payee)
@@ -169,7 +169,7 @@ func (i Invoice) journal(locked bool) string {
 	fmt.Fprintf(&out, "%s %s | %s\n", e.Date, e.Payee, e.Description)
 	fmt.Fprintf(&out, "    ; id: invoice-%s\n    ; invoice: %s\n", i.ID, i.ID)
 	for _, tag := range [][2]string{
-		{"source", e.Source}, {"document", i.Document}, {"reference", e.Reference}, {"hold", i.Hold},
+		{"source", e.Source}, {"document", i.Document}, {"reference", e.Memo}, {"hold", i.Hold},
 		{"service-month", i.Month}, {"invoice-date", i.Issued}, {"due-date", i.Due},
 		{"balance-forward", i.Forward}, {"credits", i.Credits}, {"total-due", i.Total},
 	} {
@@ -200,7 +200,7 @@ func parseInvoice(text string, posted bool) (*Invoice, error) {
 	header, i.Entry.Description, _ = strings.Cut(header, " | ")
 	i.Entry.Date, i.Entry.Payee, _ = strings.Cut(header, " ")
 	fields := map[string]*string{
-		"invoice": &i.ID, "document": &i.Document, "reference": &i.Entry.Reference, "hold": &i.Hold,
+		"invoice": &i.ID, "document": &i.Document, "reference": &i.Entry.Memo, "hold": &i.Hold,
 		"source": &i.Entry.Source, "service-month": &i.Month, "invoice-date": &i.Issued,
 		"due-date": &i.Due, "balance-forward": &i.Forward, "credits": &i.Credits, "total-due": &i.Total,
 	}

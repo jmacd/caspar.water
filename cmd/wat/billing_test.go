@@ -11,6 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func billingReceipt(t *testing.T, root string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "receipts"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "receipts", "bill.pdf"), []byte("%PDF-synthetic\n"), 0600))
+}
+
 func TestSpreadCLIApply(t *testing.T) {
 	if _, err := exec.LookPath("hledger"); err != nil {
 		t.Skip("requires hledger")
@@ -186,15 +192,18 @@ ledger_accounts:
     Equity:218.000:Owner  $-120
 
 2021-12-01 Journal | Recognize one month
+    ; receipt: receipts/bill.pdf
     Expense:684.000:Insurance  $10
     Asset:174.001:Prepaid:Insurance  $-10
 
 2021-12-02 Journal | Other activity
+    ; receipt: receipts/bill.pdf
     Asset:174.001:Prepaid:Other  $25
     Expense:684.001:Nonutility  $5
     Equity:218.000:Owner  $-30
 `
 	manual := filepath.Join(dir, "books", "2021", "manual.journal")
+	billingReceipt(t, dir)
 	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	require.NoError(t, os.WriteFile(manual, []byte(journal), 0600))
 	_, err = run("check")
@@ -279,10 +288,12 @@ ledger_accounts:
 	manual := filepath.Join(root, "books", "2021", "manual.journal")
 	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
 	const ledger = `2021-12-07 Journal | Two costs
+    ; receipt: receipts/bill.pdf
     Expense:615.000:Power  $30
     Expense:615.001:Other  $7
     Equity:218.000:Owner  $-37
 `
+	billingReceipt(t, root)
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
 	_, err = run("check")
 	require.NoError(t, err)
@@ -309,7 +320,7 @@ ledger_accounts:
 	require.NoError(t, err)
 	require.Contains(t, out, "No eligible connections")
 	require.Contains(t, strings.Join(strings.Fields(out), " "), "Unbilled (14) $30.00")
-	require.Contains(t, out, "billing-count: 0")
+	require.Contains(t, out, "cutoff: 2021-12-01..2021-12-31 0")
 	after, err := os.ReadFile(declarations)
 	require.NoError(t, err)
 	require.Equal(t, original, after, "read-only review and close do not regenerate the reordered declarations")
@@ -422,7 +433,8 @@ services: []
 	}
 	manual := filepath.Join(root, "books", "2021", "manual.journal")
 	require.NoError(t, os.MkdirAll(filepath.Dir(manual), 0700))
-	const ledger = "2021-12-15 Journal | Power\n    Expense:615.000:Power  $280\n    Equity:218.000:Owner  $-280\n"
+	billingReceipt(t, root)
+	const ledger = "2021-12-15 Journal | Power\n    ; receipt: receipts/bill.pdf\n    Expense:615.000:Power  $280\n    Equity:218.000:Owner  $-280\n"
 	require.NoError(t, os.WriteFile(manual, []byte(ledger), 0600))
 	_, err = run("check")
 	require.NoError(t, err)
@@ -452,7 +464,7 @@ services: []
 	require.NoError(t, err)
 	require.Contains(t, out, "Billed (5)")
 	require.Contains(t, out, "Unbilled (9)")
-	require.Contains(t, out, "billing-count: 4")
+	require.Contains(t, out, "cutoff: 2021-12-01..2021-12-31 4")
 	require.Equal(t, 1, strings.Count(out, "S-0003 (2 shares)"))
 	require.Contains(t, out, "Asset:141.000:Accounts:S-0003  $40.00\n    Income:460.200:Commercial  $-40.00")
 	_, err = run("connection", "edit", "Shop", "--billing-class", "normal")

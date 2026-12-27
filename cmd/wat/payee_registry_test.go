@@ -18,7 +18,7 @@ func TestCheckPrintsAllUndeclaredPayees(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "books", "2021"), 0700))
 	const journal = `2021-03-12 Water supplier | Later
-    ; reference: private-reference
+    ; memo: private-reference
     Bank:131.200:Checking  $-10
     Equity:218.000:Owner  $10
 

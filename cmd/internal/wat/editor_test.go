@@ -149,7 +149,7 @@ func TestEditedAssertionUsesCompleteBooks(t *testing.T) {
 	require.NoError(t, draft.PreviewText(text))
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.NoError(t, books.Check())
+	require.ErrorContains(t, books.Check(), "direct bank expense")
 }
 
 func TestInvalidEditedTextCannotBeSaved(t *testing.T) {

@@ -86,7 +86,7 @@ func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
 
 func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
 	const journal = `2021-03-02 Missing vendor | Later
-    ; bank-description: abcdef1234567890
+    ; memo: private check number
     Expense:615.000:Utility  $8
     Bank:131.200:Checking  $-8
 
@@ -118,7 +118,7 @@ func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
 	require.Contains(t, frame.text, "payees.yaml")
 	require.Contains(t, frame.text, "Another name")
 	require.Contains(t, frame.text, "D hledger error")
-	require.NotContains(t, frame.text, "bank-description")
+	require.NotContains(t, frame.text, "private check number")
 	require.NotContains(t, frame.text, "POWER ONLINE")
 	table := app.GetFocus().(*tview.Table)
 	require.Equal(t, "Missing vendor", table.GetCell(2, 0).Text)
@@ -291,7 +291,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	typeText("check-7")
 	key(tcell.KeyTab, 0)
-	typeText("sources/power.pdf")
+	typeText("receipts/power.pdf")
 	frame = key(tcell.KeyDown, 0)
 	accountX, firstY := frame.x, frame.y
 	typeText("pow")
@@ -353,7 +353,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	key(tcell.KeyTab, 0)
 	frame = key(tcell.KeyTab, 0)
-	require.Equal(t, "Reference", frame.focus)
+	require.Equal(t, "Memo", frame.focus)
 	require.Equal(t, "check-7", frame.value)
 	for range "check-7" {
 		key(tcell.KeyBackspace2, 0)
@@ -366,7 +366,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
 	saved = read(t, books.Config.fixtureManual())
-	require.Contains(t, saved, "; reference: check-8")
+	require.Contains(t, saved, "; memo: check-8")
 	require.Equal(t, 1, strings.Count(saved, "; id:"))
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Review / revise journal")

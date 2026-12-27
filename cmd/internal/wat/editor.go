@@ -19,7 +19,8 @@ func editorHelp(accounts []string) string {
 	lines := []string{
 		"EDITOR CHEATSHEET - temporary, removed before preview and save.",
 		"Edit the transaction ABOVE this cheatsheet; keep its id tag unchanged.",
-		"Use a valid YYYY-MM-DD date. Reference/source tags are optional.",
+		`Use a valid YYYY-MM-DD date. Use one receipt: "receipts/..." per document.`,
+		"Use the date incurred for expenses. Debit the payable when paying the bill.",
 		"Posting syntax: indent the account, then at least two spaces, then $amount.",
 		"Positive amounts are debits; negative amounts are credits. The sum must be zero.",
 		"Example posting (replace the account and amount):",
@@ -201,20 +202,6 @@ func (d *Draft) previewText(text string, requireDetail bool) (err error) {
 	}
 	if err := d.checkStatement(tx); err != nil {
 		return err
-	}
-	if d.revision != nil && d.statement != nil {
-		sources := 0
-		for _, tag := range tx.Tags {
-			if tag[0] == "source" {
-				sources++
-				if tag[1] != d.revision.source {
-					return fmt.Errorf("keep the recorded statement's source tag unchanged")
-				}
-			}
-		}
-		if sources != 1 {
-			return fmt.Errorf("keep exactly one recorded statement source tag")
-		}
 	}
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"

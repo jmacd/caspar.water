@@ -50,7 +50,7 @@ func (b *Books) AccountReport(kind, selector, from, asOf string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return "", err
 	}
 	var record any
@@ -123,7 +123,7 @@ func (b *Books) ServiceStatement(id, from, asOf string) (string, error) {
 	if _, err := time.Parse("2006-01-02", from); err != nil || from > asOf {
 		return "", fmt.Errorf("from must be a valid YYYY-MM-DD date on or before as-of")
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return "", err
 	}
 	account, err := registry.Account(service.Account)
@@ -182,7 +182,7 @@ func (b *Books) ServicePaymentDraft(id string, allocations []string) (*Draft, st
 	if err != nil {
 		return nil, "", err
 	}
-	if err := b.Check(); err != nil {
+	if err := b.checkIntegrity(); err != nil {
 		return nil, "", err
 	}
 	draft, entry, err := b.EditDraft(id)

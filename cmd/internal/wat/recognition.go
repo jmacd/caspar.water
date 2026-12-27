@@ -180,7 +180,7 @@ func (cfg Config) recognitionMethod(tx journalTransaction, r recognitionRule, me
 	if !funded {
 		return "", fmt.Errorf("recognition requires a funding credit for %s", r.asset)
 	}
-	if !bank && transactionTag(tx, "bank-row") != "" {
+	if !bank && bankReceipt(tx.receipts).key() != "" {
 		return "", fmt.Errorf("a statement-linked source requires a credit to a configured bank account")
 	}
 	if method == "accrual" && payable && !r.isPlantTax() {

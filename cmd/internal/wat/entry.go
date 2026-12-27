@@ -17,16 +17,17 @@ type Posting struct {
 }
 
 type Entry struct {
-	Date            string
-	Payee           string
-	Description     string
-	Reference       string
-	Source          string
-	BankRow         string
-	BankDescription string
-	Postings        []Posting
-	comments        []string
-	postingLocks    map[Posting][]string
+	Date         string
+	Payee        string
+	Description  string
+	Memo         string
+	Source       string
+	Approval     string
+	derivedID    bool
+	receipts     []receipt
+	Postings     []Posting
+	comments     []string
+	postingLocks map[Posting][]string
 }
 
 func ParseCents(text string) (int64, error) {
@@ -121,7 +122,7 @@ func (e Entry) render(accounts []string, id string) (string, error) {
 	if _, err := time.Parse("2006-01-02", e.Date); err != nil {
 		return "", fmt.Errorf("date must be a valid YYYY-MM-DD date")
 	}
-	for _, value := range []string{e.Payee, e.Description, e.Reference, e.Source, e.BankRow, e.BankDescription} {
+	for _, value := range []string{e.Payee, e.Description, e.Memo, e.Source, e.Approval} {
 		if !singleLine(value) {
 			return "", fmt.Errorf("transaction fields must not contain control characters")
 		}
@@ -129,8 +130,11 @@ func (e Entry) render(accounts []string, id string) (string, error) {
 	if strings.TrimSpace(e.Payee) == "" || strings.ContainsAny(e.Payee+e.Description, ";|") {
 		return "", fmt.Errorf("payee is required; payee and description cannot contain ';' or '|'")
 	}
-	if strings.Contains(e.Reference+e.Source+e.BankRow+e.BankDescription, ",") {
-		return "", fmt.Errorf("reference and source cannot contain commas")
+	if strings.Contains(e.Memo+e.Source+e.Approval, ",") {
+		return "", fmt.Errorf("memo, approval and receipt cannot contain commas")
+	}
+	if e.Source != "" && !validReceiptPath(e.Source) {
+		return "", fmt.Errorf("enter a path under receipts/ or use F7")
 	}
 	if len(e.Postings) < 2 {
 		return "", fmt.Errorf("at least two postings are required")
@@ -178,14 +182,22 @@ func (e Entry) journalText(id string) string {
 	if strings.TrimSpace(e.Description) != "" {
 		fmt.Fprintf(&text, " | %s", strings.TrimSpace(e.Description))
 	}
-	fmt.Fprintf(&text, "\n    ; id: %s\n", id)
+	text.WriteByte('\n')
+	if id != "" && !e.derivedID {
+		fmt.Fprintf(&text, "    ; id: %s\n", id)
+	}
 	for _, tag := range []struct{ name, value string }{
-		{"reference", e.Reference}, {"source", e.Source},
-		{"bank-row", e.BankRow}, {"bank-description", e.BankDescription},
+		{"memo", e.Memo}, {"approval", e.Approval},
 	} {
 		if tag.value != "" {
 			fmt.Fprintf(&text, "    ; %s: %s\n", tag.name, tag.value)
 		}
+	}
+	if e.Source != "" {
+		fmt.Fprintf(&text, "    ; receipt: %s\n", receipt{path: e.Source})
+	}
+	for _, link := range e.receipts {
+		fmt.Fprintf(&text, "    ; receipt: %s\n", link)
 	}
 	for _, comment := range e.comments {
 		fmt.Fprintf(&text, "    ; %s\n", comment)

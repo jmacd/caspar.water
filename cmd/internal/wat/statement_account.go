@@ -3,11 +3,8 @@ package wat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,7 +12,6 @@ import (
 	"unicode"
 )
 
-const statementAccountSuggestionsFile = "account-suggestions.json"
 const statementAccountCacheVersion = 5
 
 const statementAccountPrompt = `Suggest editable account defaults for the unmatched rows of one bank statement.
@@ -291,9 +287,15 @@ func (b *Books) prepareStatementAccountSuggestions(ctx context.Context, statemen
 	if (!force && statement.accountSuggestionsLoaded) || !b.statementAccountAIConfigured() {
 		return nil
 	}
-	dir := filepath.Dir(filepath.Join(b.Config.root, filepath.FromSlash(statement.Source)))
+	file, err := b.verifiedStatementFile(statement.Source, statement.Hash)
+	if err != nil {
+		return err
+	}
+	if file.RowsHash != statementRowsHash(statement.Rows) {
+		return fmt.Errorf("statement rows changed; reopen %s", statement.Source)
+	}
 	if !force {
-		if err := loadStatementAccountSuggestions(statement, dir); err != nil {
+		if err := loadStatementAccountSuggestions(statement, file.AccountSuggestions); err != nil {
 			return err
 		}
 		if statement.accountSuggestionsLoaded {
@@ -342,7 +344,9 @@ func (b *Books) prepareStatementAccountSuggestions(ctx context.Context, statemen
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := publishStatementCache(dir, statementAccountSuggestionsFile, append(data, '\n')); err != nil {
+	next := *file
+	next.AccountSuggestions = data
+	if err := b.updateStatementFile(file, &next); err != nil {
 		return err
 	}
 	applyStatementAccountSuggestions(statement, cache.Suggestions)
@@ -367,15 +371,11 @@ func applyStatementAccountSuggestions(statement *Statement, suggestions []statem
 	statement.accountSuggestionsLoaded = true
 }
 
-func loadStatementAccountSuggestions(statement *Statement, dir string) error {
-	state, err := readNonsymlinkFileState(filepath.Join(dir, statementAccountSuggestionsFile), "statement account suggestions")
-	if errors.Is(err, os.ErrNotExist) {
+func loadStatementAccountSuggestions(statement *Statement, data []byte) error {
+	if data == nil {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(state.data)))
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
 	var cache statementAccountCache
 	if err := decoder.Decode(&cache); err != nil {

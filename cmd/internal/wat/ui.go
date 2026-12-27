@@ -147,7 +147,7 @@ func (ui *terminal) menu() {
 	list.AddItem("Bank statements", "Extract one pending inbox PDF or reopen a statement", '1', ui.bankStatements).
 		AddItem("Review / revise journal", "Browse entries; revise entries in the working journal", '2', ui.journalEntries).
 		AddItem("Reports", "Trial balance, balance sheet, income statement", '3', ui.reports).
-		AddItem("Check books", "Run hledger strict/payee validation and CPUC account-mapping checks", '4', ui.checkBooks).
+		AddItem("Check books", "Validate accounts, accruals, settlements and receipt links", '4', ui.checkBooks).
 		AddItem("Record a transaction", "Balanced postings with a live balance", '5', ui.entry).
 		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
 		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).

@@ -25,7 +25,7 @@ const statementJSON = `{
 func statementFixture(t *testing.T) (*Books, *Statement, string) {
 	t.Helper()
 	books, root := fixture(t, "")
-	pdf, extraction := filepath.Join(root, "statement.pdf"), filepath.Join(root, "extraction.json")
+	pdf, extraction := filepath.Join(root, "receipts", "statement.pdf"), filepath.Join(root, "extraction.json")
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nsynthetic source for cache tests\n"), 0600))
 	require.NoError(t, os.WriteFile(extraction, []byte(statementJSON), 0600))
 	s, err := books.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
@@ -33,8 +33,26 @@ func statementFixture(t *testing.T) (*Books, *Statement, string) {
 	return books, s, pdf
 }
 
+func testStatementFile(t *testing.T, b *Books, s *Statement) *statementFile {
+	t.Helper()
+	file, err := b.readStatementFile(s.Source)
+	require.NoError(t, err)
+	return file
+}
+
+func replaceTestExtraction(t *testing.T, b *Books, s *Statement, extraction string) {
+	t.Helper()
+	file := testStatementFile(t, b, s)
+	file.Extraction = []byte(extraction)
+	file.RowsHash = statementRowsHash(s.Rows)
+	require.NoError(t, writePrivateJSON(b.statementPath(s.Source), file))
+}
+
 func TestStatementCacheAndValidation(t *testing.T) {
 	books, s, pdf := statementFixture(t)
+	require.Equal(t, "receipts/statement.pdf", s.Source)
+	require.FileExists(t, pdf+"-extract.json")
+	require.NoDirExists(t, filepath.Join(books.Config.root, "sources"))
 	require.Len(t, s.Rows, 3)
 	require.Equal(t, &StatementPeriod{Start: "2021-04-01", End: "2021-05-31"}, s.Period)
 	require.Equal(t, int64(-1234), s.Rows[1].Cents)
@@ -52,13 +70,33 @@ func TestStatementCacheAndValidation(t *testing.T) {
 		{`"POWER CO"`, `"POWER; CO"`, "description"},
 	} {
 		t.Run(test.message+test.replacement, func(t *testing.T) {
-			_, err := books.decodeStatement([]byte(strings.ReplaceAll(statementJSON, test.old, test.replacement)), s.Hash, filepath.Dir(filepath.Join(books.Config.root, s.Source)))
+			_, err := books.decodeStatement([]byte(strings.ReplaceAll(statementJSON, test.old, test.replacement)), s.Hash, s.Source)
 			require.ErrorContains(t, err, test.message)
 		})
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(books.Config.root, s.Source), []byte("%PDF-changed"), 0600))
 	_, err = books.LoadStatement(pdf, StatementOptions{}, nil)
 	require.ErrorContains(t, err, "fingerprint")
+	_, err = books.cachedStatement(s.Hash)
+	require.ErrorContains(t, err, "fingerprint")
+}
+
+func TestStatementReceiptProtectsOriginalDescription(t *testing.T) {
+	b, s, _ := statementFixture(t)
+	draft, entry, err := b.StatementDraft(s, 1)
+	require.NoError(t, err)
+	entry.Payee = "Electric company"
+	entry.Postings[1].Account = "Expense:615.000:Utility"
+	_, err = draft.Preview(entry)
+	require.NoError(t, err)
+	path := b.statementPath(s.Source)
+	replaced := strings.Replace(read(t, path), "POWER CO", "CHANGED", 1)
+	require.NoError(t, os.WriteFile(path, []byte(replaced), 0600))
+	_, err = b.cachedStatement(s.Hash)
+	require.ErrorContains(t, err, "extracted statement rows changed")
+	_, err = draft.Save()
+	require.ErrorContains(t, err, "extracted statement rows changed")
+	require.Empty(t, read(t, draft.target))
 }
 
 func TestStatementAzureUnauthorizedOffersFreshSignIn(t *testing.T) {
@@ -118,7 +156,6 @@ echo recovered
 
 func TestStatementCanCrossCalendarYearBoundary(t *testing.T) {
 	books, statement, _ := statementFixture(t)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
 	crossYear := strings.NewReplacer(
 		`"start":"2021-04-01"`, `"start":"2021-12-01"`,
 		`"end":"2021-05-31"`, `"end":"2022-01-31"`,
@@ -126,7 +163,7 @@ func TestStatementCanCrossCalendarYearBoundary(t *testing.T) {
 		`"booking_date":"2021-04-05"`, `"booking_date":"2021-12-05"`,
 		`"booking_date":"2021-05-05"`, `"booking_date":"2022-01-05"`,
 	).Replace(statementJSON)
-	decoded, err := books.decodeStatement([]byte(crossYear), statement.Hash, dir)
+	decoded, err := books.decodeStatement([]byte(crossYear), statement.Hash, statement.Source)
 	require.NoError(t, err)
 	require.Equal(t, "2021-12-01", decoded.Period.Start)
 	require.Equal(t, "2022-01-05", decoded.Rows[2].Date)
@@ -135,11 +172,10 @@ func TestStatementCanCrossCalendarYearBoundary(t *testing.T) {
 
 func TestStatementIgnoresZeroAmountBalanceMarkers(t *testing.T) {
 	books, statement, _ := statementFixture(t)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
 	withMarker := strings.Replace(statementJSON, `"transactions":[`, `"transactions":[
   {"booking_date":"2021-04-01","description":"BEGINNING BALANCE","currency":"","amount":"0.00","account_id":"Checking"},`, 1)
 
-	decoded, err := books.decodeStatement([]byte(withMarker), statement.Hash, dir)
+	decoded, err := books.decodeStatement([]byte(withMarker), statement.Hash, statement.Source)
 	require.NoError(t, err)
 	require.Equal(t, statement.Rows, decoded.Rows, "a zero marker must not shift or create postable rows")
 	require.Contains(t, decoded.Warnings, "Ignored 1 zero-amount statement row; no ledger posting is required.")
@@ -150,7 +186,7 @@ func TestStatementAccountIdentifierRoutesToUniqueBankJournal(t *testing.T) {
 	declareTestPayees(t, books, "Power company")
 	savings := addBankAccount(t, books, "Bank:131.200:Savings")
 	extraction := strings.ReplaceAll(statementJSON, `"account_id":"Checking"`, `"account_id":"0000-Savings"`)
-	pdf := filepath.Join(root, "savings.pdf")
+	pdf := filepath.Join(root, "receipts", "savings.pdf")
 	jsonPath := filepath.Join(root, "savings.json")
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nsavings\n"), 0600))
 	require.NoError(t, os.WriteFile(jsonPath, []byte(extraction), 0600))
@@ -158,8 +194,11 @@ func TestStatementAccountIdentifierRoutesToUniqueBankJournal(t *testing.T) {
 	statement, err := books.LoadStatement(pdf, StatementOptions{Extraction: jsonPath}, nil)
 	require.NoError(t, err)
 	require.Equal(t, savings.Account, statement.BankAccount)
-	cache := read(t, filepath.Join(filepath.Dir(filepath.Join(root, statement.Source)), "extracted.json"))
-	require.Contains(t, cache, `"wat_bank_account":"Bank:131.200:Savings"`)
+	var extractionData struct {
+		Bank string `json:"wat_bank_account"`
+	}
+	require.NoError(t, json.Unmarshal(testStatementFile(t, books, statement).Extraction, &extractionData))
+	require.Equal(t, savings.Account, extractionData.Bank)
 
 	draft, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
@@ -176,7 +215,6 @@ func TestStatementAccountIdentifierRoutesToUniqueBankJournal(t *testing.T) {
 
 func TestStatementPeriodValidation(t *testing.T) {
 	books, statement, _ := statementFixture(t)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
 	for _, test := range []struct{ old, replacement, message string }{
 		{`"start":"2021-04-01"`, `"start":"2021-04-31"`, "valid YYYY-MM-DD"},
 		{`"end":"2021-05-31"`, `"end":"2021-05-32"`, "valid YYYY-MM-DD"},
@@ -185,12 +223,12 @@ func TestStatementPeriodValidation(t *testing.T) {
 		{`"end":"2021-05-31"`, `"end":"2021-05-04"`, "row 3 is outside"},
 	} {
 		t.Run(test.replacement, func(t *testing.T) {
-			_, err := books.decodeStatement([]byte(strings.Replace(statementJSON, test.old, test.replacement, 1)), statement.Hash, dir)
+			_, err := books.decodeStatement([]byte(strings.Replace(statementJSON, test.old, test.replacement, 1)), statement.Hash, statement.Source)
 			require.ErrorContains(t, err, test.message)
 		})
 	}
 	legacy := strings.Replace(statementJSON, ` "wat_statement_period":{"start":"2021-04-01","end":"2021-05-31"},`, "", 1)
-	decoded, err := books.decodeStatement([]byte(legacy), statement.Hash, dir)
+	decoded, err := books.decodeStatement([]byte(legacy), statement.Hash, statement.Source)
 	require.NoError(t, err)
 	require.Nil(t, decoded.Period, "do not infer statement dates from transactions")
 	require.Equal(t, statement.Rows, decoded.Rows)
@@ -199,27 +237,30 @@ func TestStatementPeriodValidation(t *testing.T) {
 	}
 }
 
-func TestCachedStatementsResumeWithoutInputFiles(t *testing.T) {
+func TestCachedStatementsResumeWithOriginalReceipts(t *testing.T) {
 	books, first, pdf := statementFixture(t)
 	root := books.Config.root
-	laterPDF := filepath.Join(root, "later.pdf")
+	laterPDF := filepath.Join(root, "receipts", "later.pdf")
 	laterExtraction := filepath.Join(root, "later.json")
 	require.NoError(t, os.WriteFile(laterPDF, []byte("%PDF-1.7\nlater synthetic statement\n"), 0600))
 	laterJSON := strings.ReplaceAll(strings.ReplaceAll(statementJSON, "2021-04-", "2021-11-"), "2021-05-", "2021-12-")
 	require.NoError(t, os.WriteFile(laterExtraction, []byte(laterJSON), 0600))
 	later, err := books.LoadStatement(laterPDF, StatementOptions{Extraction: laterExtraction}, nil)
 	require.NoError(t, err)
-	for _, path := range []string{pdf, filepath.Join(root, "extraction.json"), laterPDF, laterExtraction} {
+	for _, path := range []string{filepath.Join(root, "extraction.json"), laterExtraction} {
 		require.NoError(t, os.Remove(path))
 	}
 	books.Config.Statement = StatementConfig{Python: "missing-python", APIBase: "http://invalid.test", Model: "ollama/unused"}
-	cacheRoot := filepath.Join(books.Config.Sources, "statements")
+	cacheRoot := filepath.Join(root, "receipts")
 	require.NoError(t, os.Mkdir(filepath.Join(cacheRoot, ".extract-unfinished"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(cacheRoot, "notes.txt"), []byte("not a statement"), 0600))
 	statements, err := books.CachedStatements()
 	require.NoError(t, err)
 	require.Equal(t, []*Statement{first, later}, statements, "sort by extracted activity dates, not PDF fingerprints")
 	require.Empty(t, read(t, books.Config.fixtureManual()), "browsing must not post anything")
+	require.NoError(t, os.Remove(pdf))
+	_, err = books.CachedStatements()
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestCachedStatementsEmptyWorkspace(t *testing.T) {
@@ -227,15 +268,12 @@ func TestCachedStatementsEmptyWorkspace(t *testing.T) {
 	statements, err := books.CachedStatements()
 	require.NoError(t, err)
 	require.Empty(t, statements)
-	info, err := os.Stat(books.Config.Sources)
-	require.NoError(t, err)
-	require.True(t, info.IsDir())
-	_, err = os.Lstat(filepath.Join(books.Config.Sources, "statements"))
-	require.True(t, os.IsNotExist(err), "browsing must not create the statement cache directory")
-	require.NoError(t, os.MkdirAll(filepath.Join(books.Config.Sources, "statements"), 0700))
+	require.NoDirExists(t, filepath.Join(books.Config.root, "sources"))
+	require.NoError(t, os.Rename(filepath.Join(books.Config.root, "receipts"), filepath.Join(books.Config.root, "offline-receipts")))
 	statements, err = books.CachedStatements()
 	require.NoError(t, err)
 	require.Empty(t, statements)
+	require.NoDirExists(t, filepath.Join(books.Config.root, "receipts"))
 }
 
 func TestCachedStatementsRejectInvalidCache(t *testing.T) {
@@ -243,38 +281,36 @@ func TestCachedStatementsRejectInvalidCache(t *testing.T) {
 		name, message string
 		change        func(*testing.T, *Books, string)
 	}{
-		{"changed PDF", "fingerprint", func(t *testing.T, _ *Books, dir string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "original.pdf"), []byte("%PDF-changed"), 0600))
+		{"changed PDF", "fingerprint", func(t *testing.T, b *Books, dir string) {
+			require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "statement.pdf"), []byte("%PDF-changed"), 0600))
 		}},
-		{"missing extraction", "cache is incomplete", func(t *testing.T, _ *Books, dir string) {
-			require.NoError(t, os.Remove(filepath.Join(dir, "extracted.json")))
+		{"missing extraction", "cache is incomplete", func(t *testing.T, _ *Books, path string) {
+			var file statementFile
+			require.NoError(t, decodeJSONFile(path, &file))
+			file.Extraction = nil
+			require.NoError(t, writePrivateJSON(path, &file))
 		}},
-		{"invalid extraction", "decode statement", func(t *testing.T, _ *Books, dir string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "extracted.json"), []byte("{"), 0600))
+		{"invalid extraction", "read statement extraction", func(t *testing.T, _ *Books, path string) {
+			require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
 		}},
-		{"linked PDF", "nonregular files", func(t *testing.T, _ *Books, dir string) {
-			path := filepath.Join(dir, "original.pdf")
+		{"linked PDF", "nonsymlink", func(t *testing.T, b *Books, dir string) {
+			path := filepath.Join(b.Config.root, "receipts", "statement.pdf")
 			require.NoError(t, os.Rename(path, path+".saved"))
 			require.NoError(t, os.Symlink(path+".saved", path))
 		}},
-		{"linked check payee cache", "not a regular file", func(t *testing.T, _ *Books, dir string) {
-			target := filepath.Join(dir, "check-payees.saved")
-			require.NoError(t, os.WriteFile(target, []byte("{}"), 0600))
-			require.NoError(t, os.Symlink(target, filepath.Join(dir, statementCheckPayeesFile)))
-		}},
-		{"linked cache directory", "not a regular directory", func(t *testing.T, _ *Books, dir string) {
-			require.NoError(t, os.Rename(dir, dir+".saved"))
-			require.NoError(t, os.Symlink(dir+".saved", dir))
+		{"linked extraction", "not a regular file", func(t *testing.T, _ *Books, path string) {
+			require.NoError(t, os.Rename(path, path+".saved"))
+			require.NoError(t, os.Symlink(path+".saved", path))
 		}},
 		{"linked source directory", "not a regular directory", func(t *testing.T, books *Books, _ string) {
-			require.NoError(t, os.Rename(books.Config.Sources, books.Config.Sources+".saved"))
-			require.NoError(t, os.Symlink(books.Config.Sources+".saved", books.Config.Sources))
+			dir := filepath.Join(books.Config.root, "receipts")
+			require.NoError(t, os.Rename(dir, dir+".saved"))
+			require.NoError(t, os.Symlink(dir+".saved", dir))
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			books, statement, _ := statementFixture(t)
-			dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
-			test.change(t, books, dir)
+			test.change(t, books, books.statementPath(statement.Source))
 			_, err := books.CachedStatements()
 			require.ErrorContains(t, err, test.message)
 			require.Empty(t, read(t, books.Config.fixtureManual()))
@@ -299,8 +335,8 @@ func TestStatementRecordingLearningAndProvenance(t *testing.T) {
 		strings.ReplaceAll(text, "12.34", "13.34"),
 		strings.Replace(text, "2021-04-05", "2021-04-06", 1),
 		strings.Replace(text, "Bank:131.200:Checking", "Equity:218.000:Owner", 1),
-		strings.Replace(text, "bank-row:", "missing-row:", 1),
-		strings.Replace(text, "bank-description:", "missing-description:", 1),
+		strings.Replace(text, "row=2", "row=1", 1),
+		strings.Replace(text, "receipt:", "missing-receipt:", 1),
 	} {
 		require.Error(t, draft.PreviewText(mutated), mutated)
 		require.Empty(t, draft.text)
@@ -391,7 +427,7 @@ func TestChangedRecordedRowReportsExpectedAndActualDate(t *testing.T) {
 func TestStatementParserInvocation(t *testing.T) {
 	books, _, _ := statementFixture(t)
 	root := books.Config.root
-	pdf := filepath.Join(root, "another.pdf")
+	pdf := filepath.Join(root, "receipts", "another.pdf")
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nanother synthetic source\n"), 0600))
 	fake := filepath.Join(root, "parser")
 	// A synthetic subprocess stands in for Python; tests never send bank data.
@@ -416,7 +452,7 @@ payee Journal
 	_, _, err := books.AddPayeeAlias("Feiner Fixings", "FIXINGS WEB")
 	require.NoError(t, err)
 	pdfBytes := []byte("%PDF-1.7\nsynthetic check statement\n")
-	pdf := filepath.Join(root, "checks.pdf")
+	pdf := filepath.Join(root, "receipts", "checks.pdf")
 	require.NoError(t, os.WriteFile(pdf, pdfBytes, 0600))
 	extraction := strings.Replace(
 		statementJSON,
@@ -492,8 +528,7 @@ fi
 	require.Equal(t, []string{"Electric company", "Feiner Fixings"}, request.DeclaredPayees)
 	require.Equal(t, declaredAccounts, request.DeclaredAccounts)
 	require.Equal(t, transactionPrompts, request.TransactionPrompts)
-	cache := filepath.Join(root, filepath.Dir(statement.Source), statementCheckPayeesFile)
-	require.FileExists(t, cache)
+	require.NotEmpty(t, testStatementFile(t, books, statement).CheckPayees)
 
 	_, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
@@ -545,7 +580,7 @@ fi
 func TestEnsureStatementCheckPayeesEnrichesOlderCache(t *testing.T) {
 	books, root := fixture(t, "")
 	pdfBytes := []byte("%PDF-1.7\nolder cached check statement\n")
-	pdf := filepath.Join(root, "older-checks.pdf")
+	pdf := filepath.Join(root, "receipts", "older-checks.pdf")
 	extractionPath := filepath.Join(root, "older-check-extraction.json")
 	require.NoError(t, os.WriteFile(pdf, pdfBytes, 0600))
 	require.NoError(t, os.WriteFile(extractionPath, []byte(strings.Replace(
@@ -557,15 +592,16 @@ func TestEnsureStatementCheckPayeesEnrichesOlderCache(t *testing.T) {
 	statement, err := books.LoadStatement(pdf, StatementOptions{Extraction: extractionPath}, nil)
 	require.NoError(t, err)
 	require.False(t, statement.checkPayeesLoaded)
-	cacheDir := filepath.Join(root, filepath.Dir(statement.Source))
-	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, statementCheckPayeesFile), []byte(`{
- "statement_hash":"`+statement.Hash+`",
+	file := testStatementFile(t, books, statement)
+	file.CheckPayees = []byte(`{
+ "statement_hash":"` + statement.Hash + `",
  "model":"azure/gpt-5-mini-statements",
  "created_at":"2025-01-02T03:04:05Z",
  "version":1,
  "candidates":[],
  "payees":[]
-}`), 0600))
+}`)
+	require.NoError(t, writePrivateJSON(books.statementPath(statement.Source), file))
 	statement, err = books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	require.False(t, statement.checkPayeesLoaded, "an older empty sidecar must be retried automatically")
@@ -603,7 +639,7 @@ func TestEnsureStatementCheckPayeesEnrichesOlderCache(t *testing.T) {
 	require.NoError(t, books.EnsureStatementCheckPayees(statement, nil))
 	require.True(t, statement.checkPayeesLoaded)
 	require.Equal(t, "Feiner Fixings", statement.checkPayees[1].Payee)
-	require.FileExists(t, filepath.Join(cacheDir, statementCheckPayeesFile))
+	require.NotEmpty(t, testStatementFile(t, books, statement).CheckPayees)
 }
 
 func TestStatementPreservesVerifiedRowsWhenCheckReaderFails(t *testing.T) {
@@ -615,11 +651,10 @@ func TestStatementPreservesVerifiedRowsWhenCheckReaderFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b, root := fixture(t, "")
 			content := []byte("%PDF-1.7\nsynthetic checks\n")
-			pdf := filepath.Join(root, "checks.pdf")
+			pdf := filepath.Join(root, "receipts", "checks.pdf")
 			require.NoError(t, os.WriteFile(pdf, content, 0600))
 			if pending {
-				_, err := b.importPendingStatement(pdf, "checks.pdf")
-				require.NoError(t, err)
+				require.NoError(t, b.ImportStatementInbox(filepath.Dir(pdf), nil))
 			}
 			extraction := filepath.Join(root, "rows.json")
 			require.NoError(t, os.WriteFile(extraction, []byte(strings.Replace(statementJSON, "POWER CO", "CHECK 123", 1)), 0600))
@@ -638,7 +673,7 @@ func TestStatementPreservesVerifiedRowsWhenCheckReaderFails(t *testing.T) {
 			require.Len(t, statement.Rows, 3)
 			require.Equal(t, int64(-1234), statement.Rows[1].Cents)
 			require.False(t, statement.checkPayeesLoaded)
-			require.NoFileExists(t, filepath.Join(root, filepath.Dir(statement.Source), statementCheckPayeesFile))
+			require.Empty(t, testStatementFile(t, b, statement).CheckPayees)
 			require.Empty(t, read(t, b.Config.fixtureManual()))
 		})
 	}
@@ -772,7 +807,6 @@ func TestStatementCheckRowDetection(t *testing.T) {
 
 func TestStatementReferencesFromExtractionAndCheckDescriptions(t *testing.T) {
 	books, statement, _ := statementFixture(t)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
 	for _, test := range []struct {
 		description, reference, amount, want string
 	}{
@@ -803,17 +837,17 @@ func TestStatementReferencesFromExtractionAndCheckDescriptions(t *testing.T) {
 			}
 			encoded, err := json.Marshal(data)
 			require.NoError(t, err)
-			decoded, err := books.decodeStatement(encoded, statement.Hash, dir)
+			decoded, err := books.decodeStatement(encoded, statement.Hash, statement.Source)
 			require.NoError(t, err)
 			_, entry, err := books.StatementDraft(decoded, 1)
 			require.NoError(t, err)
-			require.Equal(t, test.want, entry.Reference)
-			require.Equal(t, descriptionKey(test.description), entry.BankDescription, "reference defaults must not alter provenance")
+			require.Equal(t, test.want, entry.Memo)
+			require.Equal(t, statement.key(1), bankReceipt(entry.receipts).key(), "memo defaults must not alter provenance")
 			require.Equal(t, test.description, decoded.Rows[1].Description)
 		})
 	}
 	invalid := strings.Replace(statementJSON, `"description":"POWER CO"`, `"reference":"bad,ref","description":"POWER CO"`, 1)
-	_, err := books.decodeStatement([]byte(invalid), statement.Hash, dir)
+	_, err := books.decodeStatement([]byte(invalid), statement.Hash, statement.Source)
 	require.ErrorContains(t, err, "reference")
 	require.Empty(t, read(t, bankJournal(t, books, statement.BankAccount)))
 }
@@ -821,7 +855,7 @@ func TestStatementReferencesFromExtractionAndCheckDescriptions(t *testing.T) {
 func TestStatementParserRuntimeOverride(t *testing.T) {
 	books, _, _ := statementFixture(t)
 	root := books.Config.root
-	pdf := filepath.Join(root, "runtime-override.pdf")
+	pdf := filepath.Join(root, "receipts", "runtime-override.pdf")
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nruntime override source\n"), 0600))
 	fake := filepath.Join(root, "runtime-parser")
 	require.NoError(t, os.WriteFile(fake, []byte("#!/bin/sh\ncat '"+filepath.Join(root, "extraction.json")+"'\n"), 0700))
@@ -838,12 +872,12 @@ func TestStatementParserRuntimeOverride(t *testing.T) {
 	require.Equal(t, books.Config.Statement.Python, filepath.Join(root, "missing-python"), "runtime override must not rewrite accounting configuration")
 }
 
-func TestStatementInboxCopiesRegularPDFsIntoPendingCache(t *testing.T) {
+func TestStatementInboxDefersJSONUntilExtraction(t *testing.T) {
 	books, root := fixture(t, "")
 	extraction := filepath.Join(root, "inbox-extraction.json")
 	require.NoError(t, os.WriteFile(extraction, []byte(statementJSON), 0600))
 
-	inbox := filepath.Join(root, "inbox")
+	inbox := filepath.Join(root, "receipts", "bank statements")
 	require.NoError(t, os.Mkdir(inbox, 0700))
 	firstBytes := []byte("%PDF-1.7\nfirst inbox statement\n")
 	secondBytes := []byte("%PDF-1.7\nsecond inbox statement\n")
@@ -858,31 +892,53 @@ func TestStatementInboxCopiesRegularPDFsIntoPendingCache(t *testing.T) {
 	require.Contains(t, progress.String(), "02-second.PDF")
 	pending, err := books.PendingStatements()
 	require.NoError(t, err)
-	require.Len(t, pending, 2, "identical PDF content must share one stable pending cache")
+	require.Len(t, pending, 2, "identical PDFs appear only once")
 	require.Equal(t, "01-first.pdf", pending[0].Name)
 	statements, err := books.CachedStatements()
 	require.NoError(t, err)
-	require.Empty(t, statements, "copying inbox files must not run statement extraction")
+	require.Empty(t, statements, "scanning the inbox must not run statement extraction")
 	for _, statement := range pending {
+		require.Equal(t, "receipts/bank statements/"+statement.Name, statement.Source)
+		require.NoFileExists(t, filepath.Join(inbox, statement.Name+"-extract.json"))
 		cached, err := os.ReadFile(filepath.Join(books.Config.root, statement.Source))
 		require.NoError(t, err)
 		require.Contains(t, []string{string(firstBytes), string(secondBytes)}, string(cached))
 	}
 
-	require.NoError(t, os.RemoveAll(inbox))
-	pending, err = books.PendingStatements()
+	reopened, err := Open(books.Config)
 	require.NoError(t, err)
-	require.Len(t, pending, 2, "pending statements must not depend on the host inbox")
+	require.NoError(t, reopened.ImportStatementInbox(inbox, nil))
+	again, err := reopened.PendingStatements()
+	require.NoError(t, err)
+	require.Equal(t, pending, again)
+	books = reopened
+	bad := filepath.Join(root, "bad.json")
+	require.NoError(t, os.WriteFile(bad, []byte("{}"), 0600))
+	_, err = books.ExtractPendingStatement(pending[0].Hash, StatementOptions{Extraction: bad}, nil)
+	require.ErrorContains(t, err, "statement must contain transactions")
+	require.NoFileExists(t, filepath.Join(inbox, pending[0].Name+"-extract.json"))
 
 	extracted, err := books.ExtractPendingStatement(pending[0].Hash, StatementOptions{Extraction: extraction}, nil)
 	require.NoError(t, err)
 	require.Equal(t, pending[0].Hash, extracted.Hash)
+	require.Equal(t, pending[0].Source, extracted.Source)
+	require.FileExists(t, filepath.Join(inbox, pending[0].Name+"-extract.json"))
+	require.NoFileExists(t, filepath.Join(inbox, pending[1].Name+"-extract.json"))
+	require.NoFileExists(t, filepath.Join(inbox, "duplicate.pdf-extract.json"))
+	resumed, err := books.ExtractPendingStatement(pending[0].Hash, StatementOptions{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, extracted, resumed, "a stale pending selection reuses the verified extraction")
 	pending, err = books.PendingStatements()
 	require.NoError(t, err)
 	require.Len(t, pending, 1, "extracting one statement must leave the other statement pending")
 	statements, err = books.CachedStatements()
 	require.NoError(t, err)
 	require.Len(t, statements, 1)
+	paths, err := books.receiptPaths()
+	require.NoError(t, err)
+	require.Contains(t, paths, extracted.Source)
+	require.NotContains(t, paths, extracted.Source+"-extract.json")
+	require.NoDirExists(t, filepath.Join(root, "sources"))
 }
 
 func TestStatementInboxRejectsSymlinksAndNonregularPDFs(t *testing.T) {
@@ -904,21 +960,49 @@ func TestStatementInboxRejectsSymlinksAndNonregularPDFs(t *testing.T) {
 	require.Empty(t, read(t, books.Config.fixtureManual()))
 }
 
-func TestStatementCacheRejectsSymlinksAndPartialData(t *testing.T) {
+func TestStatementSidecarRejectsPartialData(t *testing.T) {
 	books, s, pdf := statementFixture(t)
-	cache := filepath.Dir(filepath.Join(books.Config.root, s.Source))
-	require.NoError(t, os.Remove(filepath.Join(cache, "extracted.json")))
+	file := testStatementFile(t, books, s)
+	file.Extraction = nil
+	require.NoError(t, writePrivateJSON(pdf+"-extract.json", file))
 	_, err := books.LoadStatement(pdf, StatementOptions{}, nil)
 	require.ErrorContains(t, err, "cache is incomplete")
-	outside := t.TempDir()
-	linked := filepath.Join(books.Config.root, "linked")
-	require.NoError(t, os.Symlink(outside, linked))
-	books.Config.Sources = linked
-	_, err = books.LoadStatement(pdf, StatementOptions{}, nil)
-	require.ErrorContains(t, err, "not a regular directory")
-	files, err := os.ReadDir(outside)
+}
+
+func TestStatementSidecarFreshStart(t *testing.T) {
+	books, root := fixture(t, "")
+	inbox := filepath.Join(root, "receipts", "bank-example-1234")
+	require.NoError(t, os.Mkdir(inbox, 0700))
+	pdf := filepath.Join(inbox, "November 2021.pdf")
+	content := []byte("%PDF-synthetic statement")
+	require.NoError(t, os.WriteFile(pdf, content, 0600))
+	old := filepath.Join(root, "sources", "statements", statementHash(content))
+	require.NoError(t, os.MkdirAll(old, 0700))
+	link := filepath.Join(old, "source.json")
+	const legacy = `{"name":"November 2021.pdf"}`
+	require.NoError(t, os.WriteFile(link, []byte(legacy), 0600))
+	require.NoError(t, books.ImportStatementInbox(inbox, nil))
+	require.NoFileExists(t, pdf+"-extract.json")
+	extraction := filepath.Join(root, "rows.json")
+	require.NoError(t, os.WriteFile(extraction, []byte("{}"), 0600))
+	_, err := books.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
+	require.ErrorContains(t, err, "statement must contain transactions")
+	require.NoFileExists(t, pdf+"-extract.json")
+	require.NoError(t, os.WriteFile(extraction, []byte(statementJSON), 0600))
+	s, err := books.LoadStatement(pdf, StatementOptions{Extraction: extraction}, nil)
 	require.NoError(t, err)
-	require.Empty(t, files)
+	require.Equal(t, "receipts/bank-example-1234/November 2021.pdf", s.Source)
+	require.Equal(t, legacy, read(t, link))
+	require.Equal(t, string(content), read(t, pdf))
+	files, err := os.ReadDir(inbox)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.FileExists(t, pdf+"-extract.json")
+	reopened, err := Open(books.Config)
+	require.NoError(t, err)
+	again, err := reopened.CachedStatements()
+	require.NoError(t, err)
+	require.Equal(t, []*Statement{s}, again)
 }
 
 func TestBankAmountExactQuantities(t *testing.T) {

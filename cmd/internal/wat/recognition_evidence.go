@@ -254,7 +254,7 @@ func (b *Books) validateReadableRecords(txs []journalTransaction, strictBilling 
 		return err
 	}
 	if strictBilling {
-		warn, err := priorBillingWarnings(txs, readableEvidenceVersion)
+		warn, err := priorBillingWarnings(txs, b.Config.EvidenceVersion)
 		if err != nil {
 			return err
 		}

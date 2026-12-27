@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +23,6 @@ type JournalEntry struct {
 
 type entryRevision struct {
 	start, end int
-	source     string
 }
 
 func transactionID(tx journalTransaction) (string, error) {
@@ -117,10 +115,11 @@ func (b *Books) JournalEntries() ([]JournalEntry, error) {
 			bankValues = true
 		}
 		id, idErr := transactionID(tx)
+		links := slices.Concat(tagValues(tx.Tags, "receipt"), tagValues(tx.Tags, "memo"), tagValues(tx.Tags, "approval"))
 		entry := JournalEntry{
 			ID: id, Date: tx.Date, Description: b.canonicalDescription(tx.Description),
 			OriginalDescription: tx.Description,
-			searchText:          strings.ToLower(tx.Date+" "+id+" ") + b.payeeSearchText(tx.Description),
+			searchText:          strings.ToLower(tx.Date+" "+id+" "+strings.Join(links, " ")+" ") + b.payeeSearchText(tx.Description),
 			BankAccount:         bankAccount, BankChange: bankChange, BankBalance: bankBalance, BankValues: bankValues,
 		}
 		switch {
@@ -173,7 +172,7 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		return unsupported()
 	}
 	payee, description, _ := strings.Cut(tx.Description, "|")
-	entry := Entry{Date: tx.Date, Payee: strings.TrimSpace(payee), Description: strings.TrimSpace(description)}
+	entry := Entry{Date: tx.Date, Payee: strings.TrimSpace(payee), Description: strings.TrimSpace(description), receipts: slices.Clone(tx.receipts)}
 	id, err := transactionID(tx)
 	if err != nil {
 		return Entry{}, err
@@ -183,14 +182,10 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 	for _, tag := range tx.Tags {
 		switch tag[0] {
 		case "id":
-		case "reference":
-			entry.Reference = tag[1]
-		case "source":
-			entry.Source = tag[1]
-		case "bank-row":
-			entry.BankRow = tag[1]
-		case "bank-description":
-			entry.BankDescription = tag[1]
+		case "memo":
+			entry.Memo = tag[1]
+		case "approval":
+			entry.Approval = tag[1]
 		default:
 			continue
 		}
@@ -207,7 +202,9 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		}
 		name, value, ok := strings.Cut(line, ":")
 		expected, known := values[strings.TrimSpace(name)]
-		if ok && known {
+		if ok && strings.TrimSpace(name) == "receipt" {
+			commentTags["receipt"]++
+		} else if ok && known {
 			if strings.TrimSpace(value) != expected {
 				return unsupported()
 			}
@@ -215,6 +212,9 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		} else {
 			entry.comments = append(entry.comments, line)
 		}
+	}
+	if commentTags["receipt"] != len(tx.receipts) {
+		return unsupported()
 	}
 	for name, count := range counts {
 		if commentTags[name] != count {
@@ -341,14 +341,10 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 		return nil, Entry{}, err
 	}
 	draft.id = id
-	draft.revision = &entryRevision{start: start, end: end, source: entry.Source}
-	if entry.BankRow != "" {
-		hash, number, ok := strings.Cut(entry.BankRow, "/")
-		index, err := strconv.Atoi(number)
-		if !ok || len(hash) != 64 || strings.ContainsAny(hash, `/\`) || err != nil || index < 1 {
-			return nil, Entry{}, fmt.Errorf("recorded entry has an invalid bank-row tag")
-		}
-		statement, err := b.cachedStatement(hash)
+	draft.revision = &entryRevision{start: start, end: end}
+	if bank := bankReceipt(entry.receipts); bank.row != 0 {
+		hash, index := bank.hash, bank.row
+		statement, err := b.statementAt(bank.path, hash)
 		if err != nil {
 			return nil, Entry{}, fmt.Errorf("load recorded statement evidence: %w", err)
 		}
@@ -359,14 +355,9 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 		if err := draft.checkStatement(*found); err != nil {
 			return nil, Entry{}, err
 		}
-		if entry.Reference == "" {
-			entry.Reference = statementRowReference(statement.Rows[index-1])
+		if entry.Memo == "" {
+			entry.Memo = statementRowReference(statement.Rows[index-1])
 		}
-		if entry.Source == "" {
-			return nil, Entry{}, fmt.Errorf("recorded entry must retain its source tag before it can be revised")
-		}
-	} else if entry.BankDescription != "" {
-		return nil, Entry{}, fmt.Errorf("recorded entry has a bank-description without a bank-row")
 	}
 	if err := draft.unchanged(); err != nil {
 		return nil, Entry{}, err
@@ -401,7 +392,7 @@ func (b *Books) EditStatementDraft(statement *Statement, index int) (*Draft, Ent
 		return nil, Entry{}, err
 	}
 	for _, tx := range transactions {
-		if transactionTag(tx, "bank-row") == statement.key(index) {
+		if bankReceipt(tx.receipts).key() == statement.key(index) {
 			id, err := transactionID(tx)
 			if err != nil {
 				return nil, Entry{}, err

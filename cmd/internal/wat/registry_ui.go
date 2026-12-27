@@ -378,11 +378,11 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 		form.AddInputField("Existing disbursement transaction ID", "", 40, nil, func(text string) { transaction = text })
 	} else if action == "final-assessment" {
 		form.AddInputField("Final charge only (no prior balance) USD", "", 16, nil, func(text string) { amount = text }).
-			AddInputField("Binding agreement / closing reference", "", 60, nil, func(text string) { reference = text })
+			AddInputField("Binding agreement / approval", "", 60, nil, func(text string) { reference = text })
 	} else {
 		form.AddInputField("Posting date", date, 12, nil, func(text string) { date = text }).
 			AddInputField("USD amount (adjust: negative = credit)", "", 16, nil, func(text string) { amount = text }).
-			AddInputField("Approved policy / evidence reference", "", 60, nil, func(text string) { reference = text })
+			AddInputField("Approval", "", 60, nil, func(text string) { reference = text })
 	}
 	if action == "adjust" {
 		form.AddInputField("Service covered through (inclusive)", "", 12, nil, func(text string) { through = text }).

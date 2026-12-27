@@ -34,15 +34,14 @@ func statementAccountFixture(t *testing.T) (*Books, *Statement) {
 		`{"booking_date":"2021-05-05","description":"PGANDE/WEB ONLINE 20.00","currency":"USD","amount":"-20.00","account_id":"Checking"},
          {"booking_date":"2021-05-06","description":"PGANDE/WEB ONLINE 21.00","currency":"USD","amount":"-21.00","account_id":"Checking"}`, 1)
 	extraction = strings.Replace(extraction, `"67.66"`, `"46.66"`, 1)
-	require.NoError(t, os.WriteFile(filepath.Join(books.Config.root, filepath.Dir(statement.Source), "extracted.json"), []byte(extraction), 0600))
+	replaceTestExtraction(t, books, statement, extraction)
 	return books, statement
 }
 
 func TestStatementAccountAISuggestsKnownVendorWithAmount(t *testing.T) {
 	books, statement := statementAccountFixture(t)
 	originalJournal := read(t, bankJournal(t, books, statement.BankAccount))
-	extractionPath := filepath.Join(books.Config.root, filepath.Dir(statement.Source), "extracted.json")
-	originalExtraction := read(t, extractionPath)
+	originalExtraction := testStatementFile(t, books, statement).Extraction
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests.Add(1)
@@ -90,7 +89,7 @@ func TestStatementAccountAISuggestsKnownVendorWithAmount(t *testing.T) {
 	require.Equal(t, int32(1), requests.Load())
 	require.Empty(t, entry.Postings[1].Account, "the completion does not mutate the entry")
 	require.Equal(t, originalJournal, read(t, bankJournal(t, books, statement.BankAccount)))
-	require.Equal(t, originalExtraction, read(t, extractionPath), "original evidence must remain unchanged")
+	require.Equal(t, originalExtraction, testStatementFile(t, books, statement).Extraction, "original evidence must remain unchanged")
 	again, err := books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	require.True(t, again.accountSuggestionsLoaded, "inference must survive reopening the statement")
@@ -178,7 +177,7 @@ func TestStatementAccountAIAbstentionAndFailures(t *testing.T) {
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
 				require.False(t, statement.accountSuggestionsLoaded)
-				require.NoFileExists(t, filepath.Join(books.Config.root, filepath.Dir(statement.Source), statementAccountSuggestionsFile))
+				require.Empty(t, testStatementFile(t, books, statement).AccountSuggestions)
 			} else {
 				require.NoError(t, err)
 				suggestion := statement.accountSuggestions[2]
@@ -297,7 +296,6 @@ func TestStatementAccountCacheRejectsChangedEvidence(t *testing.T) {
 
 	data, err := json.Marshal(cache)
 	require.NoError(t, err)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
 	for _, test := range []struct{ name, old, replacement, wantError string }{
 		{"statement fingerprint", statement.Hash, strings.Repeat("0", 64), "do not match the statement"},
 		{"bank binding", statement.BankAccount, "Bank:131.200:Other", "do not match the statement"},
@@ -308,9 +306,8 @@ func TestStatementAccountCacheRejectsChangedEvidence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			changed := strings.Replace(string(data), test.old, test.replacement, 1)
 			require.NotEqual(t, string(data), changed)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, statementAccountSuggestionsFile), []byte(changed), 0600))
 			again := *statement
-			err := loadStatementAccountSuggestions(&again, dir)
+			err := loadStatementAccountSuggestions(&again, []byte(changed))
 			require.ErrorContains(t, err, test.wantError)
 			require.False(t, again.accountSuggestionsLoaded, "invalid caches must not be partially applied")
 		})
@@ -455,10 +452,8 @@ func TestStatementAccountValidationRejectsNumericVendorEvidence(t *testing.T) {
 func TestStatementRefreshRetriesCheckPayeesBeforeAccounts(t *testing.T) {
 	books, statement := statementAccountFixture(t)
 	statement.Rows[2].Description = "1013"
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
-	extractionPath := filepath.Join(dir, "extracted.json")
-	extraction := strings.Replace(read(t, extractionPath), "PGANDE/WEB ONLINE 20.00", "1013", 1)
-	require.NoError(t, os.WriteFile(extractionPath, []byte(extraction), 0600))
+	extraction := strings.Replace(string(testStatementFile(t, books, statement).Extraction), "PGANDE/WEB ONLINE 20.00", "1013", 1)
+	replaceTestExtraction(t, books, statement, extraction)
 	journal := bankJournal(t, books, statement.BankAccount)
 	originalJournal := read(t, journal)
 	cache := statementCheckPayeeCache{
@@ -469,7 +464,9 @@ func TestStatementRefreshRetriesCheckPayeesBeforeAccounts(t *testing.T) {
 	}
 	data, err := json.Marshal(cache)
 	require.NoError(t, err)
-	require.NoError(t, publishStatementCheckPayees(dir, data))
+	file := testStatementFile(t, books, statement)
+	file.CheckPayees = data
+	require.NoError(t, writePrivateJSON(books.statementPath(statement.Source), file))
 	applyStatementCheckPayees(statement, &cache)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -527,7 +524,7 @@ func TestStatementRefreshRetriesCheckPayeesBeforeAccounts(t *testing.T) {
 	require.NoError(t, books.EnsureStatementAccountSuggestions(context.Background(), reopened))
 	require.Equal(t, int32(2), requests.Load(), "normal reopening still reuses refreshed results")
 	require.Equal(t, originalJournal, read(t, journal))
-	require.Equal(t, extraction, read(t, extractionPath))
+	require.Equal(t, extraction, string(testStatementFile(t, books, statement).Extraction))
 	books.Config.Statement.Python = filepath.Join(books.Config.root, "missing-python")
 	require.Error(t, books.RefreshStatementSuggestions(context.Background(), statement, nil))
 	require.Equal(t, "PG&E", statement.checkPayees[2].Payee, "failed image extraction must retain earlier suggestions")
@@ -535,7 +532,9 @@ func TestStatementRefreshRetriesCheckPayeesBeforeAccounts(t *testing.T) {
 	cache.Payees[0].Payee = "Another vendor"
 	data, err = json.Marshal(cache)
 	require.NoError(t, err)
-	require.NoError(t, publishStatementCheckPayees(dir, data))
+	file = testStatementFile(t, books, statement)
+	file.CheckPayees = data
+	require.NoError(t, writePrivateJSON(books.statementPath(statement.Source), file))
 	reopened, err = books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	require.False(t, reopened.accountSuggestionsLoaded, "changed check payees invalidate dependent account inference")
@@ -561,8 +560,9 @@ func TestStatementAccountOldCacheDoesNotReuseCheckNumberGuess(t *testing.T) {
 	}
 	data, err := json.Marshal(cache)
 	require.NoError(t, err)
-	dir := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, statementAccountSuggestionsFile), data, 0600))
+	file := testStatementFile(t, books, statement)
+	file.AccountSuggestions = data
+	require.NoError(t, writePrivateJSON(books.statementPath(statement.Source), file))
 	again, err := books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	require.False(t, again.accountSuggestionsLoaded, "old inference must be regenerated on statement open")
@@ -580,7 +580,7 @@ func TestStatementAccountOldCacheDoesNotReuseCheckNumberGuess(t *testing.T) {
 	defer server.Close()
 	books.Config.Statement = StatementConfig{APIBase: server.URL, Model: "ollama/test"}
 	require.NoError(t, books.EnsureStatementAccountSuggestions(context.Background(), again))
-	require.NoError(t, json.Unmarshal([]byte(read(t, filepath.Join(dir, statementAccountSuggestionsFile))), &cache))
+	require.NoError(t, json.Unmarshal(testStatementFile(t, books, statement).AccountSuggestions, &cache))
 	require.Equal(t, statementAccountCacheVersion, cache.Version)
 	reopened, err := books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
@@ -591,7 +591,8 @@ func TestStatementAccountOldCacheDoesNotReuseCheckNumberGuess(t *testing.T) {
 	cache.Suggestions = []statementAccountRowSuggestion{}
 	data, err = json.Marshal(cache)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, statementAccountSuggestionsFile), data, 0600))
+	file.AccountSuggestions = data
+	require.NoError(t, writePrivateJSON(books.statementPath(statement.Source), file))
 	reopened, err = books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	require.False(t, reopened.accountSuggestionsLoaded, "empty old caches must also be regenerated")
