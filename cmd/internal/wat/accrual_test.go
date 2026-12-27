@@ -1,0 +1,255 @@
+package wat
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/stretchr/testify/require"
+)
+
+const invoiceAndPayment = `2025-12-31 Electric company | December pump power
+    ; id: december
+    ; receipt: "receipts/Power/December bill.pdf"
+    Expense:615.000:Utility  $120.00
+    Liability:231.000:Payable:Power  $-120.00
+
+2026-01-15 Electric company | Partial payment
+    ; id: january
+    ; receipt: receipts/bank.pdf
+    Liability:231.000:Payable:Power  $70.00
+    Bank:131.200:Checking  $-70.00
+`
+
+func accrualFixture(t *testing.T) *Books {
+	t.Helper()
+	b, root := fixture(t, "")
+	require.NoError(t, os.Mkdir(filepath.Join(root, "receipts", "Power"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "receipts", "Power", "December bill.pdf"), []byte("%PDF-bill"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "receipts", "bank.pdf"), []byte("%PDF-statement"), 0600))
+	require.NoError(t, os.WriteFile(b.Config.ChartDefs[0], []byte(testChart+`  Liability:
+    - number: "231"
+      name: Accounts-Payable
+`), 0600))
+	config := strings.Replace(read(t, b.Config.configPath), "ledger_accounts:\n", "ledger_accounts:\n  - Liability:231.000:Payable:Power\n", 1)
+	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
+	cfg, err := LoadConfig(b.Config.configPath)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	return b
+}
+
+func TestAccrualCheck(t *testing.T) {
+	b := accrualFixture(t)
+	manual := b.Config.fixtureManual()
+	check := func(text string) error {
+		t.Helper()
+		require.NoError(t, os.WriteFile(manual, []byte(text), 0600))
+		err := b.Check()
+		require.Equal(t, text, read(t, manual))
+		return err
+	}
+	require.NoError(t, check(invoiceAndPayment))
+	require.NoError(t, check(strings.ReplaceAll(invoiceAndPayment, `"`, "")), "hand-entered unquoted spaces are accepted")
+	const last = `
+2026-02-01 Electric company
+    ; receipt: receipts/bank.pdf
+    Liability:231.000:Payable:Power  $50.00
+    Bank:131.200:Checking  $-50.00
+`
+	require.NoError(t, check(last+"\n"+invoiceAndPayment))
+	const combined = `
+2026-01-31 Electric company | January power
+    ; id: january-bill
+    ; receipt: receipts/power.pdf
+    Expense:615.000:Utility  $80.00
+    Liability:231.000:Payable:Power  $-80.00
+
+2026-02-01 Electric company | Two invoices
+    ; receipt: receipts/bank.pdf
+    Liability:231.000:Payable:Power  $130.00
+    Bank:131.200:Checking  $-130.00
+`
+	require.NoError(t, check(invoiceAndPayment+combined))
+	require.NoError(t, check(strings.ReplaceAll(invoiceAndPayment, "receipts/bank.pdf", `"receipts/bank.pdf"`)))
+	for _, tc := range []struct{ old, replacement, reason string }{
+		{"2026-01-15", "2025-12-30", "payments exceed accrued balance"},
+		{"December bill.pdf", "lost.pdf", "lost.pdf"},
+		{"Power/December bill.pdf", "../wat.yaml", "invalid receipt path"},
+		{"50.00", "50.01", "payments exceed accrued balance by $0.01"},
+		{"receipts/bank.pdf", "receipts/bank.pdf row=1", "SHA256"},
+		{"; id: december", "; id: december\n    ; cost: 2025-12-31  Expense:615.000:Utility  120.00", "cost belongs on a billing cutoff"},
+		{"$120.00\n", "$120.00  ; assessment: S-0001 2025-12-01..2025-12-31\n", "assessment belongs above the first posting"},
+		{"; id: december", "; id: december\n    ; amortization: 2025-12 asset invalid", "place amortization below the prepaid posting"},
+	} {
+		err := check(strings.ReplaceAll(invoiceAndPayment+last, tc.old, tc.replacement))
+		require.ErrorContains(t, err, tc.reason)
+	}
+	const split = `2026-01-12 Electric company
+    Bank:131.200:Checking  $-10.00
+    Expense:615.000:Utility  $5.00
+    Equity:218.000:Owner  $5.00
+`
+	require.NoError(t, os.WriteFile(manual, []byte(split), 0600))
+	var out strings.Builder
+	require.Error(t, b.CheckReport(&out, false))
+	for _, value := range []string{"direct bank expense", "missing expense evidence", "manual.journal:1", "Electric company", "$5.00"} {
+		require.Contains(t, out.String(), value)
+	}
+	require.Equal(t, split, read(t, manual))
+}
+
+func TestMonthlyExpensesFollowPostingDates(t *testing.T) {
+	b := accrualFixture(t)
+	config := read(t, b.Config.configPath) + "monthly_expenses: [Expense:615.000]\n"
+	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
+	cfg, err := LoadConfig(b.Config.configPath)
+	require.NoError(t, err)
+	b, err = Open(cfg)
+	require.NoError(t, err)
+	const journal = `2021-01-31 Electric company
+    ; receipt: receipts/power.pdf
+    Expense:615.000:Utility  $10
+    Expense:615.000:Utility  $12
+    Liability:231.000:Payable:Power  $-22
+
+2021-02-15 Electric company | Payment
+    ; receipt: "receipts/bank.pdf"
+    Liability:231.000:Payable:Power  $22
+    Bank:131.200:Checking  $-22
+`
+	require.NoError(t, os.WriteFile(cfg.fixtureManual(), []byte(journal), 0600))
+	err = b.Check()
+	require.ErrorContains(t, err, "2021-02  Expense:615.000: missing monthly expense")
+	require.NotContains(t, err.Error(), "2021-01")
+	const dated = `
+2021-01-31 Electric company
+    ; receipt: receipts/power.pdf
+    Expense:615.000:Utility  $20  ; date: 2021-02-28
+    Liability:231.000:Payable:Power  $-20  ; date: 2021-02-28
+`
+	require.NoError(t, os.WriteFile(cfg.fixtureManual(), []byte(journal+dated), 0600))
+	require.NoError(t, b.Check())
+	txs, err := b.transactions(cfg.Journal)
+	require.NoError(t, err)
+	r, err := b.localReadiness(billingSpan{"2021-01-01", "2021-02-28"}, txs)
+	require.NoError(t, err)
+	require.True(t, r.ready(), r.String())
+}
+
+func TestReceiptSyntax(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	for _, link := range []receipt{
+		{path: "receipts/bank.pdf"},
+		{path: "receipts/Power/December bill.pdf", hash: hash},
+		{path: `receipts/Bank "A"/January 2026.pdf`, hash: hash, row: 17},
+	} {
+		got, err := parseReceipt(link.String())
+		require.NoError(t, err)
+		require.Equal(t, link, got)
+	}
+	for _, bad := range []string{`"receipts/file.pdf`, "receipts/../wat.yaml", "receipts/bank.pdf row=2", "receipts/bank.pdf " + hash + " row=0", "receipts/bank.pdf " + hash + " row=2 junk"} {
+		_, err := parseReceipt(bad)
+		require.Error(t, err, bad)
+	}
+}
+
+func TestReceiptsInOriginalForm(t *testing.T) {
+	b := accrualFixture(t)
+	d, err := b.NewDraft()
+	require.NoError(t, err)
+	entry := Entry{Date: "2025-12-31", Payee: "Electric company", Postings: []Posting{
+		{"Expense:615.000:Utility", "120"}, {"Liability:231.000:Payable:Power", "-120"},
+	}}
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.entryForm(d, entry, ui.menu, 0) })
+	require.Contains(t, key(tcell.KeyF7, 0).text, "December bill.pdf")
+	for _, r := range "december" {
+		key(tcell.KeyRune, r)
+	}
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "1 attached")
+	key(tcell.KeyF2, 0)
+	key(tcell.KeyF7, 0)
+	for _, r := range "bank" {
+		key(tcell.KeyRune, r)
+	}
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "2 attached")
+	key(tcell.KeyF2, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
+	text := read(t, d.target)
+	require.Contains(t, text, `; receipt: "receipts/Power/December bill.pdf" `+statementHash([]byte("%PDF-bill")))
+	require.Contains(t, text, "; receipt: receipts/bank.pdf")
+	require.Equal(t, 1, strings.Count(text, "December bill.pdf"))
+	require.NoError(t, b.Check())
+	rev, edit, err := b.EditDraft(d.id)
+	require.NoError(t, err)
+	edit.Description = "revised"
+	_, err = rev.Preview(edit)
+	require.NoError(t, err)
+	_, err = rev.Save()
+	require.NoError(t, err)
+	require.Contains(t, read(t, d.target), "; receipt: receipts/bank.pdf")
+	entries, err := b.JournalEntries()
+	require.NoError(t, err)
+	require.Len(t, FilterJournalEntries(entries, "bank.pdf"), 1)
+	next, value, err := b.EditDraft(d.id)
+	require.NoError(t, err)
+	_, err = next.Preview(value)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "bank.pdf"), []byte("%PDF-changed"), 0600))
+	_, err = next.Save()
+	require.ErrorContains(t, err, "receipt fingerprint changed")
+	require.ErrorContains(t, b.Check(), "receipt fingerprint changed")
+}
+
+func TestReceiptOnAnnotatedInvoice(t *testing.T) {
+	b := accrualFixture(t)
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(invoiceAndPayment), 0600))
+	draft, entry, err := b.EditDraft("december")
+	require.NoError(t, err)
+	require.NoError(t, b.toggleReceipt(&entry, "receipts/power.pdf"))
+	_, err = draft.Preview(entry)
+	require.NoError(t, err)
+	_, err = draft.Save()
+	require.NoError(t, err)
+	text := read(t, draft.target)
+	require.Contains(t, text, `receipt: "receipts/Power/December bill.pdf"`)
+	require.Contains(t, text, "receipt: receipts/power.pdf")
+	require.NoError(t, b.Check())
+}
+
+func TestStatementReceiptsAndSettlement(t *testing.T) {
+	b := accrualFixture(t)
+	invoice, _, _ := strings.Cut(invoiceAndPayment, "\n\n")
+	invoice = strings.ReplaceAll(invoice, "2025-12", "2021-03")
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(invoice+"\n"), 0600))
+	extraction := filepath.Join(b.Config.root, "extraction.json")
+	require.NoError(t, os.WriteFile(extraction, []byte(statementJSON), 0600))
+	statement, err := b.LoadStatement(filepath.Join(b.Config.root, "receipts", "bank.pdf"), StatementOptions{Extraction: extraction}, nil)
+	require.NoError(t, err)
+	d, entry, err := b.StatementDraft(statement, 1)
+	require.NoError(t, err)
+	entry.Payee = "Electric company"
+	entry.Postings[1].Account = "Liability:231.000:Payable:Power"
+	_, key := registryTestTerminal(t, b, func(ui *terminal) { ui.entryForm(d, entry, ui.menu, 0) })
+	key(tcell.KeyF7, 0)
+	frame := key(tcell.KeyF3, 0)
+	require.Contains(t, frame.text, "bank.pdf")
+	require.NotContains(t, frame.text, "December bill.pdf")
+	for _, r := range "power.pdf" {
+		key(tcell.KeyRune, r)
+	}
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyF2, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
+	text := read(t, d.target)
+	require.Contains(t, text, "; receipt: receipts/bank.pdf "+statement.Hash+" row=2")
+	require.Contains(t, text, "; receipt: receipts/power.pdf")
+	require.NotContains(t, text, "bank-description")
+	require.NotContains(t, text, "settles:")
+	require.NoError(t, b.Check())
+	require.NoError(t, os.Remove(filepath.Join(b.Config.root, "receipts", "power.pdf")))
+	require.ErrorContains(t, b.Check(), "power.pdf")
+}

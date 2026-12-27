@@ -293,6 +293,10 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		payerSplit := draft.statement != nil && ui.books.Config.AccountRegistry &&
 			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if event.Key() == tcell.KeyF7 {
+				ui.attachReceipts(draft.id, &entry, showForm)
+				return nil
+			}
 			if payerSplit && event.Key() == tcell.KeyF6 {
 				ui.splitStatementReceipt(draft, entry, func(postings []Posting) {
 					entry.Postings = postings
@@ -349,13 +353,14 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			return navigate(event)
 		})
 		target := focus
-		hint := "F2 Save | Esc Back"
+		hint := "F2 Save | Esc Back | F7 Receipts"
 		if payerSplit {
 			hint = "F6 Split deposit by payer | " + hint
 		} else if draft.revision != nil {
-			hint = "F5 Spread posting | " + hint
+			hint = "F5 Amortize posting | " + hint
 		}
 		detail := "F3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept"
+		detail += "\nTransaction id: " + draft.id
 		if draft.statement != nil {
 			if why := draft.statement.accountSuggestion.hint(); why != "" {
 				detail = why + "\n\n" + detail
