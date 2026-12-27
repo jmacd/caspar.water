@@ -306,9 +306,9 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 				case payerSplit:
 					ui.message(" Split deposit ", "Use F6 to split this deposit by payer. F5 spreads a prepaid expense over several months.", showForm)
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
-					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
+					ui.message(" Amortize posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
 				case focus < 5 || focus >= 5+2*len(entry.Postings):
-					ui.message(" Spread posting ", "Focus the account or amount of the asset posting first.", showForm)
+					ui.message(" Amortize posting ", "Focus the account or amount of the asset posting first.", showForm)
 				default:
 					if err := draft.unchanged(); err != nil {
 						ui.message(" Source changed ", err.Error(), back)

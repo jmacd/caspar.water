@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	recognitionLock       = "recognition-lock"
-	recognitionLockPrefix = recognitionLock + "-" // Former transaction-level locks.
+	recognitionLock       = "amortization"
+	recognitionLockPrefix = "recognition-lock-" // Former transaction-level locks.
 )
 
 func isRecognitionLock(tag [2]string) bool {
@@ -105,11 +105,19 @@ func (b *Books) resolveRecognition(tx journalTransaction, schedule int, coverage
 		if err != nil {
 			return matched, nil, err
 		}
-		_, proposed, err := r.schedule(tx.Date, coverage, method, cents)
+		start, mode := coverage, method
+		if start == "" {
+			fields := strings.Fields(value)
+			if len(fields) != 3 {
+				return matched, nil, fmt.Errorf("%s: invalid amortization marker", id)
+			}
+			start, mode = fields[0], fields[1]
+		}
+		_, proposed, err := r.schedule(tx.Date, start, mode, cents)
 		if err != nil {
 			continue // A different kind of schedule on the same payment.
 		}
-		m, err := recognitionMarkerFor(tx, i+1, schedule, coverage, method, proposed, false)
+		m, err := recognitionMarkerFor(tx, i+1, schedule, start, mode, proposed, false)
 		if err != nil {
 			return matched, nil, err
 		}

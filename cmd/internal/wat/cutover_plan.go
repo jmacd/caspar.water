@@ -209,16 +209,25 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 		hasLock := false
 		for i, p := range tx.Postings {
 			for _, tag := range p.Tags {
-				if !strings.HasPrefix(tag[0], "recognition-") {
+				if tag[0] != recognitionLock && !strings.HasPrefix(tag[0], "recognition-") {
 					continue
 				}
 				key := postingKey{id, i + 1}
-				if _, err := transactionID(tx); err != nil || b.Config.EvidenceVersion != readableEvidenceVersion ||
+				if _, err := transactionID(tx); err != nil ||
 					tag[0] != recognitionLock || tag[1] == "" || unmatched[key] {
 					return fmt.Errorf("%s: invalid or duplicate recognition marker on posting %d", b.transactionLocation(tx), i+1)
 				}
 				unmatched[key], hasLock = true, true
 			}
+		}
+		if tx.installment != "" {
+			n, err := strconv.Atoi(transactionTag(tx, "recognition-schedule"))
+			if err != nil || hasLock || len(tx.Tags) != 4 || len(tx.Postings) != 2 {
+				return fmt.Errorf("%s: invalid amortization entry", id)
+			}
+			k := scheduleKey{transactionTag(tx, "recognition-source"), n}
+			groups[k] = append(groups[k], tx)
+			continue
 		}
 		for _, tag := range tx.Tags {
 			if !strings.HasPrefix(tag[0], "recognition-") {
@@ -248,8 +257,6 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 				if b.Config.EvidenceVersion != readableEvidenceVersion {
 					return fmt.Errorf("%s: unexpected recognition-schedule before evidence cutover", id)
 				}
-			case recognitionLock:
-				return fmt.Errorf("%s: place recognition-lock directly below the prepaid posting, not on the transaction", b.transactionLocation(tx))
 			case "recognition-digest", "recognition-evidence-version":
 				if (tag[0] == "recognition-evidence-version") != (b.Config.EvidenceVersion == 2) {
 					return fmt.Errorf("%s: mixed recognition evidence", id)
@@ -344,6 +351,10 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 		if err != nil {
 			return err
 		}
+		if entries[0].installment != "" {
+			fields := strings.Fields(marker.value)
+			coverage, method = fields[0], fields[1]
+		}
 		rule, ok := b.Config.recognitionRule(tx.Postings[marker.number-1].Account)
 		if !ok {
 			return fmt.Errorf("%s: unsupported recognition posting %d", k.source, marker.number)
@@ -356,12 +367,24 @@ func (b *Books) verifyRecognition(txs []journalTransaction, migration *Draft, vi
 			return fmt.Errorf("%s: incomplete recognition schedule %d", k.source, k.number)
 		}
 		key := spreadKey(k.source, k.number)
+		month := 0
 		for i, line := range lines {
-			id := fmt.Sprintf("%s-%02d", key, i+1)
+			number, part := i+1, ""
+			if entries[0].installment != "" {
+				number, part = rule.installment(line, &month)
+			}
+			id := fmt.Sprintf("%s-%02d", key, number)
 			if len(ids[id]) != 1 {
 				return fmt.Errorf("%s: missing or duplicate recognition entry", id)
 			}
 			entry := ids[id][0]
+			if entries[0].installment != "" {
+				if entry.installment != part || transactionTag(entry, "recognition-source") != k.source ||
+					transactionTag(entry, "recognition-schedule") != strconv.Itoa(k.number) || !matchesRecognition(entry, line) {
+					return fmt.Errorf("%s: amortization installment or scheduled postings do not match", id)
+				}
+				continue
+			}
 			if transactionTag(entry, "recognition-source") != k.source || transactionTag(entry, link) != strconv.Itoa(k.number) ||
 				transactionTag(entry, "recognition-coverage") != coverage || transactionTag(entry, "recognition-method") != method ||
 				transactionTag(entry, evidenceTag) != expectedValue || !matchesRecognition(entry, line) {
