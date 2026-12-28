@@ -95,6 +95,10 @@ which branch each repo of the pair is on, and whether each is behind its
 Follow `watertown/AGENTS.md` §2–§4 in both repos of the pair. That file is the
 single owner of these rules.
 
+**Only the human merges PRs in either repo.** The agent must never merge a PR,
+enable auto-merge, or add a PR to a merge queue, even if asked. The agent may
+open a PR when explicitly requested.
+
 ## 7. Rules for caspar.water only
 
 - **Every `config/` change is a production change.** Every Watershop apply
@@ -112,4 +116,4 @@ single owner of these rules.
 - [ ] Did I avoid amend/rebase and any silent submodule-pointer bump?
 - [ ] Does each commit carry one concern, with its contract stated?
 - [ ] Are all required checks green, with any failure diagnosed?
-- [ ] Am I leaving PR creation and merging to the human?
+- [ ] Did I open PRs only when asked and leave all merges to the human?
