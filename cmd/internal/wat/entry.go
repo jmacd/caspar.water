@@ -134,7 +134,7 @@ func (e Entry) render(accounts []string, id string) (string, error) {
 		return "", fmt.Errorf("memo, approval and receipt cannot contain commas")
 	}
 	if e.Source != "" && !validReceiptPath(e.Source) {
-		return "", fmt.Errorf("enter a path under receipts/ or use F7")
+		return "", fmt.Errorf("enter a path under receipts/ or use the receipt picker")
 	}
 	if len(e.Postings) < 2 {
 		return "", fmt.Errorf("at least two postings are required")

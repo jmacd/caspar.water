@@ -84,6 +84,66 @@ func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
 	require.Empty(t, read(t, b.Config.fixtureManual()))
 }
 
+func TestLaptopReceiptWorkflow(t *testing.T) {
+	const journal = `2021-04-05 ! Electric company | Power bill
+    Expense:615.000:Utility  $12
+    Equity:218.000:Owner
+`
+	b, _ := fixture(t, journal)
+	b.Config.Shortcuts = laptopShortcuts
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.checkBooks() })
+	require.Contains(t, frame.text, "? Help")
+	require.Contains(t, frame.text, "A Attach")
+	require.NotContains(t, frame.text, "F7")
+	require.Contains(t, key(tcell.KeyRune, '?').text, "Shortcuts")
+	require.Contains(t, key(tcell.KeyRune, 'a').text, "Shortcuts", "help must not open a picker")
+	key(tcell.KeyRune, '?')
+	frame = key(tcell.KeyRune, 'a')
+	require.Contains(t, frame.text, "Ctrl-G Help")
+	require.Contains(t, frame.text, "Ctrl-O Use links")
+	require.Contains(t, frame.text, "Ctrl-F Unused/all")
+	require.NotContains(t, frame.text, "F2")
+	key(tcell.KeyRune, 'a')
+	require.Equal(t, "a?", key(tcell.KeyRune, '?').value, "list shortcuts are text in a filter")
+	require.Contains(t, key(tcell.KeyCtrlG, 0).text, "Ctrl-G Back")
+	require.Equal(t, "a?", key(tcell.KeyEscape, 0).value)
+	key(tcell.KeyCtrlU, 0)
+	require.Contains(t, key(tcell.KeyCtrlF, 0).text, "Unused + attached")
+	key(tcell.KeyEnter, 0)
+	frame = key(tcell.KeyCtrlO, 0)
+	require.Contains(t, frame.text, "S Save")
+	require.Contains(t, frame.text, "receipt: receipts/power.pdf")
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
+	require.Contains(t, key(tcell.KeyRune, 's').text, "Transaction saved")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "The books pass")
+}
+
+func TestLaptopJournalAndEntryShortcuts(t *testing.T) {
+	b, _ := recognitionFixture(t)
+	b.Config.Shortcuts = laptopShortcuts
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.journalEntryList("test-tax") })
+	require.Contains(t, frame.text, "A Amortize posting")
+	key(tcell.KeyRune, '/')
+	key(tcell.KeyRune, 'a')
+	require.Equal(t, "a?", key(tcell.KeyRune, '?').value)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "A Amortize posting")
+	require.Contains(t, key(tcell.KeyRune, 'A').text, "Select the asset posting")
+	key(tcell.KeyEscape, 0)
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Save (Ctrl-O)")
+	require.Contains(t, frame.text, "Ctrl-R Receipts")
+	require.Contains(t, frame.text, "Ctrl-T Amortize")
+	frame = key(tcell.KeyF1, 0)
+	require.Contains(t, frame.text, "Ctrl-J Ledger editor")
+	require.Contains(t, frame.text, "Ctrl-F Service")
+	require.NotContains(t, frame.text, "F1 Back")
+	key(tcell.KeyCtrlG, 0)
+	require.Contains(t, key(tcell.KeyCtrlR, 0).text, "Find receipt")
+	require.Contains(t, key(tcell.KeyF3, 0).text, "Unused + attached")
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyCtrlO, 0).text, "Transaction saved")
+}
+
 func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
 	const journal = `2021-03-02 Missing vendor | Later
     ; memo: private check number

@@ -140,7 +140,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		}
 		return event
 	})
-	ui.screen("Spread saved posting", body, "F4 Summary/details | Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.")
+	ui.formScreen("Spread saved posting", body, "F4 Summary/details | Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.", formEditor)
 }
 
 func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
@@ -155,8 +155,8 @@ func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
 	fmt.Fprintf(&out, "%s  |  %s from the %s entry\nCoverage: %s to %s (%d months)\n",
 		expense, closeUSD(p.cents), p.source.Date, p.span.first, p.span.last, r.months)
 	if p.marker.number != 0 {
-		fmt.Fprintf(&out, "Apply marks the prepaid posting in %s and posts the schedule. F4 shows the marker.\n",
-			p.snapshot.books.transactionLocation(p.source))
+		fmt.Fprintf(&out, "Apply marks the prepaid posting in %s and posts the schedule. %s shows the marker.\n",
+			p.snapshot.books.transactionLocation(p.source), p.snapshot.books.Config.Shortcuts.label(formEditor))
 	}
 	if p.warnings {
 		out.WriteString("\n" + p.warningText)

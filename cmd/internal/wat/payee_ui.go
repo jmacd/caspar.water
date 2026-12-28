@@ -49,8 +49,8 @@ func (ui *terminal) resolvePayee(draft *Draft, name string, choose func(string),
 		AddItem(search, 1, 0, true).
 		AddItem(table, 0, 1, false)
 	show := func() {
-		ui.screen("Resolve payee | Transaction not saved", body,
-			"Enter Use selected | F2 Declare new | Esc Edit | Up/Down Select\nType to filter names and aliases. F2 declares the undeclared name above, not the search text.")
+		ui.formScreen("Resolve payee | Transaction not saved", body,
+			"Enter Use selected | F2 Declare new | Esc Edit | Up/Down Select\nType to filter names and aliases. Declare new uses the undeclared name above, not the search text.", formSave)
 	}
 	confirm := func() {
 		if !hasPayeeNameWords(name) || statementLabeledCheckNumber.MatchString(name) || statementCheckMetadata.MatchString(name) {

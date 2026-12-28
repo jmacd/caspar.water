@@ -111,8 +111,9 @@ func TestBillingPagerReadsBothSidesAndScrolls(t *testing.T) {
 	var app *tview.Application
 	frame, key := registryTestTerminal(t, nil, func(ui *terminal) {
 		app = ui.app
-		list.showPager(app, "; No applied billing cutoff.\n", true)
+		list.showPager(app, "; No applied billing cutoff.\n", true, laptopShortcuts)
 	})
+	require.Contains(t, frame.text, "? Help")
 	require.Contains(t, frame.text, "Meter-00")
 	require.Contains(t, frame.text, "79.00 Cr")
 	require.Contains(t, frame.text, "1.00 Dr")

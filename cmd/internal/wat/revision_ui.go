@@ -100,11 +100,20 @@ func (ui *terminal) journalEntryList(selectedID string) {
 	}
 	refresh("")
 	search := themedInputField().SetLabel("Search: ").SetChangedFunc(refresh)
+	body := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(search, 1, 0, false).AddItem(table, 0, 1, true)
+	footer := "Enter Revise | / Search | F5 Amortize posting | Esc Menu\nUp/Down Select | q Menu"
+	if len(ui.books.Config.BankAccounts) == 1 {
+		footer += "\n Bank columns: " + ui.books.Config.BankAccounts[0].Account
+	} else if len(ui.books.Config.BankAccounts) > 1 {
+		footer += "\n Bank balances are tracked independently for each configured account"
+	}
+	show := func() { ui.screen("Review / revise journal", body, footer, listAmortize) }
 	search.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEscape {
 			search.SetText("")
 		}
-		ui.app.SetFocus(table)
+		show()
 	})
 	table.SetSelectedFunc(func(row, _ int) {
 		if row < 1 || row > len(entries) {
@@ -135,6 +144,7 @@ func (ui *terminal) journalEntryList(selectedID string) {
 			return nil
 		}
 		if event.Rune() == '/' {
+			ui.formScreen("Review / revise journal", body, "Enter Results | Esc Clear search")
 			ui.app.SetFocus(search)
 			return nil
 		}
@@ -144,13 +154,5 @@ func (ui *terminal) journalEntryList(selectedID string) {
 		}
 		return event
 	})
-	footer := "Enter Revise | / Search | F5 Amortize posting | Esc Menu\nUp/Down Select | q Menu"
-	if len(ui.books.Config.BankAccounts) == 1 {
-		footer += "\n Bank columns: " + ui.books.Config.BankAccounts[0].Account
-	} else if len(ui.books.Config.BankAccounts) > 1 {
-		footer += "\n Bank balances are tracked independently for each configured account"
-	}
-	body := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(search, 1, 0, false).AddItem(table, 0, 1, true)
-	ui.screen("Review / revise journal", body, footer)
+	show()
 }

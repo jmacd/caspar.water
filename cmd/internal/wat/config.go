@@ -38,6 +38,7 @@ const maxStatementTransactionPromptLength = 4000
 type Config struct {
 	Version            int                     `yaml:"version"`
 	Name               string                  `yaml:"name"`
+	Shortcuts          shortcutLayout          `yaml:"shortcuts,omitempty"`
 	LedgerAccounts     []string                `yaml:"ledger_accounts"`
 	BillableExpenses   []string                `yaml:"billable_expenses,omitempty"`
 	MonthlyExpenses    []string                `yaml:"monthly_expenses,omitempty"`
@@ -180,6 +181,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
 		return cfg, fmt.Errorf("name is required")
+	}
+	if cfg.Shortcuts != "" && cfg.Shortcuts != "function" && cfg.Shortcuts != laptopShortcuts {
+		return cfg, fmt.Errorf("shortcuts: expected function or laptop, got %q", cfg.Shortcuts)
 	}
 	if strings.TrimSpace(cfg.Statement.APIBase) != "" && strings.TrimSpace(cfg.Statement.OllamaURL) != "" {
 		return cfg, fmt.Errorf("statement.api_base and legacy statement.ollama_url cannot both be set")

@@ -44,7 +44,7 @@ func (grid *entryInputGrid) Draw(screen tcell.Screen) {
 func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int, add, remove, save, discard func()) *entryGrid {
 	return buildEntryGrid(app, entry, gridOptions{
 		accounts: draft.completionAccounts(), search: draft.accountSearch,
-		history: draft.history, statement: draft.statement,
+		history: draft.history, statement: draft.statement, shortcuts: draft.books.Config.Shortcuts,
 		declared: func(name string) bool {
 			if draft.revision == nil {
 				name = draft.books.canonicalPayee(name)
@@ -60,6 +60,7 @@ type EntryField struct {
 }
 
 type gridOptions struct {
+	shortcuts shortcutLayout
 	accounts  []string
 	search    map[string]string
 	history   completionHistory
@@ -164,7 +165,7 @@ func buildEntryGrid(app *tview.Application, entry *Entry, opts gridOptions, focu
 		label string
 		run   func()
 	}{
-		{"Save (F2)", save},
+		{"Save (" + opts.shortcuts.label(formSave) + ")", save},
 		{"Add posting", add},
 		{"Remove last posting", remove},
 		{"Back (Esc)", discard},

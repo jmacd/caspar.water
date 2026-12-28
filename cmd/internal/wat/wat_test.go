@@ -120,6 +120,9 @@ func TestConfig(t *testing.T) {
 		valid                    bool
 	}{
 		{name: "valid", yaml: base, valid: true},
+		{name: "function keys", yaml: base + "shortcuts: function\n", valid: true},
+		{name: "laptop keys", yaml: base + "shortcuts: laptop\n", valid: true},
+		{name: "unknown shortcut layout", yaml: base + "shortcuts: automatic\n"},
 		{
 			name:         "configured chart",
 			yaml:         base + "chart_defs:\n  - reference/cpuc-u39w.yaml\n",

@@ -263,7 +263,7 @@ func (ui *terminal) readinessAccrual(p *billingClosePlan, back, refresh func()) 
 		ui.screen("Review operator accrual", tview.NewFlex().SetDirection(tview.FlexRow).AddItem(v, 0, 1, false).AddItem(buttons, 3, 0, true), "Tab Select | Enter Confirm | Esc Back")
 	}).AddButton("Cancel", back).SetCancelFunc(back)
 	show = func() {
-		ui.screen("Billing checks", form, "Tab Choose field or button | Esc Back\nUse an actual invoice or other support.")
+		ui.formScreen("Billing checks", form, "Tab Choose field or button | Esc Back\nUse an actual invoice or other support.")
 	}
 	show()
 }

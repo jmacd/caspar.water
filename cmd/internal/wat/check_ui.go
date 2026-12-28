@@ -58,8 +58,12 @@ func (ui *terminal) auditList(findings auditFindings, row int) {
 	row = min(row, len(findings))
 	table.SetSelectionChangedFunc(update).Select(row, 0)
 	update(row, 0)
+	controls := "Enter Open | F7 Receipts | D Details | R Recheck | Esc Menu"
+	if ui.books.Config.Shortcuts == laptopShortcuts {
+		controls = "Enter Edit | F7 Attach | D Details | R Recheck | Esc Menu"
+	}
 	show := func() {
-		ui.screen("Check books", body, "Enter Open | F7 Receipts | D Details | R Recheck | Esc Menu\nUp/Down Select | PgUp/PgDn Scroll | Entries the form cannot preserve open for receipt edits only.")
+		ui.screen("Check books", body, controls+"\nUp/Down Select | PgUp/PgDn Scroll | Entries the form cannot preserve open for receipt edits only.", listAttach)
 	}
 	open := func(row int, receipts bool) {
 		if row < 1 || row > len(findings) {
@@ -148,7 +152,7 @@ func (ui *terminal) checkReceipts(f auditFinding, pick bool, back, refresh func(
 		body := tview.NewFlex().SetDirection(tview.FlexRow).
 			AddItem(tview.NewTextView().SetWordWrap(true).SetText(f.String()), 4, 0, false).
 			AddItem(view, 0, 1, true)
-		ui.screen("Check books | Receipts", body, keys+"\nPgUp/PgDn Scroll | Only receipt comments can change here.")
+		ui.screen("Check books | Receipts", body, keys+"\nPgUp/PgDn Scroll | Only receipt comments can change here.", listSave, listAttach)
 	}
 	if pick {
 		choose(back)
