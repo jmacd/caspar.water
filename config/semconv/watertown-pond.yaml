@@ -14,7 +14,7 @@
 # metric, with one line per scope.
 #
 # Default instrument kind is `gauge`; only non-gauge metrics need
-# entries here.  `list.seconds`, `read.seconds`, `sitegen.seconds`
+# entries here.  `list.seconds`, `tick.failures`, `sitegen.seconds`
 # etc. are gauges and intentionally omitted.
 
 groups:

@@ -89,6 +89,13 @@ variable "water_data_dir" {
   default = "/home/shared/water/archive/data"
 }
 
+variable "collector_influxdb_token" {
+  description = "InfluxDB write token for the Watershop collector (same production bucket as the gateway)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "septic_data_dir" {
   default = "/home/shared/septic/archive/data"
 }
@@ -97,6 +104,12 @@ variable "deploy_staging" {
   description = "Deploy staging instances"
   type        = bool
   default     = true
+}
+
+variable "water_staging_five_minute_ingest" {
+  description = "Run water-staging ingestion every five minutes with separate hourly image refresh and maintenance."
+  type        = bool
+  default     = false
 }
 
 variable "staging_analytics_enabled" {
@@ -117,6 +130,12 @@ variable "deploy_selfmon" {
   description = "Deploy the native watershop self-monitor instance"
   type        = bool
   default     = true
+}
+
+variable "selfmon_incremental_packs" {
+  description = "Opt Selfmon into incremental file packs with a separate daily full fsck. Requires a compatible native pond package."
+  type        = bool
+  default     = false
 }
 
 # Production deployment is opt-in so routine staging/selfmon applies never

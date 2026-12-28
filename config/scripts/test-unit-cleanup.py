@@ -28,11 +28,12 @@ class StaleUnits(DeploymentFixture):
         self.executable(self.bin / "systemctl", SYSTEMCTL)
         units = self.root / ".config/systemd/user"
         units.mkdir(parents=True)
-        families = ["pond", "pond-monitor", "pond-selfmon", "pond-selfmon-update"]
+        families = ["pond", "pond-monitor", "pond-selfmon", "pond-selfmon-update", "pond-selfmon-fsck"]
         kept_names = ["water-staging", "water-prod"]
         retired = "water-prod-old"
         templates = {"pond@.service", "pond-selfmon@.service",
                      "pond-monitor@.service", "pond-monitor@.timer",
+                     "pond-selfmon-fsck@.service", "pond-selfmon-fsck@.timer",
                      "pond-selfmon-update@.service", "pond-selfmon-update@.timer"}
         kept = {f"{family}@{name}.{kind}" for family in families for name in kept_names
                 for kind in ("timer", "service")}

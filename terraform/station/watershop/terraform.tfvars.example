@@ -30,6 +30,10 @@ azure_site_credentials = {
 # intentional production deployment.
 deploy_production = false
 staging_analytics_enabled = false
+water_staging_five_minute_ingest = false
+
+# Enable only after the native package supports --incremental-packs.
+selfmon_incremental_packs = false
 
 # Production timers remain active during routine applies. Set false only while
 # initializing or resetting production, then restore true after canaries pass.
@@ -51,6 +55,9 @@ hydrovu_key_value = ""
 # NFS mount paths (septic and water data sources)
 water_data_dir  = "/home/shared/water/archive/data"
 septic_data_dir = "/home/shared/septic/archive/data"
+
+# Production InfluxDB write token shared with the former gateway collector.
+collector_influxdb_token = ""
 
 # Noyo archive data (laketech HTML, archived HydroVu exports)
 noyo_archive_dir = "/home/shared/noyo/archive/data"

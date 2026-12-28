@@ -63,6 +63,7 @@ class SitePublication(unittest.TestCase):
         scripts.mkdir(parents=True)
         self.run_sh = scripts / "run.sh"
         shutil.copy(ROOT / "config/scripts/run.sh", self.run_sh)
+        shutil.copy(ROOT / "config/scripts/pond-lock.sh", scripts)
         stub = scripts / "pond-native.sh"
         stub.write_text(STUB_POND)
         stub.chmod(0o755)
@@ -102,7 +103,7 @@ class SitePublication(unittest.TestCase):
         return result, (self.www / "current").resolve(), logged
 
     def assert_renderable(self, status):
-        """Apply the checks site/assets/monitor-status.js makes before rendering."""
+        """Check that the augmented site report preserves the Sitegen monitor contract."""
         self.assertEqual(status["schema_version"], 4)
         for key in ("pond", "title", "generated_at"):
             self.assertIsInstance(status[key], str)

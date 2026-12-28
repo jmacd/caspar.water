@@ -1,5 +1,11 @@
 # Watershop selfmon: next performance fixes
 
+**December update:** The runner now skips the full-history journal count.
+The [initial incremental packing comparison](https://github.com/jmacd/watertown/blob/1c96c995/docs/planning/0109-selfmon-incremental-packing/README.md#watershop-qualification)
+kept that benchmark: it took 236 seconds per warm tick (median) and set
+the allocation peak in all 20 ticks. The November workload below is a
+historical baseline. Start a new whole-tick baseline after retirement.
+
 **Status (2026-11-29, Watershop): all 104 completed ticks succeeded** in the
 24 hours ending Nov 30 at 01:38 UTC (Nov 29 at 17:38 Pacific), on native
 `pond 0.312.231`. The median tick took **13m42s**, 22% less than the Nov 25
@@ -26,7 +32,7 @@ The 12 feeds added about 10.4 kB per tick in all three windows; other work can
 vary. The [service journal](../README.operations.md#selfmon-io-diagnostics)
 supplies the tick and maintenance timings and I/O counters.
 
-**Keep the full-history journal count as a read benchmark.** Before each
+**November read benchmark.** Before each
 tick imports new systemd journal entries, the [runner](../config/scripts/run-selfmon.sh)
 runs `SELECT COUNT(*) FROM source` over `jsonlogs:///logs/journal/*.jsonl`
 in the pond. It discards the count and records the elapsed time (`read.seconds`)
@@ -79,7 +85,7 @@ queries took 2.38s; the streaming version took 0.64s with two metadata queries
 metadata time from manifest/layout time; `max_history_rows` counts the largest
 single node history buffered by the fold, not total process memory.
 
-The goal is less work for the **same tick**: keep the full-history benchmark, all measurement feeds, current timer, maintenance safeguards, and visible failures. Do not trade away history or correctness for a faster dashboard.
+The November goal was less work for the **same tick**, including the full-history benchmark, all measurement feeds, timer, maintenance safeguards, and visible failures.
 
 ## Baseline: 2026-11-23, `pond 0.309.228`
 
@@ -98,7 +104,7 @@ The tick from **15:23:25 to 15:53:55 UTC** took 30m30s, used 37m02s of CPU, and 
 
 These times are not additive savings. In particular, removing a template commit also removes its commit-log work.
 
-## Implementation order and completion criteria
+## Original November implementation order and completion criteria
 
 1. **Remove the duplicate journal scan (low complexity, outer repo).** In [run-selfmon.sh](../config/scripts/run-selfmon.sh), time cursor bootstrap separately, retain first-run seeding, and run the real count without first listing the directory. Verify the query's no-match behavior: an absent source or failed query must still set `read.ok=0` and count a failure, not publish a fast successful read. If the query cannot distinguish no files from valid empty input, use a stop-at-first-match existence check rather than another full listing. **Done when:** a normal tick does one full-history count, no full preflight listing, and returns the same row count on a fixed fixture.
 

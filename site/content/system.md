@@ -26,5 +26,5 @@ built around two OpenTelemetry Collectors.
 
 {{ figure src="./img/telemetry-system.svg" caption="Three sites, two
 OpenTelemetry Collectors: sensors merge at the pumphouse, traverse a
-radio link to the gateway, and reach the cloud as both an archival
-JSON stream and a live InfluxDB feed." /}}
+radio link to the gateway collector on Watershop, which archives JSON
+and forwards a live InfluxDB feed to the cloud." /}}

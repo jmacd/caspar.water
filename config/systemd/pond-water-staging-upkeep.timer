@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly water-staging upkeep during five-minute ingestion
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

@@ -30,23 +30,11 @@ locals {
   )))
 }
 
-# Stop services before any update.  Re-runs whenever any artifact changes.
+# Keep the existing dependency edge, but leave the running collector alone
+# until all uploads have succeeded.  The final restart applies the new files.
 resource "null_resource" "stop_services" {
   triggers = {
     artifact_hash = local.artifact_hash
-  }
-
-  connection {
-    type        = "ssh"
-    user        = var.ssh_user
-    host        = var.ipaddr
-    private_key = file(local.ssh_key)
-  }
-
-  provisioner "remote-exec" {
-    inline = [
-      "systemctl stop collector || true",
-    ]
   }
 }
 
@@ -74,9 +62,8 @@ resource "null_resource" "config_file" {
   }
 }
 
-# Upload binaries via rsync.  Re-runs only when that specific binary changes.
-# rsync gives real progress, resumes through brief network blips via TCP
-# backpressure, and skips unchanged blocks via its delta algorithm.
+# Upload binaries to a separate path so a failed transfer cannot corrupt the
+# running executable.  Retries resume through brief network blips.
 resource "null_resource" "binary" {
   for_each = local.binaries
 
@@ -90,16 +77,23 @@ resource "null_resource" "binary" {
   provisioner "local-exec" {
     command = <<-EOT
       set -euo pipefail
-      rsync -tv -P --inplace --timeout=120 --no-owner --no-group \
-        -e 'ssh -i ${local.ssh_key} -o ConnectTimeout=15 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new' \
-        ${each.value} \
-        ${var.ssh_user}@${var.ipaddr}:/home/debian/bin/${each.key}
+      for attempt in 1 2 3; do
+        if rsync -tv -P --inplace --timeout=120 --no-owner --no-group \
+          -e 'ssh -i ${local.ssh_key} -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new' \
+          ${each.value} \
+          ${var.ssh_user}@${var.ipaddr}:/home/debian/bin/${each.key}.new; then
+          exit 0
+        fi
+        if [ "$attempt" -lt 3 ]; then sleep 5; fi
+      done
+      echo 'Collector transfer failed after three attempts' >&2
+      exit 1
     EOT
   }
 }
 
-# Final setup: permissions, daemon-reload, start.  Re-runs whenever any
-# artifact changes (because we stopped the service).
+# Final setup: atomically replace the binary, reload and restart.  Re-runs
+# whenever any artifact changes.
 resource "null_resource" "start_services" {
   triggers = {
     artifact_hash = local.artifact_hash
@@ -118,11 +112,16 @@ resource "null_resource" "start_services" {
   }
 
   provisioner "remote-exec" {
-    inline = [
-      "chown root:root /home/debian/bin/collector",
-      "chmod +x /home/debian/bin/collector",
-      "systemctl daemon-reload",
-      "systemctl start collector",
-    ]
+    inline = concat(
+      ["set -e"],
+      [for name in keys(local.binaries) :
+        "chown root:root /home/debian/bin/${name}.new && chmod 0755 /home/debian/bin/${name}.new && mv -f /home/debian/bin/${name}.new /home/debian/bin/${name}"
+      ],
+      [
+        "systemctl daemon-reload",
+        "systemctl enable collector.service",
+        "systemctl restart collector.service",
+      ],
+    )
   }
 }

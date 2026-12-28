@@ -2,13 +2,14 @@
 """Exercise the published pond CLI and the probe failure/append contract without host services."""
 
 import json
+import os
 import unittest
 
 from deployment_fixture import DeploymentFixture
 
 
 class PondMeasurements(DeploymentFixture):
-    scripts = ("measure-pond.sh",)
+    scripts = ("measure-pond.sh", "pond-lock.sh")
 
     def setUp(self):
         super().setUp()
@@ -18,6 +19,10 @@ class PondMeasurements(DeploymentFixture):
 echo /fixture/store
 """)
         self.executable(self.bin / "pond", """#!/bin/sh
+if [ -n "$CHECK_READ_LOCK" ]; then
+    flock -n -E 42 "$CHECK_READ_LOCK" true
+    [ "$?" = 42 ] || { echo "probe without a shared lock: $1" >&2; exit 1; }
+fi
 case "${FAIL_PROBE:-}:$1" in
     unparseable:log) echo 'no transaction number'; exit 0 ;;
     list:list|log:log|limits:limits) echo "fixture failure: $1" >&2; exit 23 ;;
@@ -29,11 +34,15 @@ echo 'Peak memory usage: 2.50 MB'
 echo 'Run summary path=/job elapsed_s=3.250 outcome=ok'
 """)
         self.executable(self.bin / "systemctl", """#!/bin/sh
+unit=pond@selfmon
+if [ "$SELFMON_INSTANCE" = selfmon ]; then
+    unit=pond-selfmon@selfmon
+fi
 case "$*" in
-    '--user is-active pond-selfmon@selfmon.timer') echo active ;;
-    '--user show pond-selfmon@selfmon.timer -p TimersMonotonic --value') echo '{ OnUnitActiveUSec=30min ; }' ;;
-    '--user show pond-selfmon@selfmon.service -p ExecMainExitTimestamp --value') echo '2025-01-01 00:00:07 UTC' ;;
-    '--user show pond-selfmon@selfmon.service -p ExecMainStartTimestamp --value') echo '2025-01-01 00:00:00 UTC' ;;
+    "--user is-active $unit.timer") echo active ;;
+    "--user show $unit.timer -p TimersMonotonic --value") echo '{ OnUnitActiveUSec=30min ; }' ;;
+    "--user show $unit.service -p ExecMainExitTimestamp --value") echo '2025-01-01 00:00:07 UTC' ;;
+    "--user show $unit.service -p ExecMainStartTimestamp --value") echo '2025-01-01 00:00:00 UTC' ;;
     *) exit 1 ;;
 esac
 """)
@@ -45,8 +54,15 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def measure(self, **env):
+        env.setdefault("SELFMON_INSTANCE", "selfmon")
         return self.run_in_image("/bin/bash", "config/scripts/measure-pond.sh", "selfmon",
-                                 MEASURE_OUT_DIR="/fixture/metrics", SELFMON_INSTANCE="selfmon", **env)
+                                 MEASURE_OUT_DIR="/fixture/metrics", **env)
+
+    def test_probes_of_another_pond_exclude_maintenance(self):
+        self.create_pond()
+        result = self.measure(SELFMON_INSTANCE="other", XDG_RUNTIME_DIR="/fixture",
+                              CHECK_READ_LOCK=f"/fixture/watertown-{os.getuid()}-selfmon.lock")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unbootstrapped_volume_gets_a_baseline_then_real_probes_measure_the_volume(self):
         result = self.measure()

@@ -49,9 +49,13 @@ fi
 # Without this the selfmon pond's own status card read timer.active from
 # a nonexistent pond@<instance>.timer and was perpetually classified red.
 if [ "${POND_NAME}" = "${SELFMON_INSTANCE:-}" ]; then
+    # The parent tick already holds the native Selfmon lock.
     UNIT_PREFIX="pond-selfmon@"
 else
     UNIT_PREFIX="pond@"
+    # shellcheck source=pond-lock.sh
+    source "${SCRIPTS}/pond-lock.sh"
+    lock_pond "${POND_NAME}" shared 600
 fi
 
 # Source env file.  The probed pond's env, NOT the selfmon pond's.
@@ -170,7 +174,7 @@ fi
     # Container ponds run via pond@<name>.service; the selfmon pond runs
     # via pond-selfmon@<instance>.service.  UNIT_PREFIX selects the right
     # one.  The _self block in run-selfmon.sh contributes selfmon-only
-    # metrics such as read.seconds and sitegen.seconds; this script still
+    # metrics such as tick.failures and sitegen.seconds; this script still
     # probes the selfmon pond for the generic size, txn, and timer rows.
     UNIT="${UNIT_PREFIX}${POND_NAME}.service"
     PEAK_RSS_BYTES=$(journalctl --user -u "${UNIT}" \

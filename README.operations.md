@@ -86,8 +86,9 @@ Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
 runs the root Go module with hledger installed, plus the synthetic statement
 parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
 records its digest, and uses that image's `pond` binary and vendor assets for
-the water-config, self-monitoring, beacon, and Sitegen checks. Browser beacon
-tests use the Watertown revision pinned by this repository.
+the water-config, self-monitoring, beacon, and Sitegen checks. Browser tests
+use the pinned Watertown browser suite. The monitoring check loads the
+Caspar pages rendered by the latest image with synthetic sensor and run reports.
 
 `POND_BIN=/path/to/pond python3 config/scripts/check-site-inputs.py` checks
 the pond resource files without attaching remotes and runs Sitegen on the
@@ -122,14 +123,14 @@ Set `KEEP_WATER_SMOKE=1` to retain the temporary pond for inspection.
 
 The NFS JSON archive is the record we want to keep. InfluxDB is a secondary
 destination. For a successful Arrow request, pumphouse releases its copy after
-the gateway's NFS append returns **and** the InfluxDB exporter has accepted the
-batch into its queue. This acknowledges a successful file write, not a separate
-NFS `fsync` or backup. The InfluxDB HTTP write can finish later.
+the Watershop collector's NFS append returns **and** the InfluxDB exporter has
+accepted the batch into its queue. This acknowledges a successful file write,
+not a separate NFS `fsync` or backup. The InfluxDB HTTP write can finish later.
 
 | Stage | Buffer | When the caller gets success |
 |---|---|---|
-| [Pumphouse Arrow exporter](terraform/station/pumphouse/config.yaml) | Local disk, 100,000 metric points, 128 MiB per queue database | The sensor or scraper can continue after durable enqueue. One sender forwards the batch over the radio and waits for the gateway's acknowledgment. |
-| [Gateway metrics `queue_batch`](terraform/station/gateway/config.yaml) | RAM, 100,000 metric points, one consumer | `wait_for_result: true` waits for both downstream exporters to return. `block_on_overflow: true` makes a full queue apply backpressure. |
+| [Pumphouse Arrow exporter](terraform/station/pumphouse/config.yaml) | Local disk, 100,000 metric points, 128 MiB per queue database | The sensor or scraper can continue after durable enqueue. One sender forwards the batch over the radio and waits for Watershop's acknowledgment. |
+| [Watershop metrics `queue_batch`](terraform/station/watershop/collector.yaml.tftpl) | RAM, 100,000 metric points, one consumer | `wait_for_result: true` waits for both downstream exporters to return. `block_on_overflow: true` makes a full queue apply backpressure. |
 | [InfluxDB exporter](storage/influxdbexporter/factory.go) | RAM, 1,000 **requests** by default | `wait_for_result: false` returns on enqueue; `block_on_overflow: true` waits for space if full. The exporter handles HTTP retries itself. |
 
 **Collect before the radio link.** Previously, gateway-side edgemon scrapes
@@ -138,7 +139,7 @@ scrape that never happened. Pumphouse now scrapes `127.0.0.1:8888` every 30
 seconds and sends those points through the same disk queue as Sparkplug and pH.
 The `pumphouse` job and original `instance` label preserve series identity.
 Prometheus `up` now measures the local scrape; edgemon's ping latency and loss
-still measure the link to the gateway.
+measure the link to Watershop.
 
 **Size the pumphouse queue for outages.** The previous five-minute retry budget
 expired during an otherwise recoverable stall. `timeout: 10m` gives **one
@@ -159,17 +160,17 @@ Budget room for both files: with about 959 MiB free at rollout, even allowing
 128 MiB each for the database and scratch left about 703 MiB of headroom.
 
 **Keep the acknowledgment behind the archive write.** The custom `jsonfile`
-exporter appends synchronously. The gateway therefore puts the in-memory
+exporter appends synchronously. Watershop therefore puts the in-memory
 [`queue_batch` processor](collector/build.yaml) *before* the metrics fan-out;
 the logs pipeline is unchanged. The processor's 200 ms batch flush controls
 how long it collects a batch, not how long NFS may take to write it. The
-battery-backed gateway can buffer in RAM: during a stall, pumphouse still owns
-the unacknowledged batch and accumulates the backlog on disk. Gateway capacity
+Watershop collector can buffer in RAM: during a stall, pumphouse still owns
+the unacknowledged batch and accumulates the backlog on disk. Watershop capacity
 is a burst limit, not another 62 hours of durable retention. InfluxDB retries
 transient HTTP failures with jittered exponential backoff and no time limit.
 A sustained outage can cause backpressure once its queue fills; a later HTTP
 failure alone does not replay an NFS append. InfluxDB points accepted only
-into RAM can be lost on gateway restart.
+into RAM can be lost on collector restart.
 
 **Read the archive by series and timestamp when diagnosing loss.** If the
 append succeeds but the acknowledgment times out or is lost, a retry can append
@@ -179,13 +180,67 @@ timestamps and each had 59 exact duplicate readings in the archive. Count
 missing timestamps and duplicates separately. Queue database size measures
 allocated space, not the number of points waiting to be sent.
 
-## Gateway collector boot recovery
+## Watershop collector and cutover
 
-The gateway (`192.168.80.40`, hostname `linux`) retains
-`RequiresMountsFor=/home/system` so the collector cannot write underneath an
-unmounted NFS archive. NetworkManager can finish its boot wait before Ethernet
-has carrier; a failed mount then blocks collector startup. `Restart=always`
-retries process exits, not failed dependency jobs.
+Watershop (`192.168.80.160`, hostname `watershop`) owns collection while the
+former gateway (`192.168.80.40`, hostname `linux`) is away for service. The
+Watershop collector uses the same production InfluxDB organization and bucket
+and appends to the existing NFS archive:
+`/home/shared/water/archive/data/casparwater.json` (metrics) and
+`/home/shared/water/archive/data/systemlogs.json` (legacy logs; no active sender).
+It also receives Septic Station metrics on a separate Arrow listener
+(`192.168.80.160:4319`) and writes `/home/shared/septic/archive/data/septicstation.json`.
+The Septic pipeline writes only to its own archive; it does not send to InfluxDB.
+It runs as `jmacd`, with no shell wrapper. Terraform installs a native ARM64
+collector, a system service, a retry timer, and a root-only environment file.
+Keep the existing InfluxDB production write token in Watershop's ignored
+`terraform.tfvars` as `collector_influxdb_token`, or set `TF_VAR_collector_influxdb_token`;
+do not put it in Git or in a command line.
+
+Build and deploy the receiver **before** changing either sender:
+
+```bash
+make -C collector collector.arm64
+cd terraform/station/watershop
+terraform init
+terraform plan -target=null_resource.collector
+terraform apply -target=null_resource.collector
+ssh watershop.casparwater.us 'sudo systemctl status collector.service collector-retry.timer --no-pager; sudo ss -ltnp "( sport = :4317 or sport = :4319 )"'
+```
+
+Then deploy the Pumphouse and Septic Station senders:
+
+```bash
+make -C collector collector.bbb
+make -C cmd/edgemon edgemon.bbb
+cd terraform/station/pumphouse
+terraform init
+terraform apply
+cd ../septicstation
+terraform init
+terraform apply
+```
+
+Pumphouse and Septic Station retain their disk queues while Watershop is
+unavailable. Septic Station previously wrote directly to the same NFS archive;
+its local `jsonfile` exporter is removed so only Watershop writes that file.
+Confirm fresh timestamps in both NFS metrics archives and
+`journalctl -u collector.service` on Watershop after changing the senders.
+Pumphouse Monitor is inactive and is not part of this cutover. The former
+gateway Terraform remains available for rollback; do not run both collectors
+against the archive, and disable the former gateway collector before
+reconnecting that machine when it returns.
+Restore Pumphouse's gateway endpoint only after that receiver is healthy.
+For Septic, stop the Arrow sender before restoring its direct NFS writer.
+
+### Boot recovery
+
+The Watershop collector requires `home-shared.automount`. The network can
+report online before a route to the archive exists. Before triggering the
+automount, the collector probes TCP port 2049 on the server named by
+`home-shared.mount` in `/etc/fstab`. It then checks that both the water and
+septic archive directories are writable and backed by NFS. A failed preflight
+retries after five seconds. Stopping the mount also stops the collector.
 
 `collector-retry.timer` retries starting the service every minute, with an
 additional activation 30 seconds after boot. Starting an already-active service
@@ -209,10 +264,9 @@ sudo systemctl start collector.service
 sudo systemctl start collector-retry.timer
 ```
 
-The gateway Terraform setup installs and enables both units; teardown stops
-the timer first. Inspect recovery with `systemctl list-timers
-collector-retry.timer --all --no-pager` and `journalctl -u collector.service
--u home-system.mount --no-pager`.
+Terraform installs and enables both units. Inspect recovery on Watershop with
+`systemctl list-timers collector-retry.timer --all --no-pager` and
+`journalctl -u collector.service -u home-shared.mount --no-pager`.
 
 ## Watershop deployment
 
@@ -337,9 +391,11 @@ identity. Roll out in order:
    site-prod and noyo-prod builds. Enable it only after step 2, because before
    then the cloud host has no beacon endpoint.
 
-Until each production site has an accepted view, its report shows
-unavailable and the timer run fails; an empty beacon source is not yet treated
-as no data.
+Deploy a Watertown release supporting `exports[].allow_empty` on each
+analytics host before applying the template. A successful query with no
+views in the last 30 UTC days renders "No reported data available." and
+the timer succeeds. Missing required inputs and ingest, query or publication
+errors still fail the run.
 
 The following single-site configurations remain useful for standalone setups
 and integration checks:
@@ -548,7 +604,69 @@ it to `false` explicitly only for a controlled production initialization or
 reset, and restore it to `true` after the seed and normal-limit canaries below
 pass.
 
+### Selfmon incremental packs and the daily audit
+
+`selfmon_incremental_packs` defaults to `false`. Publish and install the
+Watertown Debian package supporting `pond maintain --incremental-packs` and
+the extended full `pond fsck` **before** opting in. On a reviewed Watershop
+apply, select Selfmon only (`deploy_selfmon=true`, `deploy_staging=false`,
+`deploy_production=false`, `reset_instances=[]`) and set
+`selfmon_incremental_packs=true`. The shared upload warning above still
+applies. Each opted-in Selfmon deployment requires a successful baseline
+check before starting the timers.
+
+The regular tick keeps its one-minute schedule, threshold of 100 and
+separate measurement transactions. Maintenance may reuse
+complete 4 MiB file pack objects, checking the crossing leaf and tail. It
+still fully repacks selected tables. An unchanged length is not proof of
+intact historical bytes. A **separate user service** runs full `fsck`
+daily at host midnight, with catch-up after downtime. It stops new ticks,
+waits for the running tick to finish and checks source leaves and retained
+pack objects. The wait, CPU, I/O and exit status belong to the audit unit,
+outside `selfmon_io` and `tick.failures`. Record the gap separately when
+comparing tick counts.
+
+On Watershop, inspect the two timers and the last audit:
+
+```bash
+systemctl --user list-timers --all 'pond-selfmon*@watershop-selfmon.timer'
+systemctl --user show pond-selfmon-fsck@watershop-selfmon.service -p Result -p ExecMainExitTimestamp
+journalctl --user -u pond-selfmon-fsck@watershop-selfmon.service --since '2 days ago'
+```
+
+Success resumes a previously active tick timer. A failed or interrupted
+check leaves `~/watertown/state/watershop-selfmon.fsck-hold` in place.
+The tick, reboot and Selfmon redeploy all respect that hold. Preserve the
+logs and pond, investigate the failure and verify the source data. Never
+reset the pond or remove the hold to bypass a failed check.
+
+After operator review and any repair, stop both timers, confirm the audit
+service is no longer running, and retry with the tick timer still stopped:
+
+```bash
+systemctl --user stop pond-selfmon@watershop-selfmon.timer pond-selfmon-fsck@watershop-selfmon.timer
+```
+
+Once ready to retry:
+
+```bash
+rmdir ~/watertown/state/watershop-selfmon.fsck-hold &&
+  systemctl --user start pond-selfmon-fsck@watershop-selfmon.service
+```
+
+After a successful retry, resume with `systemctl --user enable --now
+pond-selfmon-fsck@watershop-selfmon.timer pond-selfmon@watershop-selfmon.timer`.
+If the baseline failed during an apply, finish the reviewed deploy instead.
+To revert to full packing after a clean audit, redeploy Selfmon with the
+option off.
+
 ### Selfmon I/O diagnostics
+
+Journal ingestion resumes from its saved cursor. The runner no longer
+counts the entire retained journal before each ingest. New `_self.jsonl`
+rows keep `read.seconds` and `read.ok` null so historical measurements
+remain queryable. Compare tick time, CPU, I/O and allocation peaks only
+within the same workload; use `pack` phase counters to assess packing.
 
 The [Watershop selfmon performance plan](docs/selfmon-performance-plan.md)
 records the `0.309.228` baseline, the next fixes, and how to measure them.
@@ -726,11 +844,21 @@ tail -c +$((N + 1)) /var/log/watertown-selfmon/<instance>/<name>.jsonl | head -1
 
 ### Status freshness and failed runs
 
-The operator page (`/status`) shows two clocks. Sensor `generated_at` is the
-last evaluation against committed data. Water, septic and Noyo publish after
-each commit, and `pond-monitor@<instance>.timer` reevaluates the last commit
-every five minutes with `run-monitor.sh`, independently of producer ticks.
-Inspect `journalctl --user -u 'pond-monitor@*'` for evaluation failures.
+`/monitoring.html` uses Watertown's `monitor_status` shortcode to show sensor
+readings and the reasons for each check. Site builders need `0.325.248` or
+later before pulling this page. For failed or overdue jobs, see
+[Watershop Selfmon](http://watershop.casparwater.us/selfmon/index.html).
+
+In `status.json`, `generated_at` records the last evaluation against committed
+data. Water, septic and Noyo publish after each commit, and
+`pond-monitor@<instance>.timer` reevaluates the last commit every five minutes
+with `run-monitor.sh`, independently of producer ticks.
+The read-only monitor and Selfmon probes share the host lock for the pond
+they read. Writers hold it exclusively through maintenance so vacuum cannot
+remove files from an active reader's snapshot. A monitor waiting more than
+two minutes fails visibly and leaves the last report intact. A measurement
+probe waits up to ten minutes. Inspect `journalctl --user -u 'pond-monitor@*'`
+for evaluation failures.
 `run.json` is written by systemd after the service exits, including image-pull,
 ingest and maintenance failures. The first failure alarms until the next
 successful run. Neither publishing a report nor finishing a run changes the
@@ -802,7 +930,7 @@ is the release gate.
 
 | Instance | Type | Timer interval | Remote |
 |----------|------|---------------|--------|
-| water-staging | water | 1h | `s3://water-staging-0002` |
+| water-staging | water | 1h (5min during trial) | `s3://water-staging-0002` |
 | noyo-staging | noyo | 1h | `s3://noyo-staging-0002` |
 | septic-staging | septic | 1h | `s3://septic-staging-0002` |
 | site-staging | site | 3h | pulls the three staging MinIO buckets |
@@ -810,6 +938,23 @@ is the release gate.
 | noyo-prod | noyo | 1h | `az://noyo-prod-0003` |
 | septic-prod | septic | 1h | `az://septic-prod-0003` |
 | site-prod | site | 3h | read-only pulls of the three production Azure containers |
+
+### Five-minute water-staging trial
+
+`water_staging_five_minute_ingest` defaults to `false`. On a reviewed
+staging-only apply, set it to `true` with `deploy_selfmon=false`,
+`deploy_production=false` and `reset_instances=[]`. Review the shared
+configuration upload as described above. The `pond@water-staging` timer
+ingests the entire feed every five minutes. Its run report covers ingestion
+and post-commit work. `pond-water-staging-upkeep.timer` refreshes the image
+and runs maintenance hourly under the same lock, without writing `run.json`.
+The read-only monitor still evaluates idle periods. Production ingestion
+stays hourly and both site builds stay on their three-hour schedules.
+
+Compare a day with the hourly baseline: pressure observation to publication
+delay, gaps, overlapping runs, CPU, I/O and backup operations. If the writer
+falls behind, set the flag back to `false` and repeat the staging apply.
+It drains upkeep and restores the combined hourly job without a pond reset.
 
 ### Diagnostics
 

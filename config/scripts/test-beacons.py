@@ -336,16 +336,17 @@ http://127.0.0.1:{self.port} {{
 
         run("init", "--birthplace", "analytics-staging-test")
         template = (ROOT / "config/analytics/site-pond.yaml.tftpl").read_text()
+        run("mkdir", "-p", "/analytics/templates")
+        run("copy", (ROOT / "config/analytics/site/overview.md").as_uri().replace("file:", "host:"),
+            "/analytics/templates/overview.md")
         now = time.time()
         for site, count, base in [("caspar", 2, "/"), ("noyo", 3, "/noyo-harbor/")]:
             logs = self.work / "logs" / site
             logs.mkdir(parents=True)
             event = {"ts": rfc3339(now), "schema_version": 1, "event": "pageview", "status": 204,
                      "site_id": f"{site}-staging", "page_uri": base}
-            (logs / "beacons.log").write_text(
-                "".join(json.dumps(event) + "\n" for _ in range(count))
-                + json.dumps({**event, "site_id": "wrong-site"}) + "\n"
-            )
+            log = logs / "beacons.log"
+            log.write_text(json.dumps({**event, "ts": rfc3339(now - 31 * 86400)}) + "\n")
             config = self.work / f"{site}-pond.yaml"
             config.write_text(template.replace("${site}", site).replace("${title}", site)
                               .replace("${environment}", "staging")
@@ -369,6 +370,15 @@ http://127.0.0.1:{self.port} {{
             inventory = published / "_analytics/pages.parquet"
             run("copy", inventory.as_uri().replace("file:", "host:"),
                 f"/analytics/{site}/pages.parquet")
+            if site == "noyo":
+                quiet = self.work / "quiet-noyo"
+                run("run", "/etc/site-noyo", "--", "build", str(quiet))
+                self.assertIn("No reported data available.", (quiet / "index.html").read_text())
+                self.assertFalse(list(quiet.rglob("*.parquet")))
+            with log.open("a") as output:
+                output.write("".join(json.dumps(event) + "\n" for _ in range(count)))
+                output.write(json.dumps({**event, "site_id": "wrong-site"}) + "\n")
+            run("run", f"/etc/ingest-{site}", "push")
             public = run("cat", f"/analytics/{site}/public", "--format=csv")
             self.assertIn(f",{site},{count}", public)
             for private in ["page_uri", "site_id", "wrong-site"]:
@@ -387,9 +397,6 @@ http://127.0.0.1:{self.port} {{
             catalog = self.work / "caspar-published" / mount / "_analytics/catalog.json"
             self.assertEqual(json.loads(catalog.read_text())["site_id"], f"{site}-staging")
 
-        run("mkdir", "-p", "/analytics/templates")
-        run("copy", (ROOT / "config/analytics/site/overview.md").as_uri().replace("file:", "host:"),
-            "/analytics/templates/overview.md")
         for site in ["caspar", "noyo"]:
             report = self.work / f"{site}-report"
             run("run", f"/etc/site-{site}", "--", "build", str(report))

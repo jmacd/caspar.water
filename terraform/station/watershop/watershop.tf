@@ -54,9 +54,9 @@ locals {
       volume         = "pond-water-staging-0002"
       remote_backend = "minio"
       azure_mirror   = false
-      interval       = "1h"
+      interval       = var.water_staging_five_minute_ingest ? "5min" : "1h"
       boot_delay     = "2min"
-      extra_env      = "DATA_DIR=${var.water_data_dir}\nSITE_BASE_URL=/"
+      extra_env      = "DATA_DIR=${var.water_data_dir}\nSITE_BASE_URL=/\nWATER_STAGING_FIVE_MINUTE_INGEST=${var.water_staging_five_minute_ingest}"
     }
     water-prod = {
       s3         = local.no_s3
@@ -133,7 +133,7 @@ locals {
       # per-unit jsonl files, has room for its ~207MiB external sort instead
       # of OOMing.  Requires a pond binary built on or after 2026-06-30,
       # commit a84fb9bc; older binaries ignore this and stay at 512MiB.
-      extra_env = "SELFMON=1\nPOND_MEMORY_LIMIT_MB=2048\nDEB_CHANNEL=latest"
+      extra_env = "SELFMON=1\nPOND_MEMORY_LIMIT_MB=2048\nDEB_CHANNEL=latest\nSELFMON_INCREMENTAL_PACKS=${var.selfmon_incremental_packs}"
       selfmon   = true
     }
   }
@@ -310,10 +310,12 @@ resource "local_file" "timer_files" {
   content         = <<-EOT
 [Unit]
 Description=Watertown ${each.key} (every ${each.value.interval})
-
+%{if lookup(each.value, "selfmon", false)}ConditionPathExists=!${local.base_dir}/state/${each.key}.fsck-hold
+%{endif}
 [Timer]
 OnBootSec=${each.value.boot_delay}
-OnUnitActiveSec=${each.value.interval}
+OnUnitActiveSec=${each.value.interval}%{if each.key == "water-staging" && var.water_staging_five_minute_ingest}
+AccuracySec=1s%{endif}
 
 [Install]
 WantedBy=timers.target
@@ -372,17 +374,62 @@ resource "null_resource" "watershop" {
 
   # Preserve live configuration for instances excluded from this deployment.
   provisioner "remote-exec" {
-    inline = [
-      "set -e",
-      "mkdir -p ${local.base_dir}/config",
-      "mkdir -p ${local.base_dir}/env",
-      "mkdir -p ${local.base_dir}/incoming-env",
-      "chmod 700 ${local.base_dir}/incoming-env",
-      "mkdir -p ${local.base_dir}/timers",
-      "mkdir -p ${local.base_dir}/state",
-      "mkdir -p ${local.base_dir}/www",
-      "mkdir -p ${local.home}/.config/systemd/user",
-    ]
+    inline = concat(
+      ["set -e"],
+      var.deploy_staging ? [<<-EOT
+        if test -f ${local.home}/.config/systemd/user/pond-water-staging-upkeep.timer; then
+          systemctl --user disable --now pond-water-staging-upkeep.timer
+          while true; do
+            state=$(systemctl --user show pond-water-staging-upkeep.service -p ActiveState --value)
+            case "$state" in
+              inactive|failed) break ;;
+              activating|active|deactivating) sleep 5 ;;
+              *) echo "Unexpected water-staging upkeep state: $state" >&2; exit 1 ;;
+            esac
+          done
+        fi
+      EOT
+      ] : [],
+      # Drain Selfmon before replacing its runner or environment. Never
+      # terminate an audit or allow a new tick before the baseline succeeds.
+      [for name in local.selfmon_instance_names :
+        <<-EOT
+        units=${local.home}/.config/systemd/user
+        hold=${local.base_dir}/state/${name}.fsck-hold
+        test ! -e "$hold" || { echo 'Selfmon fsck active or held: ${name}' >&2; exit 1; }
+        if test -f "$units/pond-selfmon-fsck@.timer"; then
+          systemctl --user stop pond-selfmon-fsck@${name}.timer
+          state=$(systemctl --user show pond-selfmon-fsck@${name}.service -p ActiveState --value)
+          case "$state" in
+            inactive|failed) ;;
+            *) echo 'Selfmon fsck in progress: ${name}' >&2; exit 1 ;;
+          esac
+          test ! -e "$hold" || { echo 'Selfmon fsck requires review: ${name}' >&2; exit 1; }
+        fi
+        if test -f "$units/pond-selfmon@${name}.timer"; then
+          systemctl --user disable --now pond-selfmon@${name}.timer
+          while true; do
+            state=$(systemctl --user show pond-selfmon@${name}.service -p ActiveState --value)
+            case "$state" in
+              inactive|failed) break ;;
+              activating|active|deactivating) sleep 5 ;;
+              *) echo "Unexpected Selfmon state: $state" >&2; exit 1 ;;
+            esac
+          done
+        fi
+        EOT
+      ],
+      [
+        "mkdir -p ${local.base_dir}/config",
+        "mkdir -p ${local.base_dir}/env",
+        "mkdir -p ${local.base_dir}/incoming-env",
+        "chmod 700 ${local.base_dir}/incoming-env",
+        "mkdir -p ${local.base_dir}/timers",
+        "mkdir -p ${local.base_dir}/state",
+        "mkdir -p ${local.base_dir}/www",
+        "mkdir -p ${local.home}/.config/systemd/user",
+      ],
+    )
   }
 
   # Push shared configs from repo root
@@ -466,7 +513,9 @@ resource "null_resource" "watershop" {
 
         # Install systemd unit templates (container + selfmon native)
         "cp ${local.base_dir}/config/systemd/pond@.service ${local.home}/.config/systemd/user/",
+        var.deploy_staging && var.water_staging_five_minute_ingest ? "cp ${local.base_dir}/config/systemd/pond-water-staging-upkeep.service ${local.base_dir}/config/systemd/pond-water-staging-upkeep.timer ${local.home}/.config/systemd/user/" : ":",
         "cp ${local.base_dir}/config/systemd/pond-selfmon@.service ${local.home}/.config/systemd/user/",
+        "cp ${local.base_dir}/config/systemd/pond-selfmon-fsck@.service ${local.base_dir}/config/systemd/pond-selfmon-fsck@.timer ${local.home}/.config/systemd/user/",
         # Selfmon deb auto-update units (native): hourly oras pull + dpkg -i
         # of the newest pond .deb OCI artifact.  Template units activated
         # per selfmon instance below.
@@ -490,9 +539,6 @@ resource "null_resource" "watershop" {
           [":"],
           [for name in local.container_instance_names :
             "systemctl --user stop pond@${name}.timer pond@${name}.service 2>/dev/null || true"
-          ],
-          [for name in local.selfmon_instance_names :
-            "systemctl --user stop pond-selfmon@${name}.timer pond-selfmon@${name}.service 2>/dev/null || true"
           ],
           [for name in local.monitor_instance_names :
             "systemctl --user stop pond-monitor@${name}.timer pond-monitor@${name}.service 2>/dev/null || true"
@@ -560,6 +606,9 @@ resource "null_resource" "watershop" {
       [for name in local.selfmon_instance_names :
         "${local.base_dir}/config/scripts/update-selfmon.sh ${name}"
       ],
+      length(local.selfmon_instance_names) > 0 && var.selfmon_incremental_packs ? [
+        "/usr/bin/pond maintain --help | grep -q -- '--incremental-packs' || { echo 'Install a pond package supporting --incremental-packs before opting in' >&2; exit 1; }",
+      ] : [],
       # Provision per-instance metrics dir (writable by the user that
       # runs the selfmon timer).
       [for name in local.selfmon_instance_names :
@@ -741,6 +790,18 @@ resource "null_resource" "watershop" {
         endswith(name, "-prod") && !var.activate_production_timers
         ? "systemctl --user disable --now pond-monitor@${name}.timer 2>/dev/null || true"
         : "systemctl --user enable --now pond-monitor@${name}.timer"
+      ],
+      var.deploy_staging && var.water_staging_five_minute_ingest ? [
+        "systemctl --user enable --now pond-water-staging-upkeep.timer"
+      ] : [],
+      # The tick timer is stopped. Require a successful baseline before
+      # enabling incremental runs, then schedule fsck separately from ticks.
+      [for name in local.selfmon_instance_names :
+        "systemctl --user start pond-selfmon-fsck@${name}.service"
+        if var.selfmon_incremental_packs
+      ],
+      [for name in local.selfmon_instance_names :
+        "systemctl --user ${var.selfmon_incremental_packs ? "enable" : "disable"} --now pond-selfmon-fsck@${name}.timer"
       ],
       [for name in local.selfmon_instance_names :
         "systemctl --user enable --now pond-selfmon@${name}.timer"

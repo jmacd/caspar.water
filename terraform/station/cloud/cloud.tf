@@ -292,6 +292,7 @@ resource "null_resource" "site_runtime" {
   triggers = {
     runtime_hash = sha256(join("", [
       filesha256("${local.config_src}/scripts/install-oras.sh"),
+      filesha256("${local.config_src}/scripts/pond-lock.sh"),
       filesha256("${local.config_src}/scripts/pond-native.sh"),
       filesha256("${local.config_src}/scripts/run.sh"),
       filesha256("${local.config_src}/scripts/update-selfmon.sh"),
@@ -464,6 +465,7 @@ resource "null_resource" "caddyfile" {
 resource "null_resource" "analytics_runtime" {
   triggers = {
     runtime_hash = sha256(join("", [
+      filesha256("${local.config_src}/scripts/pond-lock.sh"),
       filesha256("${local.config_src}/scripts/pond-native.sh"),
       filesha256("${local.config_src}/scripts/run.sh"),
       filesha256("${local.config_src}/scripts/run-analytics.sh"),
