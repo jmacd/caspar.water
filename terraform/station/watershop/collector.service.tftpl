@@ -1,8 +1,9 @@
 [Unit]
 Description=Caspar Water Watershop Collector
 Wants=network-online.target
-After=network-online.target
-RequiresMountsFor=${archive_dir}
+Requires=home-shared.automount
+After=network-online.target home-shared.automount
+PartOf=home-shared.mount
 StartLimitIntervalSec=0
 
 [Service]
@@ -12,8 +13,15 @@ Restart=always
 RestartSec=5
 TimeoutStopSec=2min
 EnvironmentFile=/etc/caspar-water-collector/collector.env
+# RequiresMountsFor would force NFS before the LAN route exists. Probe the
+# fstab server before touching the automount; RestartSec retries a failed probe.
+ExecStartPre=/usr/bin/python3 -c "import socket, subprocess; \
+    source = subprocess.check_output(['systemctl', 'show', 'home-shared.mount', '-p', 'What', '--value'], text=True); \
+    socket.create_connection((source.split(':/', 1)[0].strip('[]'), 2049), timeout=3).close()"
 ExecStartPre=/usr/bin/test -w ${archive_dir}
 ExecStartPre=/usr/bin/findmnt -T ${archive_dir} --types nfs,nfs4 --noheadings --output TARGET
+ExecStartPre=/usr/bin/test -w ${septic_archive_dir}
+ExecStartPre=/usr/bin/findmnt -T ${septic_archive_dir} --types nfs,nfs4 --noheadings --output TARGET
 ExecStart=/usr/local/bin/caspar-water-collector --config /etc/caspar-water-collector/config.yaml
 
 [Install]
