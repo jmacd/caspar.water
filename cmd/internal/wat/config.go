@@ -41,6 +41,7 @@ type Config struct {
 	LedgerAccounts     []string                `yaml:"ledger_accounts"`
 	BillableExpenses   []string                `yaml:"billable_expenses,omitempty"`
 	MonthlyExpenses    []string                `yaml:"monthly_expenses,omitempty"`
+	AccrualChecks      AccrualCheckSettings    `yaml:"accrual_checks,omitempty"`
 	BillingClasses     map[string]string       `yaml:"billing_classes,omitempty"`
 	Billing            *BillingSettings        `yaml:"billing,omitempty"`
 	BillingChecks      *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
@@ -68,6 +69,44 @@ type Config struct {
 
 type BankAccountConfig struct {
 	Account string `yaml:"account"`
+}
+
+type AccrualCheckSettings struct {
+	Prepayments []string `yaml:"prepayments,omitempty"`
+	Payables    []string `yaml:"payables,omitempty"`
+}
+
+func accountOrChild(account, selector string) bool {
+	return account == selector || strings.HasPrefix(account, selector+":")
+}
+
+func matchesAccountSelector(account string, selectors []string) bool {
+	return slices.ContainsFunc(selectors, func(selector string) bool {
+		return accountOrChild(account, selector)
+	})
+}
+
+func (c Config) validateCheckAccounts() error {
+	declared := c.postingAccounts()
+	for _, list := range []struct {
+		key, category string
+		selectors     []string
+	}{
+		{"monthly_expenses", "Expense", c.MonthlyExpenses},
+		{"accrual_checks.prepayments", "Asset", c.AccrualChecks.Prepayments},
+		{"accrual_checks.payables", "Liability", c.AccrualChecks.Payables},
+	} {
+		seen := make(map[string]bool)
+		for _, selector := range list.selectors {
+			if seen[selector] || !strings.HasPrefix(selector, list.category+":") || !slices.ContainsFunc(declared, func(account string) bool {
+				return accountOrChild(account, selector)
+			}) {
+				return fmt.Errorf("%s: expected a distinct declared %s account or parent, got %q", list.key, list.category, selector)
+			}
+			seen[selector] = true
+		}
+	}
+	return nil
 }
 
 type StatementConfig struct {
@@ -252,14 +291,8 @@ func LoadConfig(path string) (Config, error) {
 		}
 		accounts[name] = true
 	}
-	monthly := map[string]bool{}
-	for _, name := range cfg.MonthlyExpenses {
-		if monthly[name] || !strings.HasPrefix(name, "Expense:") || !slices.ContainsFunc(cfg.postingAccounts(), func(a string) bool {
-			return a == name || strings.HasPrefix(a, name+":")
-		}) {
-			return cfg, fmt.Errorf("monthly_expenses: expected a distinct declared expense account or parent, got %q", name)
-		}
-		monthly[name] = true
+	if err := cfg.validateCheckAccounts(); err != nil {
+		return cfg, err
 	}
 	for index := range cfg.BankAccounts {
 		bank := &cfg.BankAccounts[index]

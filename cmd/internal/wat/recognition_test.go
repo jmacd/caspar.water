@@ -42,20 +42,25 @@ func recognitionFixture(t *testing.T) (*Books, string) {
 	for _, name := range []string{testTaxAsset, testTaxExpense, testTaxLiability, testInsuranceAsset, testInsuranceLiability, "Expense:684.000:Insurance:General"} {
 		config = strings.Replace(config, "ledger_accounts:\n", "ledger_accounts:\n  - "+name+"\n", 1)
 	}
+	config += "accrual_checks:\n  prepayments: [Asset:174.001:Prepaid]\n  payables: [Liability:231.002]\n"
 	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)
 	require.NoError(t, err)
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	bank := bankJournal(t, b, "Bank:131.200:Checking")
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "tax.pdf"), []byte("%PDF-tax"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "policy.pdf"), []byte("%PDF-policy"), 0600))
 	require.NoError(t, os.WriteFile(bank, []byte(`2022-03-04 Journal | Test tax payment
     ; id: test-tax
+    ; receipt: receipts/tax.pdf
     Bank:131.200:Checking  $-150.03
     Equity:218.000:Owner  $30
     `+testTaxAsset+`  $120.03
 
 2023-10-25 Journal | Insurance premium
     ; id: test-insurance
+    ; receipt: receipts/policy.pdf
     Bank:131.200:Checking  $-120.05
     `+testInsuranceAsset+`  $120.05
 `), 0600))
@@ -351,16 +356,19 @@ func TestRecognitionManualPrepayments(t *testing.T) {
 	manual := b.Config.fixtureManual()
 	const sources = `2021-01-15 ! Journal | Owner-funded tax
     ; id: tax-h1
+    ; receipt: receipts/tax.pdf
     ` + testTaxAsset + `  $60.03
     Equity:218.000:Owner
 
 2021-07-01 ! Journal | Tax payable
     ; id: tax-h2
+    ; receipt: receipts/tax.pdf
     ` + testTaxAsset + `  $66.03
     ` + testTaxLiability + `
 
 2021-02-19 ! Journal | Owner-funded policy
     ; id: policy
+    ; receipt: receipts/policy.pdf
     ` + testInsuranceAsset + `  $120.05
     Equity:218.000:Owner
 `
@@ -542,7 +550,7 @@ func TestReadableRecognitionRecordsNewSources(t *testing.T) {
 	report, err := RecognitionMarkers(b.Config)
 	require.NoError(t, err)
 	require.Contains(t, report, "2 missing recognition marker(s)")
-	require.Contains(t, report, "books/2021/bank-checking.journal:5")
+	require.Contains(t, report, "books/2021/bank-checking.journal:6")
 	require.Contains(t, report, "After "+testTaxAsset+"  $120.03")
 	require.Equal(t, source, read(t, bank))
 	require.Equal(t, original, read(t, evidencePath))
@@ -561,7 +569,7 @@ func TestReadableRecognitionRecordsNewSources(t *testing.T) {
 	require.NoError(t, os.WriteFile(bank, []byte(reorder(source)), 0600))
 	ordered, err := RecognitionMarkers(b.Config)
 	require.NoError(t, err)
-	require.Equal(t, strings.Replace(report, "bank-checking.journal:5", "bank-checking.journal:3", 1), ordered)
+	require.Equal(t, strings.Replace(report, "bank-checking.journal:6", "bank-checking.journal:4", 1), ordered)
 	first, _, ok := strings.Cut(migrated, "2023-10-25")
 	require.True(t, ok)
 	_, last, ok := strings.Cut(source, "2023-10-25")
@@ -742,7 +750,7 @@ func TestRecognitionEqualDebitsAndPaymentOrder(t *testing.T) {
 	b, bank := markedRecognitionFixture(t)
 	const debit = "    " + testTaxAsset + "  $120.03\n"
 	const credit = "    Bank:131.200:Checking  $-240.06\n"
-	const header = "2022-03-04 Journal | Taxes\n    ; id: test-tax\n"
+	const header = "2022-03-04 Journal | Taxes\n    ; id: test-tax\n    ; receipt: receipts/tax.pdf\n"
 	prepare := func(postings string, number int) *recognitionPlan {
 		t.Helper()
 		require.NoError(t, os.WriteFile(bank, []byte(header+postings), 0600))

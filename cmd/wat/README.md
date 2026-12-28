@@ -206,20 +206,25 @@ extraction. The hash below is illustrative; let Wat supply it from the PDF.
   Record the expense when incurred and settle the liability when paid.
   Transfers, purchases of assets and funding a prepayment have their
   own counteraccounts.
-- Attach support for expenses and 231 payables. A statement row documents
-  the payment; attach the invoice to the original charge. Wat verifies
+- Attach support for expenses, selected prepaid asset debits and selected payables.
+  If one settlement document covers several entries, link it to each one.
+  An `id` identifies an entry; it does not document the charge. Wat verifies
   generated [amortizations](#amortization-markers) against the source
   posting instead of repeating its receipts every month.
-- Wat checks each 231 account's balance at the end of each effective
+- Wat checks each selected payable's balance at the end of each effective
   posting day. Partial payments and one check covering several invoices
   are fine. The unpaid balance carries forward across years. A payment
   that exceeds the accrued balance fails. Use distinct payable accounts
   to track suppliers separately.
 
-For recurring costs, list the **expense accounts or parents** in
-`wat.yaml`. For example, adapt these names to the declared accounts:
+In `wat.yaml`, select **accounts or parents** from your declared accounts.
+For example:
 
 ```yaml
+accrual_checks:
+  prepayments: [Asset:174.001]
+  payables: [Liability:231.001, Liability:231.002]
+
 monthly_expenses:
   - Expense:650.200:Operations:Operator
   - Expense:408.101:Tax:Property:Plant
@@ -227,7 +232,13 @@ monthly_expenses:
   - Expense:615.000
 ```
 
-Each listed account needs **at least one positive expense posting** per
+`prepayments` selects assets whose debits need a receipt. `payables`
+selects liabilities for receipt and balance checks. A parent includes its
+descendants, with a separate balance for each posting account. Omitted lists
+select no accounts. These lists are independent of `recognition_rules` and
+`billing_checks`. Expense receipts and the direct bank expense rule always apply.
+
+Each `monthly_expenses` account needs **at least one positive expense posting** per
 completed month in the books. A child account counts toward its parent.
 The date is the transaction date unless a posting has its own hledger
 `date:`. The January payment above covers no January expense. `check`
@@ -1874,6 +1885,7 @@ entry if it lacks one. Do not add a second copy of the transaction.
 ```journal
 2021-07-01 ! Journal | Plant tax payable
     ; id: plant-tax-2021-h2
+    ; receipt: receipts/taxes/plant-2021-h2.pdf
     Asset:174.001:Prepaid:Taxes:Plant:PARCEL  $600.00
     Liability:236.001:Tax:Accrued:Plant:PARCEL
 ```

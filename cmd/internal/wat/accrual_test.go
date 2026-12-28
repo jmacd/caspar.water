@@ -35,6 +35,7 @@ func accrualFixture(t *testing.T) *Books {
       name: Accounts-Payable
 `), 0600))
 	config := strings.Replace(read(t, b.Config.configPath), "ledger_accounts:\n", "ledger_accounts:\n  - Liability:231.000:Payable:Power\n", 1)
+	config += "accrual_checks:\n  payables: [Liability:231.000:Payable]\n"
 	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)
 	require.NoError(t, err)
@@ -141,6 +142,46 @@ func TestMonthlyExpensesFollowPostingDates(t *testing.T) {
 	require.True(t, r.ready(), r.String())
 }
 
+func TestAccrualCheckAccountSelection(t *testing.T) {
+	b := checkOperatorFixture(t)
+	path := b.Config.configPath
+	config := strings.Replace(read(t, path), "ledger_accounts:\n", `ledger_accounts:
+  - Asset:131.200:Escrow:Taxes
+  - Asset:131.200:EscrowFees
+`, 1)
+	const journal = `2021-03-01 Journal | Tax prepayment
+    Asset:131.200:Escrow:Taxes  $15
+    Equity:218.000:Owner
+
+2021-03-02 Journal | Different account
+    Asset:131.200:EscrowFees  $3
+    Equity:218.000:Owner
+
+2021-03-03 Electric company | Payment
+    Liability:241.000:Treatment  $12
+    Bank:131.200:Checking  $-12
+`
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
+	check := func(settings string) error {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(config+settings), 0600))
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		books, err := Open(cfg)
+		require.NoError(t, err)
+		return books.Check()
+	}
+	require.NoError(t, check(""), "operator billing configuration does not select a payable for the audit")
+	var findings auditFindings
+	require.ErrorAs(t, check("accrual_checks:\n  prepayments: [Asset:131.200:Escrow]\n"), &findings)
+	require.Len(t, findings, 1, "a parent must not match a sibling with a similar name")
+	require.Contains(t, findings[0].reason, "missing prepayment evidence")
+	require.ErrorAs(t, check("accrual_checks:\n  payables: [Liability:241.000:Treatment]\n"), &findings)
+	require.Len(t, findings, 2)
+	require.Contains(t, findings.Error(), "missing payable evidence")
+	require.Contains(t, findings.Error(), "payments exceed accrued balance by $12.00")
+}
+
 func TestReceiptSyntax(t *testing.T) {
 	hash := strings.Repeat("a", 32)
 	for _, link := range []receipt{
@@ -180,6 +221,39 @@ func TestReceiptRequiresShortFingerprint(t *testing.T) {
 	require.ErrorContains(t, check(full), "exactly 32 lowercase hex characters")
 	require.NoError(t, check(full[:32]))
 	require.ErrorContains(t, check(strings.Repeat("0", 32)), "receipt fingerprint changed")
+}
+
+func TestCheckBooksPrepaidReceipt(t *testing.T) {
+	b, _ := markedRecognitionFixture(t)
+	const journal = `2021-01-15 ! Journal | First parcel
+    ; receipt: receipts/settlement.pdf
+    ` + testTaxExpense + `  $25.00
+    Equity:218.000:Owner
+
+2021-01-15 ! Journal | Second parcel
+    ; id: tax-h1
+    ` + testTaxAsset + `  $60.03
+    Equity:218.000:Owner
+`
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "settlement.pdf"), []byte("%PDF-settlement"), 0600))
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
+	prepayments := b.Config.AccrualChecks.Prepayments
+	b.Config.AccrualChecks.Prepayments = nil
+	require.NoError(t, b.Check(), "the asset number and amortization rule do not select this prepayment")
+	b.Config.AccrualChecks.Prepayments = prepayments
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.checkBooks() })
+	require.Contains(t, frame.text, "Accrual and receipt exceptions (1)")
+	require.Contains(t, frame.text, "Second parcel")
+	require.Contains(t, frame.text, "missing prepayment evidence")
+	key(tcell.KeyF7, 0)
+	for _, r := range "settlement" {
+		key(tcell.KeyRune, r)
+	}
+	key(tcell.KeyEnter, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "id: tax-h1")
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "The books pass")
+	require.Equal(t, 2, strings.Count(read(t, b.Config.fixtureManual()), "receipt: receipts/settlement.pdf"))
 }
 
 func TestReceiptsInOriginalForm(t *testing.T) {

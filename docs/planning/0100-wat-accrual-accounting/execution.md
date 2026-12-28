@@ -126,10 +126,10 @@ payment.
 |---|---|
 | Contractor invoice | Require support for current charges. Keep separately priced treatment chemicals distinct from labor. |
 | Recurring costs | Configure `monthly_expenses` for operator, tax, insurance and electricity. Require at least one debit per account or parent per completed month, using effective posting dates. |
-| Vendor payment | Check receipts and the end-of-day balance of each 231 payable. Report payments exceeding the accrued balance. |
+| Vendor payment | Check receipts and the end-of-day balance of each account selected by `accrual_checks.payables`. Report payments exceeding the accrued balance. |
 | Open payable | An unpaid supported credit is valid and carries forward across year boundaries. |
 | Power | Check coverage per electric service. Distinguish actual bills, reviewed estimates and unresolved periods. Reuse the [historical PG&E approach](#pge-when-older-bills-are-unavailable) when older bills cannot be recovered. |
-| Insurance and plant taxes | Reuse [recognition schedules](../../../cmd/wat/README.md#spread-a-saved-prepaid-posting-over-calendar-months). Funding a prepaid asset (174) or settling accrued taxes (236) is distinct from monthly expense. |
+| Insurance and plant taxes | Select prepaid debits requiring receipts with `accrual_checks.prepayments`. Reuse [recognition schedules](../../../cmd/wat/README.md#spread-a-saved-prepaid-posting-over-calendar-months). Funding a prepaid asset (174) or settling accrued taxes (236) is distinct from monthly expense. |
 | Transfers, plant and owner funding | Preserve genuine bank transfers, asset purchases and documented owner contributions or reimbursable amounts. Review the funding side separately from the service date. |
 | Customer money | Keep assessments, receipts against 141, deposits and unapplied credits distinct. A receipt does not earn the revenue again. |
 

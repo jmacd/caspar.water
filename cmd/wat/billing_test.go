@@ -30,6 +30,8 @@ name: Test
 chart_defs: [chart.yaml]
 evidence_version: 2
 ledger_accounts: [Equity:218.000:Owner, Asset:174.001:Prepaid:Insurance, Expense:684.000:Insurance]
+accrual_checks:
+  prepayments: [Asset:174.001:Prepaid:Insurance]
 recognition_rules:
   - kind: insurance
     asset: Asset:174.001:Prepaid:Insurance
@@ -37,8 +39,10 @@ recognition_rules:
 `), 0600))
 	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"174\"\n      name: Prepaid\n  Equity:", 1) + "  Expense:\n    - number: \"684\"\n      name: Insurance\n"
 	require.NoError(t, os.WriteFile(filepath.Join(root, "chart.yaml"), []byte(chart), 0600))
+	billingReceipt(t, root)
 	const source = `2021-01-15 Journal | Prepaid policy
     ; id: policy
+    ; receipt: receipts/bill.pdf
     Asset:174.001:Prepaid:Insurance  $120
     Equity:218.000:Owner  $-120
 `
@@ -168,6 +172,8 @@ ledger_accounts:
   - Asset:174.001:Prepaid:Insurance
   - Asset:174.001:Prepaid:Other
   - Asset:174.001:Prepaid:Idle
+accrual_checks:
+  prepayments: [Asset:174.001:Prepaid]
 `), 0600))
 	chart := strings.Replace(testAccountChart, "  Equity:", "    - number: \"174\"\n      name: Prepaid\n  Equity:", 1) + `  Expense:
     - number: "684"
@@ -188,6 +194,7 @@ ledger_accounts:
 	_, err = run("check")
 	require.NoError(t, err)
 	const journal = `2021-11-30 Journal | Prepay insurance
+    ; receipt: receipts/bill.pdf
     Asset:174.001:Prepaid:Insurance  $120
     Equity:218.000:Owner  $-120
 

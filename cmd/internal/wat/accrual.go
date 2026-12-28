@@ -73,7 +73,7 @@ func (c Config) monthlyCoverage(txs []journalTransaction, span billingSpan) (mon
 				continue
 			}
 			for account, months := range covered {
-				if p.Account != account && !strings.HasPrefix(p.Account, account+":") {
+				if !accountOrChild(p.Account, account) {
 					continue
 				}
 				n, err := billingPostingCents(p.Type, p.Amounts)
@@ -97,6 +97,7 @@ type payableMovement struct {
 
 func (b *Books) checkAccruals(txs []journalTransaction) error {
 	var findings auditFindings
+	checks := b.Config.AccrualChecks
 	receipts := receiptReader{books: b}
 	bankRows := make(map[string]string)
 	statements := make(map[string]*Statement)
@@ -128,7 +129,7 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 				report(err.Error())
 			}
 		}
-		withdrawal, payable, newDebt := false, false, false
+		var withdrawal, prepaid, payable, newDebt bool
 		var expenses []string
 		file := filepath.Base(b.transactionFile(tx))
 		generated := file == syntheticJournal && transactionTag(tx, "recognition-source") != ""
@@ -158,7 +159,9 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 				withdrawal = true
 			case strings.HasPrefix(p.Account, "Expense:") && cents > 0:
 				expenses = append(expenses, p.Account+"  $"+formatCents(cents))
-			case strings.HasPrefix(p.Account, "Liability:231.") && cents != 0:
+			case cents > 0 && matchesAccountSelector(p.Account, checks.Prepayments):
+				prepaid = true
+			case cents != 0 && matchesAccountSelector(p.Account, checks.Payables):
 				payable = true
 				newDebt = newDebt || cents < 0
 				movements = append(movements, payableMovement{date, p.Account, entry, cents})
@@ -169,10 +172,16 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 				report(line + ": direct bank expense; recognize the charge separately and clear the payable on payment")
 			}
 		}
-		onlyStatement := len(tx.receipts) == 1 && bank.row != 0
-		if !generated && len(expenses) != 0 && (len(tx.receipts) == 0 || onlyStatement) {
-			report("missing expense evidence; attach the invoice or receipt, not just the statement")
-		} else if !generated && payable && (len(tx.receipts) == 0 || newDebt && onlyStatement) {
+		if generated {
+			continue
+		}
+		missingSupport := len(tx.receipts) == 0 || (len(tx.receipts) == 1 && bank.row != 0)
+		switch {
+		case len(expenses) != 0 && missingSupport:
+			report("missing expense evidence; attach the invoice or receipt")
+		case prepaid && missingSupport:
+			report("missing prepayment evidence; attach the invoice or receipt")
+		case payable && (len(tx.receipts) == 0 || newDebt && missingSupport):
 			report("missing payable evidence; attach the invoice or payment record")
 		}
 	}
