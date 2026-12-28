@@ -235,12 +235,12 @@ For Septic, stop the Arrow sender before restoring its direct NFS writer.
 
 ### Boot recovery
 
-The Watershop unit uses `RequiresMountsFor=/home/shared/water/archive/data`.
-It checks that the path is writable and backed by NFS before starting; the
-collector writes to that real path rather than a local fallback. The archive
-is an automount. If networking or the mount is not ready, a failed dependency
-can block collector startup. `Restart=always` retries process exits, not failed
-dependency jobs.
+The Watershop collector requires `home-shared.automount`. The network can
+report online before a route to the archive exists. Before triggering the
+automount, the collector probes TCP port 2049 on the server named by
+`home-shared.mount` in `/etc/fstab`. It then checks that both the water and
+septic archive directories are writable and backed by NFS. A failed preflight
+retries after five seconds. Stopping the mount also stops the collector.
 
 `collector-retry.timer` retries starting the service every minute, with an
 additional activation 30 seconds after boot. Starting an already-active service

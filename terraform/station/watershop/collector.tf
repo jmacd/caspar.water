@@ -20,8 +20,9 @@ resource "local_file" "collector_service" {
   filename        = local.collector_service
   file_permission = "0644"
   content = templatefile("${path.module}/collector.service.tftpl", {
-    archive_dir = var.water_data_dir
-    user        = var.user
+    archive_dir        = var.water_data_dir
+    septic_archive_dir = var.septic_data_dir
+    user               = var.user
   })
 }
 
@@ -123,8 +124,8 @@ resource "null_resource" "collector" {
       "rmdir ${local.collector_staging}",
       "sudo systemctl daemon-reload",
       "sudo systemctl enable collector.service",
-      "sudo systemctl restart collector.service",
       "sudo systemctl enable --now collector-retry.timer",
+      "sudo systemctl restart collector.service",
     ]
   }
 }
