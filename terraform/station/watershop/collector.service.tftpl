@@ -2,7 +2,8 @@
 Description=Caspar Water Watershop Collector
 Wants=network-online.target
 Requires=home-shared.automount
-After=network-online.target home-shared.automount
+# Order shutdown before unmount without pulling the mount into startup.
+After=network-online.target home-shared.automount home-shared.mount
 PartOf=home-shared.mount
 StartLimitIntervalSec=0
 
