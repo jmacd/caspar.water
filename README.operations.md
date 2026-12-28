@@ -240,7 +240,8 @@ report online before a route to the archive exists. Before triggering the
 automount, the collector probes TCP port 2049 on the server named by
 `home-shared.mount` in `/etc/fstab`. It then checks that both the water and
 septic archive directories are writable and backed by NFS. A failed preflight
-retries after five seconds. Stopping the mount also stops the collector.
+retries after five seconds. On shutdown, systemd waits for the collector to
+stop before unmounting `/home/shared`.
 
 `collector-retry.timer` retries starting the service every minute, with an
 additional activation 30 seconds after boot. Starting an already-active service
