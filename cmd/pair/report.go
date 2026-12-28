@@ -65,7 +65,7 @@ func (r *repo) summarize(out *strings.Builder) {
 	}
 }
 
-func (r *repo) overview(out io.Writer, name string, d distance, pr review) {
+func (r *repo) overview(out io.Writer, name string, main *distance, pr review) {
 	var changes []string
 	switch {
 	case r.pin.conflicted() || len(r.conflicts) > 0:
@@ -84,49 +84,75 @@ func (r *repo) overview(out io.Writer, name string, d distance, pr review) {
 		if pr.later > 0 {
 			changes = append(changes, fmt.Sprintf("%d %s since PR", pr.later, plural(pr.later, "commit")))
 		}
-	} else if d.ahead > 0 {
-		changes = append(changes, fmt.Sprintf("%d %s", d.ahead, plural(d.ahead, "commit")))
+	} else if main != nil && main.ahead > 0 {
+		changes = append(changes, fmt.Sprintf("%d %s", main.ahead, plural(main.ahead, "commit")))
 	}
 	if len(changes) == 0 {
-		if r.head == "" || r.base == "" {
+		if main == nil && pr.mergedHead == "" {
 			changes = append(changes, "no file edits")
 		} else {
 			changes = append(changes, "none")
 		}
 	}
 	behind := "no"
-	if r.head == "" || r.base == "" {
+	if main == nil {
 		behind = "unknown"
-	} else if d.behind > 0 {
-		behind = fmt.Sprintf("%d %s", d.behind, plural(d.behind, "commit"))
-	}
-	if r.github != nil && r.base != "" && r.github.main != r.base {
-		behind += " (GitHub differs)"
+	} else if main.behind > 0 {
+		behind = fmt.Sprintf("%d %s", main.behind, plural(main.behind, "commit"))
 	}
 	fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", name, r.branch, strings.Join(changes, " + "), behind, pr.status)
 }
 
-func (r *repo) report(table io.Writer, work, details *strings.Builder) error {
+func (r *repo) mainDistance(local bool) (*distance, error) {
+	if r.head == "" {
+		return nil, nil
+	}
+	base := r.base
+	if !local {
+		if r.github == nil {
+			return nil, nil
+		}
+		base = r.github.main
+		if base != r.base && base != r.head {
+			tip, err := git(r.dir, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
+			if err != nil {
+				return nil, err
+			}
+			if tip == "" {
+				return r.compareOnGitHub()
+			}
+		}
+	}
+	if base == "" {
+		return nil, nil
+	}
+	d, err := compare(r.dir, r.head, base)
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (r *repo) report(table io.Writer, work, details *strings.Builder, local bool) error {
 	name := r.name()
 	if r.current {
 		name += " (here)"
 	}
-	var d distance
-	if r.head != "" && r.base != "" {
-		var err error
-		d, err = compare(r.dir, r.head, r.base)
-		if err != nil {
-			return err
-		}
-	}
 	pr := r.review()
-	r.overview(table, name, d, pr)
+	main, compareErr := r.mainDistance(local)
+	if local && compareErr != nil {
+		return compareErr
+	}
+	r.overview(table, name, main, pr)
 	if work == nil {
 		return nil
 	}
 	r.summarize(work)
 	if r.lookupErr != nil {
 		fmt.Fprintf(work, "  %s: GitHub unknown: %s\n", r.name(), printable(r.lookupErr.Error()))
+	}
+	if compareErr != nil {
+		fmt.Fprintf(work, "  %s: Could not check GitHub main: %s\n", r.name(), printable(compareErr.Error()))
 	}
 	var publication string
 	if r.github != nil && r.branch != "(detached)" && r.branch != "main" {
@@ -137,8 +163,8 @@ func (r *repo) report(table io.Writer, work, details *strings.Builder) error {
 			if pr.later != 0 {
 				fmt.Fprintf(work, "  %s: %s.\n", r.name(), pr.detail)
 			}
-		case d.ahead > 0 && r.github.topic == "" && r.github.main == r.base:
-			fmt.Fprintf(work, "  %s: %d %s on %s; this branch is local only.\n", r.name(), d.ahead, plural(d.ahead, "commit"), r.branch)
+		case main != nil && main.ahead > 0 && r.github.topic == "":
+			fmt.Fprintf(work, "  %s: %d %s on %s; this branch is local only.\n", r.name(), main.ahead, plural(main.ahead, "commit"), r.branch)
 		case unpushed:
 			fmt.Fprintf(work, "  %s: %s on %s.\n", r.name(), publication, r.branch)
 		}
@@ -146,10 +172,10 @@ func (r *repo) report(table io.Writer, work, details *strings.Builder) error {
 	if details == nil {
 		return nil
 	}
-	return r.details(details, name, d, pr, publication)
+	return r.details(details, name, pr, publication)
 }
 
-func (r *repo) details(out *strings.Builder, name string, d distance, pr review, publication string) error {
+func (r *repo) details(out *strings.Builder, name string, pr review, publication string) error {
 	base := r.base
 	fmt.Fprintf(out, "\n%s   %s @ %s", name, r.branch, short(r.head))
 	switch {
@@ -160,6 +186,10 @@ func (r *repo) details(out *strings.Builder, name string, d distance, pr review,
 	case r.head == base:
 		fmt.Fprintln(out, "   same commit as origin/main")
 	default:
+		d, err := compare(r.dir, r.head, base)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "   vs origin/main: %s\n", d)
 	}
 	if r.merge != "" {
@@ -172,7 +202,7 @@ func (r *repo) details(out *strings.Builder, name string, d distance, pr review,
 		return err
 	}
 	if r.github != nil && r.github.main != base {
-		fmt.Fprintf(out, "  GitHub main is %s; origin/main is %s. Counts use local refs.\n", short(r.github.main), short(base))
+		fmt.Fprintf(out, "  GitHub main is %s; local origin/main is %s.\n", short(r.github.main), short(base))
 	}
 	if r.branch != "(detached)" && r.branch != "main" {
 		if r.github != nil {

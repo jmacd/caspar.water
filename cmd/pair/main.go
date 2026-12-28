@@ -77,9 +77,13 @@ func formatReport(repos []*repo, mode string, local bool) (string, error) {
 		details = new(strings.Builder)
 	}
 	table := tabwriter.NewWriter(&out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(table, "Repository\tBranch\tChanges\tBehind origin/main\tPR")
+	main := "main"
+	if local {
+		main = "origin/main"
+	}
+	fmt.Fprintf(table, "Repository\tBranch\tChanges\tBehind %s\tPR\n", main)
 	for _, r := range repos {
-		if err := r.report(table, work, details); err != nil {
+		if err := r.report(table, work, details, local); err != nil {
 			return "", fmt.Errorf("%s: %w", r.dir, err)
 		}
 	}

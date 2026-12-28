@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -86,17 +88,17 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "PR #11 merged; no commits since") || gh.pin != "pin" {
 		t.Fatalf("review: %+v, pin %s", got, gh.pin)
 	}
-	checkRow := func(want string) {
+	checkRow := func(want string, local bool) {
 		t.Helper()
 		var table, work, details strings.Builder
-		if err := r.report(&table, &work, &details); err != nil {
+		if err := r.report(&table, &work, &details, local); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasSuffix(table.String(), want+"\n") {
 			t.Fatalf("expected row ending in %q, got %q", want, table.String())
 		}
 	}
-	checkRow("work\tnone\t1 commit\tmerged #11")
+	checkRow("work\tnone\t1 commit\tmerged #11", false)
 	if reason, err := r.topicReason(r.review()); err != nil || reason != "" {
 		t.Fatalf("reviewed tip should be eligible after a squash: %s, %v", reason, err)
 	}
@@ -113,14 +115,14 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "1 subsequent commit") {
 		t.Fatalf("follow-up: %+v", got)
 	}
-	checkRow("work\tuncommitted + 1 commit since PR\t1 commit\tmerged #11")
+	checkRow("work\tuncommitted + 1 commit since PR\t1 commit\tmerged #11", false)
 	r.head = commit(squash, "reuse branch name")
 	if r.review().mergedHead != "" {
 		t.Fatal("old PR was attributed to unrelated work")
 	}
-	checkRow("work\tuncommitted + 1 commit\tno\tunknown")
+	checkRow("work\tuncommitted + 1 commit\tno\tunknown", false)
 	r.github = nil
-	checkRow("work\tuncommitted + 1 commit\tno\tnot checked")
+	checkRow("work\tuncommitted + 1 commit\tno\tnot checked", true)
 }
 
 func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
@@ -145,7 +147,7 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 		t.Fatalf("checkout drift presented as work to commit: %s", out.String())
 	}
 	inner.base = inner.head
-	inner.overview(&out, "watertown", distance{}, inner.review())
+	inner.overview(&out, "watertown", &distance{}, inner.review())
 	if got := out.String(); got != "watertown\tmain\tnone\tno\t-\n" {
 		t.Fatalf("nested drift should not flag parent changes: %q", got)
 	}
@@ -170,20 +172,72 @@ func TestDefaultReportOnlyShowsTable(t *testing.T) {
 	}
 }
 
+func TestStatusUsesCurrentMain(t *testing.T) {
+	dir, commit := commits(t)
+	cached := commit("", "old main")
+	head := commit(cached, "published work")
+	main := commit(head, "latest main")
+	r := &repo{dir: dir, branch: "topic", head: head, base: cached, github: &remote{main: main}}
+	for _, tc := range []struct {
+		local bool
+		want  string
+	}{
+		{false, "topic none 1 commit none"},
+		{true, "topic 1 commit no not checked"},
+	} {
+		if tc.local {
+			r.github = nil // --local skips the GitHub lookup.
+		}
+		out, err := formatReport([]*repo{r}, "", tc.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(strings.Join(strings.Fields(out), " "), tc.want) {
+			t.Errorf("wanted %q, got %s", tc.want, out)
+		}
+	}
+}
+
+func TestStatusWhenCurrentMainIsNotFetched(t *testing.T) {
+	dir, commit := commits(t)
+	head := commit("", "old main")
+	main := strings.Repeat("a", len(head))
+	bin := t.TempDir()
+	path := "repos/a/project/compare/" + main + "..." + head + "?per_page=1"
+	gh := "#!/bin/sh\n[ \"$4\" = '" + path + "' ] || exit 1\n" +
+		"printf '%s\\n' '{\"ahead_by\":0,\"behind_by\":2}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := &repo{dir: dir, origin: "git@github.com:a/project.git", branch: "topic",
+		head: head, base: head, github: &remote{main: main}}
+	out, err := formatReport([]*repo{r}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(strings.Join(strings.Fields(out), " "), "topic none 2 commits none") {
+		t.Fatalf("wanted GitHub's live status, got %s", out)
+	}
+}
+
 func TestBriefReportKeepsWorkAndLookupFailures(t *testing.T) {
 	r := repo{
 		dir: "project", branch: "topic", base: "same", head: "same",
 		unstaged: []string{"README.md"}, lookupErr: fmt.Errorf("offline"),
 	}
 	var table, work, details strings.Builder
-	if err := r.report(&table, &work, nil); err != nil {
+	if err := r.report(&table, &work, nil, false); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasSuffix(table.String(), "uncommitted\tunknown\tunknown\n") {
+		t.Fatalf("cached main must not count as live status: %s", table.String())
 	}
 	if !strings.Contains(work.String(), "Uncommitted changes: README.md") ||
 		!strings.Contains(work.String(), "offline") || strings.Contains(work.String(), "Modified:") {
 		t.Fatalf("brief output: %s", work.String())
 	}
-	if err := r.report(&table, &work, &details); err != nil {
+	if err := r.report(&table, &work, &details, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(details.String(), "Modified: README.md") {
