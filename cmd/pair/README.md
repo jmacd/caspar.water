@@ -1,0 +1,79 @@
+# Where am I?
+
+From the root of `caspar.water`, install once with `go install ./cmd/pair`.
+Put `go env GOBIN` (or `$(go env GOPATH)/bin` when unset) on your `PATH`.
+For the Git spelling, put the same executable on `PATH` as `git-pair`.
+
+```sh
+pair                   # branch table only
+pair whereami          # add the checkout path and short work summaries
+pair status            # add file, commit, PR and submodule details
+pair whereami --local  # no network
+git pair whereami      # when installed as git-pair
+pair main --dry-run    # refresh origin/main and preview the return
+pair main              # preview, then ask before changing checkouts
+```
+
+Run it inside the checkout you're working on. `(here)` marks the current
+repository. The full path identifies the clone. The command follows the
+direct `watertown` and `sprintr` submodules only, never sibling clones or
+Sprintr's `tools/watertown` dependency. The table, `whereami` and `status`
+are read-only.
+
+## After merging a PR
+
+Run `pair main` yourself. It fetches only `origin/main` in each active
+repository, then lists what it would do in each. `--dry-run` also refreshes
+those remote-tracking refs, but stops at the preview. Press Enter to decline
+or type `y` to apply the listed changes.
+
+- A clean `main` can fast-forward. A topic can return to an existing
+  `main` only when GitHub confirms that its exact tip was merged into
+  `main` and the fetched history includes the merge commit. This works
+  for squash merges even when the remote topic branch was deleted.
+- Local edits, untracked files, staged pins, conflicts, a pending Git
+  operation or work after the PR keep that repository in place. A local
+  `main` with separate commits or in another worktree stays untouched.
+- Each checkout qualifies independently. An unstaged child checkout
+  ahead of its pin does not block the parent. The command never updates
+  submodules recursively, deletes the old branch, stashes or rebases.
+
+The command rechecks each proposed change before applying it and stops
+on errors. Changes across repositories are not atomic. If it stops, use
+`pair status` to see where each checkout landed.
+
+## Reading the summary
+
+The table and short notes come from Git status, commit history and GitHub
+metadata. Git reports wholly untracked directories as a single path.
+
+- **Changes** shows file edits, staged pins and commits ahead of `origin/main`.
+  For a merged PR, it counts only commits since the reviewed tip. An
+  advanced child checkout alone does not count as work in the parent.
+- **Behind origin/main** counts commits missing from this checkout. `no`
+  means the branch includes the local `origin/main`, even if it is ahead.
+  `GitHub differs` means the local comparison may be stale.
+- **PR** shows the matching review, including merged PRs. `none` means
+  no matching PR was found, `-` marks main or a detached checkout, and
+  `not checked` or `unknown` means there is no reliable GitHub verdict.
+
+## Details (`pair status`)
+
+- **Branch history** counts commits relative to the local `origin/main`.
+  **Branch changes** summarizes paths changed since the common ancestor
+  and shows up to three recent commits. A squash can leave commits ahead
+  even though their contents are already on main.
+- **GitHub** uses `gh` to check live `main`, the branch of the same name
+  on `origin`, and up to five recent PRs with that head name. A merged
+  PR's original tip separates reviewed work from subsequent commits.
+  A missing remote branch can also mean it was deleted after merging.
+  If GitHub is unavailable the report says so and uses local refs.
+- **Pin** means the commit the parent recorded. A checkout ahead of the
+  pin is normal during development. A staged pin changes what the next
+  parent commit would record. If the pin matches but Git shows a modified
+  submodule, look one level deeper for file edits or another changed pin.
+- **Merge in progress** compares staged files to the actual incoming
+  commit, which can be older than today's `main`. For a pin conflict,
+  `base`, `ours` and `incoming` are the three index entries. Ancestry is
+  checked inside the child. Staging a submodule would record its current
+  checkout, not automatically the newer side of the conflict.
