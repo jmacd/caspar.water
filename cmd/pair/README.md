@@ -31,6 +31,9 @@ or type `y` to apply the listed changes.
   `main` only when GitHub confirms that its exact tip was merged into
   `main` and the fetched history includes the merge commit. This works
   for squash merges even when the remote topic branch was deleted.
+- A detached development submodule can return to `main` if the fetched tip
+  matches the parent's unchanged pin and contains the detached commit.
+  The local `main` must also be able to fast-forward to that tip.
 - Local edits, untracked files, staged pins, conflicts, a pending Git
   operation or work after the PR keep that repository in place. A local
   `main` with separate commits or in another worktree stays untouched.
