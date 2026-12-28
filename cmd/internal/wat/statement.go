@@ -133,8 +133,8 @@ func (b *Books) ImportStatementInbox(path string, progress io.Writer) error {
 	return nil
 }
 
-func (s *Statement) key(index int) string {
-	return fmt.Sprintf("%s/%d", s.Hash, index+1)
+func (s *Statement) rowReceipt(index int) receipt {
+	return receipt{path: s.Source, hash: receiptFingerprint(s.Hash), row: index + 1}
 }
 
 func descriptionKey(text string) string {
@@ -506,15 +506,15 @@ func (b *Books) statementStatuses(s *Statement, seen map[string]*Statement) ([]S
 		if link.row == 0 {
 			continue
 		}
-		previous := seen[link.hash]
+		previous := seen[link.path]
 		if previous == nil {
 			previous, err = b.statementAt(link.path, link.hash)
 			if err != nil {
 				return nil, err
 			}
-			seen[link.hash] = previous
+			seen[link.path] = previous
 		}
-		if link.path != previous.Source || link.row > len(previous.Rows) {
+		if !link.matchesStatement(previous) || link.row > len(previous.Rows) {
 			return nil, fmt.Errorf("%s: invalid statement receipt %s", b.transactionLocation(tx), link)
 		}
 		original[link.key()] = descriptionKey(previous.Rows[link.row-1].Description)
@@ -536,14 +536,15 @@ func (b *Books) statementStatuses(s *Statement, seen map[string]*Statement) ([]S
 		choices := make(map[string]bool)
 		learn := !statuses[index].checkRule && statementAccountHasIdentity(row.Description) && statementAccountHasIdentity(b.canonicalDescription(row.Description))
 		for _, tx := range transactions {
-			key := bankReceipt(tx.receipts).key()
+			link := bankReceipt(tx.receipts)
+			key := link.key()
 			amount, err := bankAmount(tx, s.BankAccount)
 			if err != nil {
 				return nil, err
 			}
 			payee, _, _ := strings.Cut(tx.Description, "|")
 			payee = strings.TrimSpace(payee)
-			if key == s.key(index) {
+			if link.matchesRow(s, index) {
 				if statuses[index].Recorded {
 					return nil, fmt.Errorf("statement row %d is recorded more than once", index+1)
 				}
@@ -755,7 +756,7 @@ func (b *Books) statementEntry(s *Statement, index int, status StatementStatus, 
 		}
 	}
 	entry := Entry{Date: row.Date, Payee: payee, Description: description, Memo: reference,
-		receipts: []receipt{{path: s.Source, hash: s.Hash, row: index + 1}},
+		receipts: []receipt{s.rowReceipt(index)},
 		Postings: postings}
 	return entry, notice, nil
 }
@@ -781,7 +782,7 @@ func (d *Draft) checkStatement(tx journalTransaction) error {
 func (source *statementDraft) checkRow(tx journalTransaction) error {
 	row := source.statement.Rows[source.index]
 	link := bankReceipt(tx.receipts)
-	if link.path != source.statement.Source || link.key() != source.statement.key(source.index) {
+	if !link.matchesRow(source.statement, source.index) {
 		return fmt.Errorf("keep the statement receipt path, fingerprint and row unchanged")
 	}
 	amount, err := bankAmount(tx, source.bankAccount)

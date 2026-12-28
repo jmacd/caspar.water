@@ -99,6 +99,31 @@ func TestStatementReceiptProtectsOriginalDescription(t *testing.T) {
 	require.Empty(t, read(t, draft.target))
 }
 
+func TestStatementReceiptRequiresShortLinkAndFullSidecar(t *testing.T) {
+	b, s, _ := statementFixture(t)
+	recordStatement(t, b, s)
+	journal := bankJournal(t, b, s.BankAccount)
+	short := s.Hash[:32]
+	original := read(t, journal)
+	text := strings.Replace(original, short+" row=2", s.Hash+" row=2", 1)
+	require.NoError(t, os.WriteFile(journal, []byte(text), 0600))
+	_, err := b.StatementStatuses(s)
+	require.ErrorContains(t, err, "exactly 32 lowercase hex characters")
+	require.NoError(t, os.WriteFile(journal, []byte(original), 0600))
+	require.NoError(t, b.Check())
+
+	duplicate := "2021-04-05 Electric company\n    ; receipt: " + s.Source + " " + short + " row=2\n" +
+		"    Bank:131.200:Checking  $-12.34\n    Equity:218.000:Owner  $12.34\n"
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(duplicate), 0600))
+	require.ErrorContains(t, b.Check(), "bank row already recorded")
+
+	file := testStatementFile(t, b, s)
+	file.Hash = short + strings.Repeat("0", 32)
+	require.NoError(t, writePrivateJSON(b.statementPath(s.Source), file))
+	_, err = b.statementAt(s.Source, short)
+	require.ErrorContains(t, err, "statement extraction does not match the PDF fingerprint")
+}
+
 func TestStatementAzureUnauthorizedOffersFreshSignIn(t *testing.T) {
 	books, root := fixture(t, "")
 	parser := filepath.Join(root, "parser")
@@ -233,7 +258,7 @@ func TestStatementPeriodValidation(t *testing.T) {
 	require.Nil(t, decoded.Period, "do not infer statement dates from transactions")
 	require.Equal(t, statement.Rows, decoded.Rows)
 	for index := range statement.Rows {
-		require.Equal(t, statement.key(index), decoded.key(index), "period metadata must not change row identity")
+		require.Equal(t, statement.rowReceipt(index), decoded.rowReceipt(index), "period metadata must not change row identity")
 	}
 }
 
@@ -842,7 +867,7 @@ func TestStatementReferencesFromExtractionAndCheckDescriptions(t *testing.T) {
 			_, entry, err := books.StatementDraft(decoded, 1)
 			require.NoError(t, err)
 			require.Equal(t, test.want, entry.Memo)
-			require.Equal(t, statement.key(1), bankReceipt(entry.receipts).key(), "memo defaults must not alter provenance")
+			require.Equal(t, statement.rowReceipt(1), bankReceipt(entry.receipts), "memo defaults must not alter provenance")
 			require.Equal(t, test.description, decoded.Rows[1].Description)
 		})
 	}

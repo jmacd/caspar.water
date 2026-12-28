@@ -60,7 +60,7 @@ one-based row in the saved extraction.
 ```journal
 2026-01-15 Example Operator | Payment for December
     ; id: payment-2026-01-15
-    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef row=17
+    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef row=17
     Liability:231.001:Payable:Treatment   $230.00
     Bank:131.200:Checking                $-230.00
 ```
@@ -92,7 +92,7 @@ creates a second expense.
 - Use a content fingerprint to verify a reviewed file, independent of its
   name. A hand-entered path can be checked for readability immediately;
   detecting a subsequent change requires a recorded baseline. The picker
-  records the SHA-256 after the path. The operator approves relinking.
+  records the first 16 bytes of SHA-256 after the path. The operator approves relinking.
 - Preserve the bank PDF fingerprint and row number on the same line.
   Keep verified rows and suggestions in one adjacent file, for example
   `casparwater-2021-11.pdf-extract.json`. Keep the accounting checkpoint

@@ -348,7 +348,7 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 		if err != nil {
 			return nil, Entry{}, fmt.Errorf("load recorded statement evidence: %w", err)
 		}
-		if statement.Hash != hash || index > len(statement.Rows) {
+		if index > len(statement.Rows) {
 			return nil, Entry{}, fmt.Errorf("recorded entry does not identify a cached statement row")
 		}
 		draft.statement = &statementDraft{statement: statement, index: index - 1, bankAccount: statement.BankAccount}
@@ -392,7 +392,7 @@ func (b *Books) EditStatementDraft(statement *Statement, index int) (*Draft, Ent
 		return nil, Entry{}, err
 	}
 	for _, tx := range transactions {
-		if bankReceipt(tx.receipts).key() == statement.key(index) {
+		if bankReceipt(tx.receipts).matchesRow(statement, index) {
 			id, err := transactionID(tx)
 			if err != nil {
 				return nil, Entry{}, err

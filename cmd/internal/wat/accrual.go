@@ -195,14 +195,14 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 }
 
 func (b *Books) verifyBankRow(tx journalTransaction, link receipt, cache map[string]*Statement) error {
-	s := cache[link.hash]
+	s := cache[link.path]
 	if s == nil {
 		var err error
 		s, err = b.statementAt(link.path, link.hash)
 		if err != nil {
 			return err
 		}
-		cache[link.hash] = s
+		cache[link.path] = s
 	}
 	if link.row > len(s.Rows) {
 		return fmt.Errorf("invalid statement receipt: %s", link)

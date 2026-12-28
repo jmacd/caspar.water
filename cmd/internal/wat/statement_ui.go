@@ -34,7 +34,7 @@ func (ui *terminal) bankStatements() {
 	firstUnrecorded := -1
 	verified := make(map[string]*Statement, len(statements))
 	for _, s := range statements {
-		verified[s.Hash] = s
+		verified[s.Source] = s
 	}
 	for i, statement := range statements {
 		statuses, err := ui.books.statementStatuses(statement, verified)

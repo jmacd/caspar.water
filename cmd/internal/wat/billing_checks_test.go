@@ -226,7 +226,7 @@ func TestBillingOperatorLinkedCheckIsNotAnAccrual(t *testing.T) {
     ; receipt: %s %s row=2
     Expense:615.000:Utility  $12.34
     Liability:241.000:Treatment  $-12.34
-`, st.Source, st.Hash)
+`, st.Source, st.Hash[:32])
 	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(tx), 0600))
 	txs, err := b.transactions(b.Config.Journal)
 	require.NoError(t, err)

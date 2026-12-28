@@ -159,17 +159,19 @@ invoice and payment, these are the only ones you need to know:
 |---|---|
 | `id: NAME` | Stable identity for editing and linking. Wat supplies one when you save. A hand-written entry can omit it until you need to revise or amortize it in Wat. |
 | `memo: TEXT` | Optional detail such as a check number. Use the description after `\|` for the main explanation. |
-| `receipt: PATH [SHA256 [row=N]]` | One supporting file. Repeat for other files. Each path appears once in the entry. |
+| `receipt: PATH [FINGERPRINT [row=N]]` | One supporting file. Repeat for other files. Each path appears once in the entry. |
 
 Paths start with `receipts/` relative to `wat.yaml`. Wat quotes paths
 containing spaces. Quotes are optional when writing by hand; use them
 to distinguish the filename from trailing fields. Avoid commas, semicolons,
 pipes, backslashes, symlinks and `..`. A path alone checks readability.
-F7 adds the file's SHA-256 so `check` can also detect changed contents.
+F7 records the first 16 bytes of SHA-256. When present, the fingerprint
+must be exactly 32 lowercase hex characters.
 To replace an ordinary receipt, detach it and select the reviewed file again.
 
-The statement editor adds the PDF's SHA-256 and a one-based row number on
-the same line. Wat looks up the original description in the verified
+The statement editor adds the same short fingerprint and a one-based row
+number. Wat checks the full SHA-256 in the adjacent JSON file and looks
+up the original description in the verified
 extraction. The hash below is illustrative; let Wat supply it from the PDF.
 
 ```journal
@@ -184,7 +186,7 @@ extraction. The hash below is illustrative; let Wat supply it from the PDF.
 2026-01-15 Example Operator | Payment
     ; id: payment-2026-01-15
     ; memo: Check 1234
-    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef row=17
+    ; receipt: "receipts/bank/January 2026.pdf" 0123456789abcdef0123456789abcdef row=17
     Liability:231.001:Payable:Treatment   $230.00
     Bank:131.200:Checking                $-230.00
 ```

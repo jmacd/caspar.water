@@ -152,7 +152,7 @@ func TestPayeeAliasesApplyToStatementDraftsNotBankEvidence(t *testing.T) {
 	require.Equal(t, "Electric company", entry.Payee, "explicit aliases precede AI guesses")
 	require.Empty(t, entry.Description)
 	require.Equal(t, "POWER CO", statement.Rows[1].Description)
-	require.Equal(t, statement.key(1), bankReceipt(entry.receipts).key())
+	require.Equal(t, statement.rowReceipt(1), bankReceipt(entry.receipts))
 	entry.Postings[1].Account = "Expense:615.000:Utility"
 	_, err = draft.Preview(entry)
 	require.NoError(t, err)

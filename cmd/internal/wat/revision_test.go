@@ -249,7 +249,7 @@ func TestRevisionOffersMissingCheckReferenceWithoutOverwritingSavedValue(t *test
 	_, revised, err = books.EditDraft(draft.id)
 	require.NoError(t, err)
 	require.Equal(t, "reviewed-1013", revised.Memo)
-	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
+	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash[:32]+" row=2"))
 }
 
 func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
@@ -272,7 +272,8 @@ func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 		strings.Replace(original, "$-12.34", "$-12.34  ; date: 2021-04-06", 1),
 		strings.ReplaceAll(original, "12.34", "13.34"),
 		strings.Replace(original, "row=2", "row=3", 1),
-		strings.Replace(original, statement.Hash, strings.Repeat("a", 64), 1),
+		strings.Replace(original, statement.Hash[:32], strings.Repeat("a", 32), 1),
+		strings.Replace(original, statement.Hash[:32], statement.Hash[:32]+strings.Repeat("a", 32), 1),
 		strings.Replace(original, "receipt:", "lost-receipt:", 1),
 		strings.Replace(original, statement.Source, "receipts/other.pdf", 1),
 	} {
@@ -291,7 +292,7 @@ func TestRevisionRecordedStatementPreservesBankEvidence(t *testing.T) {
 	require.Equal(t, "Income:421.000:Misc", statuses[2].Suggestion)
 	saved := read(t, journal)
 	require.Equal(t, 1, strings.Count(saved, "; id: "+draft.id))
-	require.Equal(t, 1, strings.Count(saved, "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
+	require.Equal(t, 1, strings.Count(saved, "; receipt: "+statement.Source+" "+statement.Hash[:32]+" row=2"))
 	require.Contains(t, saved, "Bank:131.200:Checking  $-12.34")
 	require.Contains(t, saved, "; receipt: "+statement.Source)
 	require.Contains(t, saved, "Corrected power payee")

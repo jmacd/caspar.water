@@ -54,7 +54,7 @@ func TestResolveCheckPayeeUsesDeclaredNameWithoutChangingEvidence(t *testing.T) 
 	saved := read(t, d.target)
 	require.Contains(t, saved, "2021-04-05 Electric company")
 	require.NotContains(t, saved, "bank-description:")
-	require.Contains(t, saved, "receipt: "+s.Source+" "+s.Hash+" row=2")
+	require.Contains(t, saved, "receipt: "+s.Source+" "+s.Hash[:32]+" row=2")
 	require.Equal(t, "Electric Co", s.checkPayees[1].Payee)
 	require.ErrorContains(t, b.Check(), "direct bank expense")
 }

@@ -316,8 +316,8 @@ func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
 	require.NoDirExists(t, filepath.Dir(second))
 	recordStatement(t, b, s)
 	require.Equal(t, 2, strings.Count(read(t, first), "; receipt:"))
-	require.Contains(t, read(t, second), s.Hash+" row=3")
-	require.NotContains(t, read(t, first), s.Hash+" row=3")
+	require.Contains(t, read(t, second), s.Hash[:32]+" row=3")
+	require.NotContains(t, read(t, first), s.Hash[:32]+" row=3")
 	require.NoFileExists(t, filepath.Join(cfg.booksDir(), "bank-checking.journal"))
 
 	cfg, err = LoadConfig(path)

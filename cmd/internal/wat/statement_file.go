@@ -116,14 +116,20 @@ func (b *Books) verifyStatementAccounts() error {
 }
 
 func (b *Books) verifyStatementPDF(source, hash string) error {
+	_, err := b.checkedStatementHash(source, hash)
+	return err
+}
+
+func (b *Books) checkedStatementHash(source, fingerprint string) (string, error) {
 	data, err := b.readReceipt(source)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !bytes.HasPrefix(data, []byte("%PDF-")) || statementHash(data) != hash {
-		return fmt.Errorf("statement PDF does not match its fingerprint: %s", source)
+	full := statementHash(data)
+	if !bytes.HasPrefix(data, []byte("%PDF-")) || (fingerprint != full && fingerprint != receiptFingerprint(full)) {
+		return "", fmt.Errorf("statement PDF does not match its fingerprint: %s", source)
 	}
-	return nil
+	return full, nil
 }
 
 func (b *Books) findStatement(files map[string]*statementFile, path string) (*statementFile, error) {
@@ -177,15 +183,16 @@ func (b *Books) statementFileByHash(hash string) (*statementFile, error) {
 	return file, nil
 }
 
-func (b *Books) verifiedStatementFile(source, hash string) (*statementFile, error) {
-	if err := b.verifyStatementPDF(source, hash); err != nil {
+func (b *Books) verifiedStatementFile(source, fingerprint string) (*statementFile, error) {
+	full, err := b.checkedStatementHash(source, fingerprint)
+	if err != nil {
 		return nil, err
 	}
 	file, err := b.readStatementFile(source)
 	if err != nil {
 		return nil, err
 	}
-	if file.Hash != hash {
+	if file.Hash != full {
 		return nil, fmt.Errorf("statement extraction does not match the PDF fingerprint: %s", source)
 	}
 	return file, nil

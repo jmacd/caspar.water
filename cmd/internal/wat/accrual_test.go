@@ -141,9 +141,11 @@ func TestMonthlyExpensesFollowPostingDates(t *testing.T) {
 }
 
 func TestReceiptSyntax(t *testing.T) {
-	hash := strings.Repeat("a", 64)
+	hash := strings.Repeat("a", 32)
 	for _, link := range []receipt{
 		{path: "receipts/bank.pdf"},
+		{path: "receipts/power.pdf", hash: hash},
+		{path: "receipts/Bank/April bill.pdf", hash: hash, row: 17},
 		{path: "receipts/Power/December bill.pdf", hash: hash},
 		{path: `receipts/Bank "A"/January 2026.pdf`, hash: hash, row: 17},
 	} {
@@ -151,10 +153,32 @@ func TestReceiptSyntax(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, link, got)
 	}
-	for _, bad := range []string{`"receipts/file.pdf`, "receipts/../wat.yaml", "receipts/bank.pdf row=2", "receipts/bank.pdf " + hash + " row=0", "receipts/bank.pdf " + hash + " row=2 junk"} {
+	for _, bad := range []string{
+		`"receipts/file.pdf`, "receipts/../wat.yaml", "receipts/bank.pdf row=2",
+		"receipts/bank.pdf " + hash + " row=0", "receipts/bank.pdf " + hash + " row=2 junk",
+		`"receipts/bank.pdf" ` + hash[:31], `"receipts/bank.pdf" ` + hash + "0",
+		"receipts/bank.pdf " + strings.ToUpper(hash),
+		"receipts/bank.pdf " + hash + hash, `"receipts/bank.pdf" ` + hash + hash,
+		"receipts/April bill.pdf " + hash + hash + " row=17",
+	} {
 		_, err := parseReceipt(bad)
 		require.Error(t, err, bad)
 	}
+}
+
+func TestReceiptRequiresShortFingerprint(t *testing.T) {
+	b, _ := fixture(t, "")
+	full := statementHash([]byte("%PDF-synthetic utility bill\n"))
+	check := func(hash string) error {
+		t.Helper()
+		journal := "2021-04-15 Journal\n    ; receipt: receipts/power.pdf " + hash + "\n" +
+			"    Expense:615.000:Utility  $10\n    Equity:218.000:Owner\n"
+		require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
+		return b.Check()
+	}
+	require.ErrorContains(t, check(full), "exactly 32 lowercase hex characters")
+	require.NoError(t, check(full[:32]))
+	require.ErrorContains(t, check(strings.Repeat("0", 32)), "receipt fingerprint changed")
 }
 
 func TestReceiptsInOriginalForm(t *testing.T) {
@@ -179,7 +203,7 @@ func TestReceiptsInOriginalForm(t *testing.T) {
 	key(tcell.KeyF2, 0)
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
 	text := read(t, d.target)
-	require.Contains(t, text, `; receipt: "receipts/Power/December bill.pdf" `+statementHash([]byte("%PDF-bill")))
+	require.Contains(t, text, `; receipt: "receipts/Power/December bill.pdf" `+statementHash([]byte("%PDF-bill"))[:32]+"\n")
 	require.Contains(t, text, "; receipt: receipts/bank.pdf")
 	require.Equal(t, 1, strings.Count(text, "December bill.pdf"))
 	require.NoError(t, b.Check())
@@ -245,7 +269,7 @@ func TestStatementReceiptsAndSettlement(t *testing.T) {
 	key(tcell.KeyF2, 0)
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
 	text := read(t, d.target)
-	require.Contains(t, text, "; receipt: receipts/bank.pdf "+statement.Hash+" row=2")
+	require.Contains(t, text, "; receipt: receipts/bank.pdf "+statement.Hash[:32]+" row=2")
 	require.Contains(t, text, "; receipt: receipts/power.pdf")
 	require.NotContains(t, text, "bank-description")
 	require.NotContains(t, text, "settles:")

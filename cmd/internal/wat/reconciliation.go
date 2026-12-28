@@ -247,7 +247,7 @@ func (b *Books) validateCheckpoint(statement *Statement, checkpoint *Reconciliat
 			valid = item.Digest == "" && item.Transaction.validID(item.ID) && item.Transaction.Date == item.Date &&
 				item.BankDescription == row.Description && item.BankReference == row.Reference &&
 				item.Transaction.matchesBank(checkpoint.BankAccount, item.Cents) &&
-				link.key() == statement.key(item.Row-1) && link.path == statement.Source
+				link.matchesRow(statement, item.Row-1)
 		}
 		if strings.TrimSpace(item.ID) == "" || ids[item.ID] || !valid ||
 			item.Date != row.Date || item.Cents != row.Cents {
@@ -683,7 +683,7 @@ func (b *Books) Reconciliation(statement *Statement) (*Reconciliation, error) {
 	matched := make(map[string]bool)
 	for index := range statement.Rows {
 		for _, tx := range transactions {
-			if bankReceipt(tx.receipts).key() != statement.key(index) {
+			if !bankReceipt(tx.receipts).matchesRow(statement, index) {
 				continue
 			}
 			id, err := transactionID(tx)
@@ -890,7 +890,7 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	for index := range statement.Rows {
 		found := false
 		for _, tx := range transactions {
-			if bankReceipt(tx.receipts).key() != statement.key(index) {
+			if !bankReceipt(tx.receipts).matchesRow(statement, index) {
 				continue
 			}
 			id, err := transactionID(tx)

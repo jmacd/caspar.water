@@ -141,7 +141,7 @@ func TestStatementRowsShowPostedAccountOrSplitWithoutCheckNumbers(t *testing.T) 
 		if i == 0 {
 			require.Equal(t, "Deposit", entry.Payee)
 			require.Equal(t, "DEPOSIT", s.Rows[i].Description)
-			require.Equal(t, s.key(i), bankReceipt(entry.receipts).key())
+			require.Equal(t, s.rowReceipt(i), bankReceipt(entry.receipts))
 			entry.Postings[1].Amount = "-60.00"
 			entry.Postings = append(entry.Postings, Posting{"Equity:218.000:Owner", "-40.00"})
 		} else {
@@ -472,7 +472,7 @@ func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	require.Contains(t, key(tcell.KeyF2, 0), "Transaction saved and validated")
 	journal := bankJournal(t, books, statement.BankAccount)
 	saved := read(t, journal)
-	require.Contains(t, saved, "; receipt: "+statement.Source+" "+statement.Hash+" row=2")
+	require.Contains(t, saved, "; receipt: "+statement.Source+" "+statement.Hash[:32]+" row=2")
 	require.Contains(t, saved, "Bank:131.200:Checking  $-12.34")
 	require.Contains(t, key(tcell.KeyEnter, 0), "Statement row 3/3")
 	focused, ok = app.GetFocus().(*tview.InputField)
@@ -492,7 +492,7 @@ func TestStatementTerminalSaveAndLearnNext(t *testing.T) {
 	}
 	require.Contains(t, key(tcell.KeyF2, 0), "Transaction saved and validated")
 	require.Contains(t, key(tcell.KeyEnter, 0), "1/3 recorded")
-	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash+" row=2"))
+	require.Equal(t, 1, strings.Count(read(t, journal), "; receipt: "+statement.Source+" "+statement.Hash[:32]+" row=2"))
 	statuses, err := books.StatementStatuses(statement)
 	require.NoError(t, err)
 	require.Equal(t, "Income:421.000:Misc", statuses[2].Suggestion)

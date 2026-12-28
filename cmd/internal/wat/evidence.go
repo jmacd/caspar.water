@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 )
 
 const receiptDir = "receipts"
+const receiptFingerprintChars = 16 * 2 // 16 bytes in lowercase hexadecimal
 
 func validReceiptPath(path string) bool {
 	return strings.HasPrefix(path, receiptDir+"/") && !isStatementFile(strings.TrimSuffix(path, ".wat-lock")) && fs.ValidPath(path) &&
@@ -71,6 +73,26 @@ type receipt struct {
 	row        int
 }
 
+func receiptFingerprint(full string) string {
+	return full[:min(len(full), receiptFingerprintChars)]
+}
+
+func validReceiptFingerprint(text string) bool {
+	if len(text) != receiptFingerprintChars {
+		return false
+	}
+	_, err := hex.DecodeString(text)
+	return err == nil && text == strings.ToLower(text)
+}
+
+func (r receipt) matchesStatement(s *Statement) bool {
+	return r.path == s.Source && r.hash == receiptFingerprint(s.Hash)
+}
+
+func (r receipt) matchesRow(s *Statement, index int) bool {
+	return r.row == index+1 && r.matchesStatement(s)
+}
+
 func (r receipt) key() string {
 	if r.row == 0 {
 		return ""
@@ -119,7 +141,10 @@ func parseReceipt(text string) (receipt, error) {
 				break
 			}
 			field := strings.TrimSpace(r.path[i:])
-			if !validStatementHash(field) && !strings.HasPrefix(field, "row=") {
+			// Recognize a full digest as a field so it fails validation below
+			// instead of silently becoming part of an unquoted filename.
+			lower := strings.ToLower(field)
+			if !validReceiptFingerprint(lower) && !validStatementHash(lower) && !strings.HasPrefix(field, "row=") {
 				break
 			}
 			tail = field + " " + tail
@@ -134,8 +159,8 @@ func parseReceipt(text string) (receipt, error) {
 	}
 	fields := strings.Fields(tail)
 	if len(fields) > 0 {
-		if !validStatementHash(fields[0]) || len(fields) > 2 {
-			return r, fmt.Errorf("expected receipt: PATH [SHA256 [row=N]]")
+		if !validReceiptFingerprint(fields[0]) || len(fields) > 2 {
+			return r, fmt.Errorf("expected receipt: PATH [SHA256 [row=N]]; use exactly 32 lowercase hex characters for the fingerprint")
 		}
 		r.hash = fields[0]
 	}
@@ -203,7 +228,7 @@ func (b *Books) toggleReceipt(e *Entry, path string) error {
 	if err != nil {
 		return err
 	}
-	e.receipts = append(e.receipts, receipt{path: path, hash: statementHash(data)})
+	e.receipts = append(e.receipts, receipt{path: path, hash: receiptFingerprint(statementHash(data))})
 	return nil
 }
 
@@ -235,7 +260,7 @@ func (r *receiptReader) check(tx journalTransaction) []string {
 			issues = append(issues, err.Error())
 			continue
 		}
-		if link.hash != "" && hash != link.hash {
+		if link.hash != "" && link.hash != receiptFingerprint(hash) {
 			issues = append(issues, "receipt fingerprint changed: "+link.path)
 		}
 	}
