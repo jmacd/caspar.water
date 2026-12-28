@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 	"github.com/stretchr/testify/require"
 )
 
@@ -276,4 +277,126 @@ func TestStatementReceiptsAndSettlement(t *testing.T) {
 	require.NoError(t, b.Check())
 	require.NoError(t, os.Remove(filepath.Join(b.Config.root, "receipts", "power.pdf")))
 	require.ErrorContains(t, b.Check(), "power.pdf")
+}
+
+func TestCheckBooksReceiptWorkflow(t *testing.T) {
+	const first = `2021-02-01 Electric company | Pump one
+    ; id: pump-one
+    Expense:615.000:Utility  $12
+    Equity:218.000:Owner  $-12
+
+`
+	const second = `2021-02-01 ! Electric company | Pump two
+    ; keep my note
+    Expense:615.000:Utility  $23  ; date: 2021-01-31
+    Equity:218.000:Owner  $-23    ; another note
+`
+	journal := first + strings.ReplaceAll(second, "\n", "\r\n")
+	b, _ := fixture(t, journal)
+	path := b.Config.fixtureManual()
+	var app *tview.Application
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.checkBooks()
+	})
+	require.Contains(t, frame.text, "Accrual and receipt exceptions (2)")
+	require.Contains(t, frame.text, "Pump two")
+	key(tcell.KeyDown, 0)
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Receipts only")
+	require.Contains(t, key(tcell.KeyF7, 0).text, "power.pdf")
+	key(tcell.KeyEnter, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "receipt: receipts/power.pdf")
+	require.Equal(t, journal, read(t, path), "preview must not change any entry")
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Accrual and receipt exceptions (1)")
+	line := "    ; receipt: receipts/power.pdf " + statementHash([]byte("%PDF-synthetic utility bill\n"))[:32] + "\r\n"
+	require.Equal(t, strings.Replace(journal, "    Expense:615.000:Utility  $23", line+"    Expense:615.000:Utility  $23", 1), read(t, path))
+	require.Contains(t, app.GetFocus().(*tview.Table).GetCell(1, 1).Text, "Pump one")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "Revise working transaction")
+	key(tcell.KeyF7, 0)
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyF2, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "The books pass")
+	require.Equal(t, 2, strings.Count(read(t, path), "receipt: receipts/power.pdf"))
+}
+
+func TestCheckBooksDirectPickerAndCancel(t *testing.T) {
+	const journal = `2021-03-02 Journal | First
+    Expense:615.000:Utility  $5
+    Equity:218.000:Owner  $-5
+
+2021-03-03 Journal | Second
+    Expense:615.000:Utility  $6
+    Equity:218.000:Owner  $-6
+
+2021-03-04 Journal | Third
+    Expense:615.000:Utility  $7
+    Equity:218.000:Owner  $-7
+`
+	b, _ := fixture(t, journal)
+	var app *tview.Application
+	_, key := registryTestTerminal(t, b, func(ui *terminal) {
+		app = ui.app
+		ui.checkBooks()
+	})
+	key(tcell.KeyDown, 0)
+	require.Contains(t, key(tcell.KeyF7, 0).text, "power.pdf")
+	key(tcell.KeyEnter, 0)
+	key(tcell.KeyEscape, 0)
+	row, _ := app.GetFocus().(*tview.Table).GetSelection()
+	require.Equal(t, 2, row)
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
+	key(tcell.KeyF7, 0)
+	key(tcell.KeyEnter, 0)
+	require.Contains(t, key(tcell.KeyF2, 0).text, "Journal | Second")
+	key(tcell.KeyF2, 0)
+	frame := key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Accrual and receipt exceptions (2)")
+	row, _ = app.GetFocus().(*tview.Table).GetSelection()
+	require.Equal(t, 2, row)
+	require.Contains(t, app.GetFocus().(*tview.Table).GetCell(row, 1).Text, "Third")
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "Bank statements")
+}
+
+func TestReceiptRevisionRejectsStaleEntry(t *testing.T) {
+	const journal = `2021-03-01 * Journal | Power
+    Expense:615.000:Utility  $5
+    Equity:218.000:Owner  $-5
+`
+	b, _ := fixture(t, journal)
+	var findings auditFindings
+	require.ErrorAs(t, b.Check(), &findings)
+	d, err := b.receiptDraft(findings[0].tx)
+	require.NoError(t, err)
+	_, err = d.previewReceipts([]receipt{{path: "receipts/power.pdf"}})
+	require.NoError(t, err)
+	changed := strings.Replace(journal, "Power", "Other", 1)
+	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(changed), 0600))
+	_, err = d.Save()
+	require.ErrorContains(t, err, "journal changed")
+	_, err = b.receiptDraft(findings[0].tx)
+	require.ErrorContains(t, err, "checked transaction changed")
+	require.Equal(t, changed, read(t, b.Config.fixtureManual()))
+}
+
+func TestReceiptRevisionRespectsReconciliation(t *testing.T) {
+	b, statement, _ := statementFixture(t)
+	recordStatement(t, b, statement)
+	txs, err := b.transactions(b.Config.Journal)
+	require.NoError(t, err)
+	d, err := b.receiptDraft(&txs[1])
+	require.NoError(t, err)
+	_, err = d.previewReceipts([]receipt{{path: "receipts/power.pdf"}})
+	require.ErrorContains(t, err, "keep the statement receipt")
+	links := []receipt{bankReceipt(txs[1].receipts), {path: "receipts/power.pdf"}}
+	_, err = d.previewReceipts(links)
+	require.NoError(t, err)
+	original := read(t, d.target)
+	require.NoError(t, b.FinishReconciliation(statement))
+	_, err = d.Save()
+	require.ErrorContains(t, err, "locked by finished bank reconciliation")
+	_, err = b.receiptDraft(&txs[1])
+	require.ErrorContains(t, err, "locked by finished bank reconciliation")
+	require.Equal(t, original, read(t, d.target))
 }

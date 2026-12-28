@@ -9,7 +9,7 @@ import (
 	"github.com/rivo/tview"
 )
 
-func (ui *terminal) attachReceipts(id string, entry *Entry, back func()) {
+func (ui *terminal) attachReceipts(d *Draft, entry *Entry, use, back func()) {
 	paths, err := ui.books.receiptPaths()
 	if err != nil {
 		ui.message(" Cannot list receipts ", err.Error(), back)
@@ -21,8 +21,11 @@ func (ui *terminal) attachReceipts(id string, entry *Entry, back func()) {
 		return
 	}
 	used := map[string]int{}
-	for _, tx := range txs {
-		if transactionTag(tx, "id") == id {
+	for i, tx := range txs {
+		if d.revision != nil && d.revision.receiptOnly != nil && d.revision.receiptOnly.index == i {
+			continue
+		}
+		if d.id != "" && transactionTag(tx, "id") == d.id {
 			continue
 		}
 		for _, r := range tx.receipts {
@@ -82,7 +85,7 @@ func (ui *terminal) attachReceipts(id string, entry *Entry, back func()) {
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(filter, 1, 0, true).AddItem(list, 0, 1, false)
 	show := func() {
-		ui.screen("Receipts | Unsaved", body, "Enter Toggle | F2 Use links | F3 Unused/all | Esc Cancel\nType to filter by path | Up/Down Select | PgUp/PgDn Scroll | The statement source stays attached.")
+		ui.screen("Receipts | Unsaved | "+entry.Date+" "+entry.Payee, body, "Enter Toggle | F2 Use links | F3 Unused/all | Esc Cancel\nType to filter by path | Up/Down Select | PgUp/PgDn Scroll | The statement source stays attached.")
 	}
 	body.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		switch ev.Key() {
@@ -90,7 +93,7 @@ func (ui *terminal) attachReceipts(id string, entry *Entry, back func()) {
 			back()
 		case tcell.KeyF2:
 			*entry = draft
-			back()
+			use()
 		case tcell.KeyF3:
 			unlinked = !unlinked
 			refresh(filter.GetText())

@@ -294,7 +294,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if event.Key() == tcell.KeyF7 {
-				ui.attachReceipts(draft.id, &entry, showForm)
+				ui.attachReceipts(draft, &entry, showForm, showForm)
 				return nil
 			}
 			if payerSplit && event.Key() == tcell.KeyF6 {

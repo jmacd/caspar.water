@@ -9,10 +9,34 @@ import (
 	"time"
 )
 
-type auditFindings []string
+type auditFinding struct {
+	tx                              *journalTransaction
+	location, date, subject, reason string
+}
+
+func (f auditFinding) heading() string {
+	if f.tx == nil {
+		return f.date + "  " + f.subject
+	}
+	return f.location + "  " + f.date + "  " + f.subject
+}
+
+func (f auditFinding) String() string {
+	if f.tx == nil {
+		return f.heading() + ": " + f.reason
+	}
+	return f.heading() + "\n  " + f.reason
+}
+
+type auditFindings []auditFinding
 
 func (a auditFindings) Error() string {
-	return fmt.Sprintf("Accrual and receipt exceptions (%d)\n\n%s", len(a), strings.Join(a, "\n\n"))
+	lines := make([]string, len(a))
+	for i, f := range a {
+		lines[i] = f.String()
+	}
+	slices.Sort(lines)
+	return fmt.Sprintf("Accrual and receipt exceptions (%d)\n\n%s", len(a), strings.Join(lines, "\n\n"))
 }
 
 func tagValues(tags [][2]string, name string) []string {
@@ -66,8 +90,9 @@ func (c Config) monthlyCoverage(txs []journalTransaction, span billingSpan) (mon
 }
 
 type payableMovement struct {
-	date, account, location string
-	cents                   int64
+	date, account string
+	finding       auditFinding
+	cents         int64
 }
 
 func (b *Books) checkAccruals(txs []journalTransaction) error {
@@ -77,9 +102,13 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 	statements := make(map[string]*Statement)
 	var movements []payableMovement
 	var span billingSpan
-	for _, tx := range txs {
-		where := fmt.Sprintf("%s  %s  %s", b.transactionLocation(tx), tx.Date, tx.payee())
-		report := func(reason string) { findings = append(findings, where+"\n  "+reason) }
+	for i, tx := range txs {
+		entry := auditFinding{tx: &txs[i], location: b.transactionLocation(tx), date: tx.Date, subject: tx.payee()}
+		report := func(reason string) {
+			f := entry
+			f.reason = reason
+			findings = append(findings, f)
+		}
 		for _, problem := range receipts.check(tx) {
 			report(problem)
 		}
@@ -94,7 +123,7 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 			if prior := bankRows[key]; prior != "" {
 				report("bank row already recorded at " + prior)
 			}
-			bankRows[key] = where
+			bankRows[key] = entry.heading()
 			if err := b.verifyBankRow(tx, bank, statements); err != nil {
 				report(err.Error())
 			}
@@ -132,7 +161,7 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 			case strings.HasPrefix(p.Account, "Liability:231.") && cents != 0:
 				payable = true
 				newDebt = newDebt || cents < 0
-				movements = append(movements, payableMovement{date, p.Account, where, cents})
+				movements = append(movements, payableMovement{date, p.Account, entry, cents})
 			}
 		}
 		if withdrawal {
@@ -159,11 +188,12 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 	for i, m := range movements {
 		n, err := addBillingCents(balances[m.account], m.cents)
 		if err != nil {
-			return fmt.Errorf("%s: %w", m.location, err)
+			return fmt.Errorf("%s: %w", m.finding.heading(), err)
 		}
 		balances[m.account] = n
 		if n > 0 && (i+1 == len(movements) || movements[i+1].account != m.account || movements[i+1].date != m.date) {
-			findings = append(findings, fmt.Sprintf("%s\n  %s: payments exceed accrued balance by $%s on %s", m.location, m.account, formatCents(n), m.date))
+			m.finding.reason = fmt.Sprintf("%s: payments exceed accrued balance by $%s on %s", m.account, formatCents(n), m.date)
+			findings = append(findings, m.finding)
 		}
 	}
 	// Do not require charges in an unfinished calendar month or in future
@@ -182,13 +212,13 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 			}
 			for _, account := range accounts {
 				if !coverage[account][month] {
-					findings = append(findings, month+"  "+account+": missing monthly expense")
+					findings = append(findings, auditFinding{date: month, subject: account, reason: "missing monthly expense"})
 				}
 			}
 		}
 	}
 	if len(findings) > 0 {
-		slices.Sort(findings)
+		slices.SortStableFunc(findings, func(a, b auditFinding) int { return strings.Compare(a.date, b.date) })
 		return findings
 	}
 	return nil

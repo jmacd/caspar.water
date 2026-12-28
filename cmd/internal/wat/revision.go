@@ -22,7 +22,8 @@ type JournalEntry struct {
 }
 
 type entryRevision struct {
-	start, end int
+	start, end  int
+	receiptOnly *receiptRevision
 }
 
 func transactionID(tx journalTransaction) (string, error) {
@@ -158,12 +159,19 @@ func presentJSON(value json.RawMessage) bool {
 	return len(value) != 0 && !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
-func editableEntry(tx journalTransaction) (Entry, error) {
+func checkWorkingEntry(tx journalTransaction) error {
 	if transactionTag(tx, "recognition-source") != "" {
-		return Entry{}, fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
+		return fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
 	}
 	if transactionTag(tx, "billing-close") != "" || transactionTag(tx, "billing-period") != "" || transactionTag(tx, "billing-month") != "" || transactionTag(tx, "final-assessment") != "" {
-		return Entry{}, fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
+		return fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
+	}
+	return nil
+}
+
+func editableEntry(tx journalTransaction) (Entry, error) {
+	if err := checkWorkingEntry(tx); err != nil {
+		return Entry{}, err
 	}
 	unsupported := func() (Entry, error) {
 		return Entry{}, fmt.Errorf("this entry has posting annotations, status, or advanced ledger features that the structured form cannot preserve; it remains read-only in wat")
@@ -298,6 +306,18 @@ func entryOffsetsFromLines(tx journalTransaction, offsets []int, length int) (in
 	return offsets[start], endOffset, nil
 }
 
+func (b *Books) checkRevisionLock(id string) error {
+	locked, err := b.lockedTransactions()
+	if err != nil {
+		return err
+	}
+	if checkpoint := locked[id]; checkpoint != nil {
+		return fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s",
+			checkpoint.Period.Start, checkpoint.Period.End)
+	}
+	return nil
+}
+
 func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 	transactions, err := b.transactions(b.Config.Journal)
 	if err != nil {
@@ -316,13 +336,8 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 	if count != 1 || strings.TrimSpace(id) == "" {
 		return nil, Entry{}, fmt.Errorf("expected exactly one entry with ID %q; found %d", id, count)
 	}
-	locked, err := b.lockedTransactions()
-	if err != nil {
+	if err := b.checkRevisionLock(id); err != nil {
 		return nil, Entry{}, err
-	}
-	if checkpoint := locked[id]; checkpoint != nil {
-		return nil, Entry{}, fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s",
-			checkpoint.Period.Start, checkpoint.Period.End)
 	}
 	target := b.transactionFile(*found)
 	if !b.Config.writableJournal(target) {

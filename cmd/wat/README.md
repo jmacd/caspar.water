@@ -145,6 +145,17 @@ certify the entire accounting history. Neither check rewrites transactions.
 go run ./cmd/wat --config wat/wat.yaml check
 ```
 
+In **Check books (4)**, select an exception with the arrow keys. **Enter**
+opens the transaction for revision. **F7** goes straight to its receipts.
+Choose a file, press **F2** to review the updated entry and **F2** again to
+save. Acknowledge the save to return to the refreshed checks at the same
+position. **D** shows the full finding; **R** reruns the checks.
+
+Handwritten entries without an ID, or with status flags or posting comments,
+open for receipt changes only. Wat preserves their original text outside
+the changed receipt lines. Finished reconciliations and generated entries
+remain locked. A missing monthly charge has no existing entry to open.
+
 Use **F7 Receipts** on a transaction. Type part of a filename or directory,
 move with the arrow keys and press **Enter** to toggle a file. Select
 several if necessary. **F3** switches between all files and unused files
