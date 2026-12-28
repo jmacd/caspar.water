@@ -35,7 +35,7 @@ func TestStatementRegisterPrefillsMappedExactMatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Electric Company", entry.Payee)
 	require.Equal(t, "April power", entry.Description)
-	require.Equal(t, "44", entry.Reference)
+	require.Equal(t, "44", entry.Memo)
 	require.Equal(t, "Expense:615.000:Utility", entry.Postings[1].Account)
 	require.Equal(t, "12.34", entry.Postings[1].Amount)
 }
@@ -72,7 +72,7 @@ func TestStatementRegisterLeavesAmbiguousMatchBlank(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, statement.Rows[1].Description, entry.Payee)
 	require.Empty(t, entry.Description)
-	require.Empty(t, entry.Reference)
+	require.Empty(t, entry.Memo)
 	require.Empty(t, entry.Postings[1].Account)
 }
 
@@ -94,7 +94,7 @@ func TestStatementRegisterBlankReferencePreservesStatementCheckNumber(t *testing
 	_, entry, err := books.StatementDraft(statement, 1)
 	require.NoError(t, err)
 	require.Equal(t, "Electric Company", entry.Payee)
-	require.Equal(t, "1013", entry.Reference)
+	require.Equal(t, "1013", entry.Memo)
 }
 
 func TestStatementRegisterNoMatchPreservesLearnedDefault(t *testing.T) {

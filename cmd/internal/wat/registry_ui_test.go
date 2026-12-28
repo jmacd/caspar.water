@@ -60,7 +60,7 @@ func TestServiceLifecycleFormsCloseConfirmAndIssue(t *testing.T) {
 	}
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Statement issued")
-	require.FileExists(t, filepath.Join(books.Config.Sources, "account-statements", "S-0001", "statement-0001.txt"))
+	require.FileExists(t, filepath.Join(books.Config.root, "account-statements", "S-0001", "statement-0001.txt"))
 	require.Empty(t, read(t, books.Config.fixtureManual()))
 }
 
@@ -413,7 +413,7 @@ func testStatementSplitDepositByPayer(t *testing.T, savedCredit string) {
 	})
 	d, entry, err := books.StatementDraft(statement, 0)
 	require.NoError(t, err)
-	entry.Payee, entry.Description, entry.Reference = "Deposit", "Combined receipt", "Slip 7"
+	entry.Payee, entry.Description, entry.Memo = "Deposit", "Combined receipt", "Slip 7"
 	entry.Postings[1].Account = "Equity:218.000:Owner"
 	title := "Statement row 1/3 - UNSAVED"
 	if savedCredit != "" {
@@ -492,10 +492,10 @@ func testStatementSplitDepositByPayer(t *testing.T, savedCredit string) {
 	require.Equal(t, before, read(t, journal))
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved and validated")
 	written := read(t, journal)
-	for _, want := range []string{statement.key(0), entry.Source, entry.BankDescription, "Slip 7", "Deposit | Combined receipt", statement.BankAccount + "  $100.00"} {
+	for _, want := range []string{bankReceipt(entry.receipts).String(), "Slip 7", "Deposit | Combined receipt", statement.BankAccount + "  $100.00"} {
 		require.Contains(t, written, want)
 	}
-	require.Equal(t, 1, strings.Count(written, "bank-row:"))
+	require.Equal(t, 1, strings.Count(written, "receipt:"))
 	require.Equal(t, 1, strings.Count(written, "; id: "+d.id))
 	require.Equal(t, 1, strings.Count(written, statement.BankAccount+"  $100.00"))
 	for i, want := range []string{"-14.00", "-16.01", "-15.00", "-15.00", "-39.99"} {

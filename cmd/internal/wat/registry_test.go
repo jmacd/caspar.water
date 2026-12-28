@@ -337,7 +337,7 @@ func TestAccountSetupDoesNotAuditUnrelatedJournalHistory(t *testing.T) {
 			_, saved, err = books.DeclarePayee("Legacy utility")
 			require.NoError(t, err)
 			require.True(t, saved)
-			require.NoError(t, books.Check())
+			require.ErrorContains(t, books.Check(), "direct bank expense")
 			_, err = books.AccountReport("connection", connection, "", "2022-01-31")
 			require.NoError(t, err, "account reports must accept native descriptions without rewriting historical entries")
 			require.Equal(t, original, read(t, books.Config.fixtureManual()))
@@ -444,7 +444,14 @@ func saveAccountEntry(t *testing.T, books *Books, date, payee, memo string, post
 	t.Helper()
 	draft, err := books.NewDraft()
 	require.NoError(t, err)
-	_, err = draft.Preview(Entry{Date: date, Payee: payee, Description: memo, Postings: postings})
+	entry := Entry{Date: date, Payee: payee, Description: memo, Postings: postings}
+	for _, p := range postings {
+		if p.Account == "Expense:615.000:Utility" {
+			entry.Source = "receipts/power.pdf"
+
+		}
+	}
+	_, err = draft.Preview(entry)
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
@@ -541,17 +548,12 @@ func TestRegistryRenameRetainsLedgerBalancesAndCutoff(t *testing.T) {
 	data := strings.Replace(read(t, b.Config.Registry), "Asset:141.000:Accounts:S-0001", oldAR, 1)
 	require.NoError(t, os.WriteFile(b.Config.Registry, []byte(data), 0600))
 	const journal = `2021-01-31 Example Account | Water service assessment SA-0001
-    ; id: billing-2021-01-01..2021-01-31-SA-0001
-    ; billing-period: 2021-01-01..2021-01-31
-    ; service-through: 2021-01-31
+    ; assessment: SA-0001 2021-01-01..2021-01-31
     ` + oldAR + `  $100
     Income:460.100:Service  $-100
 
 2021-01-31 Journal | Billing cutoff
-    ; id: billing-close-2021-01-01..2021-01-31
-    ; billing-close: 2021-01-01..2021-01-31
-    ; billing-count: 1
-    ; billing-expenses: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    ; cutoff: 2021-01-01..2021-01-31 1
 `
 	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)
@@ -827,7 +829,7 @@ func TestServicePaymentSplitsAndRetainsReconciliationLock(t *testing.T) {
 	after, err := books.transactions(books.Config.Journal)
 	require.NoError(t, err)
 	require.Len(t, after, len(before))
-	for _, tag := range []string{"id", "bank-row", "bank-description", "source"} {
+	for _, tag := range []string{"id", "receipt"} {
 		require.Equal(t, transactionTag(before[0], tag), transactionTag(after[0], tag))
 	}
 	require.Equal(t, before[0].Date, after[0].Date)

@@ -216,16 +216,19 @@ func (p *billingClosePlan) operatorAccrual(month, amount, reference string) (*Dr
 		return nil, "", err
 	}
 	n, err := ParseCents(amount)
-	if err != nil || n <= 0 || !validRegistryText(reference) || strings.ContainsAny(reference, ",;") {
-		return nil, "", fmt.Errorf("enter a supported positive USD amount and a single-line invoice or review reference without commas or semicolons")
+	if err != nil || n <= 0 || !validReceiptPath(reference) {
+		return nil, "", fmt.Errorf("enter a positive USD amount and the invoice path under receipts/")
 	}
 	ms, err := monthSpan(month)
 	if err != nil {
 		return nil, "", err
 	}
 	o := b.Config.BillingChecks.Operator
-	entry := Entry{Date: min(p.span.last, ms.last), Payee: o.Payee, Description: "Treatment operator accrual " + month, Reference: reference, comments: []string{"service-month: " + month},
+	entry := Entry{Date: min(p.span.last, ms.last), Payee: o.Payee, Description: "Treatment operator accrual " + month,
 		Postings: []Posting{{Account: o.Expense, Amount: formatCents(n)}, {Account: o.Payable, Amount: formatCents(-n)}}}
+	if err := b.toggleReceipt(&entry, reference); err != nil {
+		return nil, "", err
+	}
 	text, err := d.Preview(entry)
 	return d, text, err
 }
@@ -239,7 +242,7 @@ func (ui *terminal) readinessAccrual(p *billingClosePlan, back, refresh func()) 
 	var amount, ref string
 	form := themedForm().AddDropDown("Missing service month", p.readiness.missing, 0, func(s string, _ int) { month = s }).
 		AddInputField("Amount supported by invoice ($)", "", 14, nil, func(s string) { amount = s }).
-		AddInputField("Invoice / evidence reference", "", 50, nil, func(s string) { ref = s })
+		AddInputField("Invoice path (receipts/...)", "", 50, nil, func(s string) { ref = s })
 	form.SetBorder(true).SetTitle(" Draft operator accrual | NOT SAVED ")
 	var show func()
 	form.AddButton("Preview accrual", func() {
@@ -260,7 +263,7 @@ func (ui *terminal) readinessAccrual(p *billingClosePlan, back, refresh func()) 
 		ui.screen("Review operator accrual", tview.NewFlex().SetDirection(tview.FlexRow).AddItem(v, 0, 1, false).AddItem(buttons, 3, 0, true), "Tab Select | Enter Confirm | Esc Back")
 	}).AddButton("Cancel", back).SetCancelFunc(back)
 	show = func() {
-		ui.screen("Billing checks", form, "Tab Choose field or button | Esc Back\nUse an actual invoice or other support.")
+		ui.formScreen("Billing checks", form, "Tab Choose field or button | Esc Back\nUse an actual invoice or other support.")
 	}
 	show()
 }

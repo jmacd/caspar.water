@@ -166,7 +166,7 @@ bank_accounts:
 
 	_, err = run("service", "close", "S-0001", "--through", "2021-01-31")
 	require.NoError(t, err)
-	_, err = run("service", "final-assessment", "S-0001", "--amount", "25", "--reference", "Closing invoice")
+	_, err = run("service", "final-assessment", "S-0001", "--amount", "25", "--approval", "Closing invoice")
 	require.ErrorContains(t, err, "billing settings in wat.yaml", "the final charge takes no posting date, account or liability role")
 	output, err = run("service", "settle", "S-0001", "--as-of", "2021-02-28")
 	require.NoError(t, err)
@@ -175,11 +175,11 @@ bank_accounts:
 	_, err = run("service", "statement", "S-0001", "--as-of", "2021-02-28", "--issue")
 	require.ErrorContains(t, err, "cannot issue")
 	output, err = run("service", "adjust", "S-0001", "--date", "2021-02-28", "--through", "2021-01-31",
-		"--amount", "-50", "--account", "Income:460.100:Service", "--reference", "Reviewed final service credit")
+		"--amount", "-50", "--account", "Income:460.100:Service", "--approval", "Reviewed final service credit")
 	require.NoError(t, err)
 	require.Contains(t, output, "Preview only")
 	_, err = run("service", "adjust", "S-0001", "--date", "2021-02-28", "--through", "2021-01-31",
-		"--amount", "-50", "--account", "Income:460.100:Service", "--reference", "Reviewed final service credit", "--save")
+		"--amount", "-50", "--account", "Income:460.100:Service", "--approval", "Reviewed final service credit", "--save")
 	require.NoError(t, err)
 	_, err = run("service", "confirm-billing", "S-0001", "--through", "2021-01-31",
 		"--date", "2021-02-28", "--review", "Reviewed all service and final credit; no further unbilled service")

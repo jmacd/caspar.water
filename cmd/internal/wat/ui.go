@@ -147,7 +147,7 @@ func (ui *terminal) menu() {
 	list.AddItem("Bank statements", "Extract one pending inbox PDF or reopen a statement", '1', ui.bankStatements).
 		AddItem("Review / revise journal", "Browse entries; revise entries in the working journal", '2', ui.journalEntries).
 		AddItem("Reports", "Trial balance, balance sheet, income statement", '3', ui.reports).
-		AddItem("Check books", "Run hledger strict/payee validation and CPUC account-mapping checks", '4', ui.checkBooks).
+		AddItem("Check books", "Validate accounts, accruals, settlements and receipt links", '4', ui.checkBooks).
 		AddItem("Record a transaction", "Balanced postings with a live balance", '5', ui.entry).
 		AddItem("Accounts / services", "Private file-backed registry and account statements", 'a', ui.registryMenu).
 		AddItem("Billing close", "Preview charges by connection billing start and post the reviewed period", 'b', func() { ui.startBillingClose(ui.menu) }).
@@ -293,6 +293,10 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		payerSplit := draft.statement != nil && ui.books.Config.AccountRegistry &&
 			draft.statement.statement.Rows[draft.statement.index].Cents > 0
 		form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if event.Key() == tcell.KeyF7 {
+				ui.attachReceipts(draft, &entry, showForm, showForm)
+				return nil
+			}
 			if payerSplit && event.Key() == tcell.KeyF6 {
 				ui.splitStatementReceipt(draft, entry, func(postings []Posting) {
 					entry.Postings = postings
@@ -304,11 +308,11 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			if event.Key() == tcell.KeyF5 {
 				switch {
 				case payerSplit:
-					ui.message(" Split deposit ", "Use F6 to split this deposit by payer. F5 spreads a prepaid expense over several months.", showForm)
+					ui.message(" Split deposit ", "Use "+ui.books.Config.Shortcuts.label(formSplit)+" to split this deposit by payer.", showForm)
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
-					ui.message(" Spread posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
+					ui.message(" Amortize posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
 				case focus < 5 || focus >= 5+2*len(entry.Postings):
-					ui.message(" Spread posting ", "Focus the account or amount of the asset posting first.", showForm)
+					ui.message(" Amortize posting ", "Focus the account or amount of the asset posting first.", showForm)
 				default:
 					if err := draft.unchanged(); err != nil {
 						ui.message(" Source changed ", err.Error(), back)
@@ -349,19 +353,31 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			return navigate(event)
 		})
 		target := focus
-		hint := "F2 Save | Esc Back"
+		hint := "F2 Save | Esc Back | F7 Receipts"
+		actions := []shortcut{formSave, formChoose, formEditor, formReceipts}
 		if payerSplit {
-			hint = "F6 Split deposit by payer | " + hint
+			label := "F6 Split deposit by payer"
+			if ui.books.Config.Shortcuts == laptopShortcuts {
+				label = "F6 Split deposit"
+			}
+			hint = label + " | " + hint
+			actions = append(actions, formSplit)
 		} else if draft.revision != nil {
-			hint = "F5 Spread posting | " + hint
+			label := "F5 Amortize posting"
+			if ui.books.Config.Shortcuts == laptopShortcuts {
+				label = "F5 Amortize"
+			}
+			hint = label + " | " + hint
+			actions = append(actions, formAmortize)
 		}
 		detail := "F3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept"
+		detail += "\nTransaction id: " + draft.id
 		if draft.statement != nil {
 			if why := draft.statement.accountSuggestion.hint(); why != "" {
 				detail = why + "\n\n" + detail
 			}
 		}
-		ui.screen(title, form, hint+"\n"+detail)
+		ui.formScreen(title, form, hint+"\n"+detail, actions...)
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()
@@ -401,7 +417,7 @@ func (ui *terminal) preview(draft *Draft, text string, back, edit func()) {
 	view.SetBorder(true).SetTitle(" Preview - NOT SAVED ")
 	buttons := themedForm().
 		AddButton("Save", func() { ui.save(draft, back) }).
-		AddButton("Edit ledger text (F4)", edit).
+		AddButton("Edit ledger text ("+ui.books.Config.Shortcuts.label(listEditor)+")", edit).
 		AddButton("Back to edit", back)
 	buttons.SetCancelFunc(back)
 	buttons.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -425,7 +441,7 @@ func (ui *terminal) preview(draft *Draft, text string, back, edit func()) {
 		}
 		return event
 	})
-	ui.screen("Preview transaction", body, "Up/Down or Tab Choose | F4 Ledger editor | PgUp/PgDn Scroll | Esc Back")
+	ui.screen("Preview transaction", body, "Up/Down or Tab Choose | F4 Ledger editor | PgUp/PgDn Scroll | Esc Back", listEditor)
 	ui.app.SetFocus(buttons)
 }
 

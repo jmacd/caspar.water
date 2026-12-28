@@ -105,10 +105,12 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	journal := `2021-01-31 Journal | Before billing
+    ; receipt: receipts/power.pdf
     Expense:615.000:Utility  $1
     Equity:218.000:Owner  $-1
 
 2021-02-28 Journal | Both postings count
+    ; receipt: receipts/power.pdf
     Expense:615.000:Utility  $7
     Expense:615.000:Utility  $7
     Equity:218.000:Owner  $-14
@@ -116,8 +118,9 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(journal), 0600))
 	p, err := b.previewBillingClose(BillingDates{From: "2021-01-01", Through: "2021-02-28"}, BillingOptions{MarginPercent: "0"})
 	require.NoError(t, err)
-	require.Contains(t, p.journal, "billing-expense-0001: 2021-01-31")
-	require.NotContains(t, p.journal, "billing-expenses:")
+	require.Contains(t, p.journal, "cost: 2021-01-31")
+	require.NotContains(t, p.journal, "billing-evidence-version:")
+	require.Contains(t, p.journal, "; cutoff: 2021-01-01..2021-02-28 1")
 	_, err = p.apply(p.token)
 	require.NoError(t, err)
 	require.NoError(t, b.Check())
@@ -144,10 +147,10 @@ func TestReadableBillingCloseAndManualRename(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2021-03-01", s.first)
 	// Mixed-format evidence cannot be opened as a valid v2 workspace.
-	mixed := strings.Replace(renamedStatements, "billing-evidence-version: 2", "billing-expenses: "+strings.Repeat("0", 64), 1)
+	mixed := strings.Replace(renamedStatements, "; cutoff:", "; billing-expenses: "+strings.Repeat("0", 64)+"\n    ; cutoff:", 1)
 	require.NoError(t, os.WriteFile(p.snapshot.target, []byte(mixed), 0600))
 	_, err = OpenPrepared(cfg)
-	require.ErrorContains(t, err, "expected billing-evidence-version: 2")
+	require.ErrorContains(t, err, "unexpected billing-expenses")
 }
 
 func TestBillingCostsOnlyClosedMonthlyAggregates(t *testing.T) {
@@ -384,7 +387,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	before, err := b.BillingClose("2021-11", opt)
 	require.NoError(t, err)
 	require.Contains(t, before, "Selected expenses left unbilled: $5.00")
-	require.Contains(t, before, "billing-count: 0")
+	require.Contains(t, before, "cutoff: 2021-11-01..2021-11-30 0")
 	preview, err := b.BillingClose("2021-12", opt)
 	require.NoError(t, err)
 	preamble, entries, ok := strings.Cut(preview, "\n; Journal entries\n")
@@ -406,7 +409,7 @@ func TestBillingCloseFromAccrualsNotPayments(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, jan, liability)
 	require.Contains(t, strings.Join(strings.Fields(jan), " "), "Billable expenses $0.00")
-	require.Contains(t, jan, "billing-count: 0")
+	require.Contains(t, jan, "cutoff: 2022-01-01..2022-01-31 0")
 	worksheet, err := b.BillingReview(BillingDates{Month: "2022-01"}, policyPath, false)
 	require.NoError(t, err)
 	require.Contains(t, worksheet, liability+"  -35.00 / 35.00 / 0.00")
@@ -585,7 +588,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.Contains(t, preview, "Before billing began: $70.00 through 2021-11-30")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Billed (1) $0.71")
 	require.Contains(t, strings.Join(strings.Fields(preview), " "), "Unbilled (13) $9.29")
-	require.Contains(t, preview, "billing-count: 1")
+	require.Contains(t, preview, "cutoff: 2021-01-15..2021-12-15 1")
 	require.NotContains(t, preview, "Review token:")
 	statements := b.Config.journalAt(statementsJournal, d.Through)
 	require.NoFileExists(t, statements)
@@ -625,7 +628,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	d = BillingDates{Through: "2022-01-07"}
 	preview, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err)
-	require.Contains(t, preview, "billing-count: 0")
+	require.Contains(t, preview, "cutoff: 2022-01-01..2022-01-07 0")
 	options.Apply = true
 	_, err = b.BillingClosePeriod(d, options)
 	require.NoError(t, err, "a zero-charge interval must still persist a cutoff")
@@ -633,7 +636,7 @@ func TestBillingCutoffPreviewApplyAndContinue(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, review, "Next unbilled day: 2022-01-08")
 	require.Contains(t, review, "Asset:141.000:Accounts:S-0001  0.92 / 0.00 / 0.92")
-	require.NoError(t, os.WriteFile(statements, []byte(strings.Replace(read(t, statements), "billing-count: 1", "billing-count: 0", 1)), 0600))
+	require.NoError(t, os.WriteFile(statements, []byte(strings.Replace(read(t, statements), "2021-12-15 1\n", "2021-12-15 0\n", 1)), 0600))
 	_, err = b.BillingReview(d, "", false)
 	require.ErrorContains(t, err, "expects 0 assessments, found 1")
 }
@@ -712,11 +715,12 @@ func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	_, _, err := b.ServiceFinalDraft("S-0002", "150", "Closing invoice")
 	require.ErrorContains(t, err, "close service")
 	_, _, err = b.ServiceFinalDraft("S-0001", "150", "")
-	require.ErrorContains(t, err, "reference")
+	require.ErrorContains(t, err, "approval")
 	final, text, err := b.ServiceFinalDraft("S-0001", "150", "Closing invoice")
 	require.NoError(t, err)
 	require.Contains(t, text, "2021-08-10 Example Account")
-	require.Contains(t, text, "service-from: 2021-04-01")
+	require.Contains(t, text, "approval: Closing invoice")
+	require.Contains(t, text, "assessment: S-0001 2021-04-01..2021-08-10 final")
 	require.Contains(t, text, serviceIncome+"  $-150.00")
 	require.Equal(t, before, read(t, statements))
 	_, err = final.Save()
@@ -753,7 +757,7 @@ func TestBindingFinalAndRegularCutoff(t *testing.T) {
 	require.Contains(t, plan.journal, "51/183 days | New charge $51.00")
 	require.Contains(t, plan.journal, "2021-08-11..2021-09-30 S-0002")
 	require.NotContains(t, plan.journal, "billing-2021-04-01..2021-09-30-S-0001")
-	require.Contains(t, plan.journal, "billing-count: 1")
+	require.Contains(t, plan.journal, "cutoff: 2021-04-01..2021-09-30 1")
 	require.Equal(t, int64(5100), plan.assessed)
 	require.Equal(t, int64(237900), plan.pool-plan.assessed-plan.replaced)
 	_, err = plan.apply(plan.token)
@@ -798,8 +802,8 @@ func TestYearlyAssessmentJournal(t *testing.T) {
 	_, err = p.apply(p.token)
 	require.NoError(t, err)
 	require.Equal(t, before, read(t, manual))
-	require.Contains(t, read(t, statements), "; final-assessment: S-0001")
-	require.Contains(t, read(t, statements), "; billing-close: 2021-04-01..2021-09-30")
+	require.Contains(t, read(t, statements), "; assessment: S-0001 2021-04-01..2021-08-10 final")
+	require.Contains(t, read(t, statements), "; cutoff: 2021-04-01..2021-09-30 1")
 	require.NoError(t, b.Check())
 }
 
@@ -821,10 +825,10 @@ func TestYearDirectoryAssessmentsUsePostingYear(t *testing.T) {
 	_, err = p.apply(p.token)
 	require.NoError(t, err)
 	require.Contains(t, read(t, filepath.Join(dir, "2021", "manual.journal")), "Cycle expenses")
-	require.Contains(t, read(t, filepath.Join(dir, "2021", "statements.journal")), "; final-assessment: S-0001")
+	require.Contains(t, read(t, filepath.Join(dir, "2021", "statements.journal")), "; assessment: S-0001 2021-04-01..2021-08-10 final")
 	cutoff := read(t, filepath.Join(dir, "2022", "statements.journal"))
-	require.Contains(t, cutoff, "; billing-close: 2021-04-01..2022-03-31")
-	require.Contains(t, cutoff, "; billing-period: 2021-04-01..2022-03-31")
+	require.Contains(t, cutoff, "; cutoff: 2021-04-01..2022-03-31")
+	require.Contains(t, cutoff, "; assessment: S-0002 2021-04-01..2022-03-31")
 	require.Equal(t, original, read(t, prior))
 	require.NoFileExists(t, filepath.Join(dir, "statements.journal"))
 	require.NoError(t, b.Check())

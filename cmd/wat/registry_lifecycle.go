@@ -108,8 +108,8 @@ func serviceLifecycleCommands(getBooks func() *wat.Books) []*cobra.Command {
 				cmd.Flags().StringVar(&amount, "amount", "", "exact USD amount; adjust accepts negative amounts for credits")
 				mustRequireFlags(cmd, "date")
 			}
-			cmd.Flags().StringVar(&reference, "reference", "", "required operator-approved policy/evidence reference")
-			mustRequireFlags(cmd, "amount", "reference")
+			cmd.Flags().StringVar(&reference, "approval", "", "required operator approval")
+			mustRequireFlags(cmd, "amount", "approval")
 		}
 		if action == "adjust" {
 			cmd.Flags().StringVar(&through, "through", "", "inclusive end of service actually covered by this charge/credit")

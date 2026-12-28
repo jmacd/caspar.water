@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -23,8 +22,8 @@ type JournalEntry struct {
 }
 
 type entryRevision struct {
-	start, end int
-	source     string
+	start, end  int
+	receiptOnly *receiptRevision
 }
 
 func transactionID(tx journalTransaction) (string, error) {
@@ -117,10 +116,11 @@ func (b *Books) JournalEntries() ([]JournalEntry, error) {
 			bankValues = true
 		}
 		id, idErr := transactionID(tx)
+		links := slices.Concat(tagValues(tx.Tags, "receipt"), tagValues(tx.Tags, "memo"), tagValues(tx.Tags, "approval"))
 		entry := JournalEntry{
 			ID: id, Date: tx.Date, Description: b.canonicalDescription(tx.Description),
 			OriginalDescription: tx.Description,
-			searchText:          strings.ToLower(tx.Date+" "+id+" ") + b.payeeSearchText(tx.Description),
+			searchText:          strings.ToLower(tx.Date+" "+id+" "+strings.Join(links, " ")+" ") + b.payeeSearchText(tx.Description),
 			BankAccount:         bankAccount, BankChange: bankChange, BankBalance: bankBalance, BankValues: bankValues,
 		}
 		switch {
@@ -159,12 +159,19 @@ func presentJSON(value json.RawMessage) bool {
 	return len(value) != 0 && !bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
-func editableEntry(tx journalTransaction) (Entry, error) {
+func checkWorkingEntry(tx journalTransaction) error {
 	if transactionTag(tx, "recognition-source") != "" {
-		return Entry{}, fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
+		return fmt.Errorf("generated recognition entries are read-only; reconcile or adjust the schedule separately")
 	}
 	if transactionTag(tx, "billing-close") != "" || transactionTag(tx, "billing-period") != "" || transactionTag(tx, "billing-month") != "" || transactionTag(tx, "final-assessment") != "" {
-		return Entry{}, fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
+		return fmt.Errorf("applied billing entries are read-only; record a reviewed adjustment instead")
+	}
+	return nil
+}
+
+func editableEntry(tx journalTransaction) (Entry, error) {
+	if err := checkWorkingEntry(tx); err != nil {
+		return Entry{}, err
 	}
 	unsupported := func() (Entry, error) {
 		return Entry{}, fmt.Errorf("this entry has posting annotations, status, or advanced ledger features that the structured form cannot preserve; it remains read-only in wat")
@@ -173,7 +180,7 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		return unsupported()
 	}
 	payee, description, _ := strings.Cut(tx.Description, "|")
-	entry := Entry{Date: tx.Date, Payee: strings.TrimSpace(payee), Description: strings.TrimSpace(description)}
+	entry := Entry{Date: tx.Date, Payee: strings.TrimSpace(payee), Description: strings.TrimSpace(description), receipts: slices.Clone(tx.receipts)}
 	id, err := transactionID(tx)
 	if err != nil {
 		return Entry{}, err
@@ -183,14 +190,10 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 	for _, tag := range tx.Tags {
 		switch tag[0] {
 		case "id":
-		case "reference":
-			entry.Reference = tag[1]
-		case "source":
-			entry.Source = tag[1]
-		case "bank-row":
-			entry.BankRow = tag[1]
-		case "bank-description":
-			entry.BankDescription = tag[1]
+		case "memo":
+			entry.Memo = tag[1]
+		case "approval":
+			entry.Approval = tag[1]
 		default:
 			continue
 		}
@@ -207,7 +210,9 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		}
 		name, value, ok := strings.Cut(line, ":")
 		expected, known := values[strings.TrimSpace(name)]
-		if ok && known {
+		if ok && strings.TrimSpace(name) == "receipt" {
+			commentTags["receipt"]++
+		} else if ok && known {
 			if strings.TrimSpace(value) != expected {
 				return unsupported()
 			}
@@ -215,6 +220,9 @@ func editableEntry(tx journalTransaction) (Entry, error) {
 		} else {
 			entry.comments = append(entry.comments, line)
 		}
+	}
+	if commentTags["receipt"] != len(tx.receipts) {
+		return unsupported()
 	}
 	for name, count := range counts {
 		if commentTags[name] != count {
@@ -262,16 +270,24 @@ func generatedAccountTags(tags [][2]string) bool {
 	return true
 }
 
-func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
-	if len(tx.Source) != 2 || tx.Source[0].Name != tx.Source[1].Name ||
-		tx.Source[0].Column != 1 || tx.Source[1].Column < 1 {
-		return 0, 0, fmt.Errorf("hledger did not return a supported transaction source range")
-	}
+func sourceLineOffsets(data []byte) []int {
 	offsets := []int{0}
 	for index, c := range data {
 		if c == '\n' {
 			offsets = append(offsets, index+1)
 		}
+	}
+	return offsets
+}
+
+func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
+	return entryOffsetsFromLines(tx, sourceLineOffsets(data), len(data))
+}
+
+func entryOffsetsFromLines(tx journalTransaction, offsets []int, length int) (int, int, error) {
+	if len(tx.Source) != 2 || tx.Source[0].Name != tx.Source[1].Name ||
+		tx.Source[0].Column != 1 || tx.Source[1].Column < 1 {
+		return 0, 0, fmt.Errorf("hledger did not return a supported transaction source range")
 	}
 	start, end := tx.Source[0].Line-1, tx.Source[1].Line-1
 	if tx.Source[1].Column != 1 {
@@ -280,7 +296,7 @@ func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
 	if start < 0 || start >= len(offsets) || end < start || end > len(offsets) {
 		return 0, 0, fmt.Errorf("hledger transaction source range is outside the working journal")
 	}
-	endOffset := len(data)
+	endOffset := length
 	if end < len(offsets) {
 		endOffset = offsets[end]
 	}
@@ -288,6 +304,18 @@ func entryOffsets(tx journalTransaction, data []byte) (int, int, error) {
 		return 0, 0, fmt.Errorf("hledger returned an empty transaction range")
 	}
 	return offsets[start], endOffset, nil
+}
+
+func (b *Books) checkRevisionLock(id string) error {
+	locked, err := b.lockedTransactions()
+	if err != nil {
+		return err
+	}
+	if checkpoint := locked[id]; checkpoint != nil {
+		return fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s",
+			checkpoint.Period.Start, checkpoint.Period.End)
+	}
+	return nil
 }
 
 func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
@@ -308,13 +336,8 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 	if count != 1 || strings.TrimSpace(id) == "" {
 		return nil, Entry{}, fmt.Errorf("expected exactly one entry with ID %q; found %d", id, count)
 	}
-	locked, err := b.lockedTransactions()
-	if err != nil {
+	if err := b.checkRevisionLock(id); err != nil {
 		return nil, Entry{}, err
-	}
-	if checkpoint := locked[id]; checkpoint != nil {
-		return nil, Entry{}, fmt.Errorf("transaction is locked by finished bank reconciliation %s to %s",
-			checkpoint.Period.Start, checkpoint.Period.End)
 	}
 	target := b.transactionFile(*found)
 	if !b.Config.writableJournal(target) {
@@ -333,32 +356,23 @@ func (b *Books) EditDraft(id string) (*Draft, Entry, error) {
 		return nil, Entry{}, err
 	}
 	draft.id = id
-	draft.revision = &entryRevision{start: start, end: end, source: entry.Source}
-	if entry.BankRow != "" {
-		hash, number, ok := strings.Cut(entry.BankRow, "/")
-		index, err := strconv.Atoi(number)
-		if !ok || len(hash) != 64 || strings.ContainsAny(hash, `/\`) || err != nil || index < 1 {
-			return nil, Entry{}, fmt.Errorf("recorded entry has an invalid bank-row tag")
-		}
-		statement, err := b.cachedStatement(hash)
+	draft.revision = &entryRevision{start: start, end: end}
+	if bank := bankReceipt(entry.receipts); bank.row != 0 {
+		hash, index := bank.hash, bank.row
+		statement, err := b.statementAt(bank.path, hash)
 		if err != nil {
 			return nil, Entry{}, fmt.Errorf("load recorded statement evidence: %w", err)
 		}
-		if statement.Hash != hash || index > len(statement.Rows) {
+		if index > len(statement.Rows) {
 			return nil, Entry{}, fmt.Errorf("recorded entry does not identify a cached statement row")
 		}
 		draft.statement = &statementDraft{statement: statement, index: index - 1, bankAccount: statement.BankAccount}
 		if err := draft.checkStatement(*found); err != nil {
 			return nil, Entry{}, err
 		}
-		if entry.Reference == "" {
-			entry.Reference = statementRowReference(statement.Rows[index-1])
+		if entry.Memo == "" {
+			entry.Memo = statementRowReference(statement.Rows[index-1])
 		}
-		if entry.Source == "" {
-			return nil, Entry{}, fmt.Errorf("recorded entry must retain its source tag before it can be revised")
-		}
-	} else if entry.BankDescription != "" {
-		return nil, Entry{}, fmt.Errorf("recorded entry has a bank-description without a bank-row")
 	}
 	if err := draft.unchanged(); err != nil {
 		return nil, Entry{}, err
@@ -393,7 +407,7 @@ func (b *Books) EditStatementDraft(statement *Statement, index int) (*Draft, Ent
 		return nil, Entry{}, err
 	}
 	for _, tx := range transactions {
-		if transactionTag(tx, "bank-row") == statement.key(index) {
+		if bankReceipt(tx.receipts).matchesRow(statement, index) {
 			id, err := transactionID(tx)
 			if err != nil {
 				return nil, Entry{}, err

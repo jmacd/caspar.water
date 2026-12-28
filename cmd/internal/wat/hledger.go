@@ -18,6 +18,7 @@ type Books struct {
 	chart                  accountChart
 	chartStates            map[string]fileState
 	quickBooksRegisterYear map[int][]quickBooksRecord
+	statementInbox         map[string]string // PDF fingerprint to workspace-relative path
 	registry               *AccountRegistry
 	registryState          fileState
 	registryError          error
@@ -36,11 +37,14 @@ type ledgerAmount struct {
 }
 
 type journalTransaction struct {
-	Code    string  `json:"tcode"`
-	Status  string  `json:"tstatus"`
-	Comment string  `json:"tcomment"`
-	Date2   *string `json:"tdate2"`
-	Source  []struct {
+	receipts    []receipt
+	installment string
+	cutoff      bool
+	Code        string  `json:"tcode"`
+	Status      string  `json:"tstatus"`
+	Comment     string  `json:"tcomment"`
+	Date2       *string `json:"tdate2"`
+	Source      []struct {
 		Name   string `json:"sourceName"`
 		Line   int    `json:"sourceLine"`
 		Column int    `json:"sourceColumn"`
@@ -67,7 +71,16 @@ func (b *Books) transactions(journal string, options ...string) ([]journalTransa
 	if err != nil {
 		return nil, err
 	}
-	return decodeTransactions(output)
+	txs, err := decodeTransactions(output)
+	if err != nil {
+		return nil, err
+	}
+	for i := range txs {
+		if err := txs[i].expandAnnotations(); err != nil {
+			return nil, fmt.Errorf("%s: %w", b.transactionLocation(txs[i]), err)
+		}
+	}
+	return txs, nil
 }
 
 func decodeTransactions(output string) ([]journalTransaction, error) {
@@ -77,6 +90,14 @@ func decodeTransactions(output string) ([]journalTransaction, error) {
 	}
 	if transactions == nil {
 		return nil, fmt.Errorf("decode hledger transactions: expected a transaction array")
+	}
+	for i := range transactions {
+		tx := &transactions[i]
+		links, err := receiptLinks(tx.Tags)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", tx.Date, tx.Description, err)
+		}
+		tx.receipts = links
 	}
 	return transactions, nil
 }
@@ -230,6 +251,9 @@ func openBooks(cfg Config, mode openMode) (*Books, error) {
 			return nil, fmt.Errorf("configured bank account must be a declared local posting account: %q", bank.Account)
 		}
 	}
+	if err := books.verifyStatementAccounts(); err != nil {
+		return nil, fmt.Errorf("verify statement accounts: %w", err)
+	}
 	if err := books.verifyReconciliations(); err != nil {
 		return nil, fmt.Errorf("verify reconciliations: %w", err)
 	}
@@ -266,52 +290,64 @@ func (b *Books) runInput(journal string, input []byte, args ...string) (string, 
 }
 
 func (b *Books) Check() error {
-	if err := b.checkInputs(); err != nil {
+	transactions, err := b.validatedJournal()
+	if err != nil {
 		return err
+	}
+	return b.checkAccruals(transactions)
+}
+
+// Service operations require a sound ledger even while unrelated vendor
+// receipts or settlements are still being worked through.
+func (b *Books) checkIntegrity() error {
+	_, err := b.validatedJournal()
+	return err
+}
+
+func (b *Books) validatedJournal() ([]journalTransaction, error) {
+	if err := b.checkInputs(); err != nil {
+		return nil, err
 	}
 	accounts, err := b.Accounts()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if b.registry != nil {
 		if err := b.checkAccountPayees(*b.registry); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return b.checkJournal(b.Config.Journal, accounts)
-}
-
-func (b *Books) checkJournal(journal string, accounts []string) error {
+	journal := b.Config.Journal
 	if err := b.checkSyntax(journal); err != nil {
-		return err
+		return nil, err
 	}
 	transactions, err := b.transactions(journal)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if b.Config.EvidenceVersion == readableEvidenceVersion {
+	if b.Config.EvidenceVersion == readableEvidenceVersion || hasCompactRecords(transactions) {
 		if err := b.validateReadableRecords(transactions, true); err != nil {
-			return err
+			return nil, err
 		}
 	} else if hasFinalAssessment(transactions) {
 		if _, _, err := b.billingRecords(transactions); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := checkPostingAccounts(transactions, accounts); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkTransactionDescriptions(transactions); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkServiceTransactions(b.registry, transactions); err != nil {
-		return err
+		return nil, err
 	}
 	_, err = b.run(journal, "check", "--strict", "payees")
 	if err != nil {
-		return b.payeeFailure(err, transactions)
+		return nil, b.payeeFailure(err, transactions)
 	}
-	return nil
+	return transactions, nil
 }
 
 func (b *Books) checkSyntax(journal string) error {

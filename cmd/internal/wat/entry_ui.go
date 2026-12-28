@@ -42,6 +42,34 @@ func (grid *entryInputGrid) Draw(screen tcell.Screen) {
 }
 
 func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int, add, remove, save, discard func()) *entryGrid {
+	return buildEntryGrid(app, entry, gridOptions{
+		accounts: draft.completionAccounts(), search: draft.accountSearch,
+		history: draft.history, statement: draft.statement, shortcuts: draft.books.Config.Shortcuts,
+		declared: func(name string) bool {
+			if draft.revision == nil {
+				name = draft.books.canonicalPayee(name)
+			}
+			return draft.requirePayee(name) == nil
+		},
+	}, focus, add, remove, save, discard)
+}
+
+type EntryField struct {
+	Label string
+	Value *string
+}
+
+type gridOptions struct {
+	shortcuts shortcutLayout
+	accounts  []string
+	search    map[string]string
+	history   completionHistory
+	statement *statementDraft
+	declared  func(string) bool
+	extra     []EntryField
+}
+
+func buildEntryGrid(app *tview.Application, entry *Entry, opts gridOptions, focus *int, add, remove, save, discard func()) *entryGrid {
 	grid := &entryGrid{
 		Flex:    tview.NewFlex().SetDirection(tview.FlexRow),
 		balance: tview.NewTextView(),
@@ -50,7 +78,7 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 	updateBalance := func() { grid.balance.SetText(entry.balanceStatus()) }
 	updateBalance()
 	grid.SetBorder(true).SetTitle(" New transaction - UNSAVED ")
-	rows := make([]int, 7+len(entry.Postings))
+	rows := make([]int, 7+len(opts.extra)+len(entry.Postings))
 	for i := range rows {
 		rows[i] = 1
 	}
@@ -71,53 +99,55 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 			box.SetBlurFunc(func() { field.SetFieldStyle(normal).SetPlaceholderStyle(placeholder) })
 		}
 	}
-	metadata := []struct {
-		label string
-		value *string
-	}{
+	receiptLabel := "Add receipt"
+	if len(entry.receipts) != 0 {
+		receiptLabel = fmt.Sprintf("Add receipt (%d)", len(entry.receipts))
+	}
+	metadata := []EntryField{
 		{"Date (YYYY-MM-DD)", &entry.Date},
 		{"Payee", &entry.Payee},
 		{"Description", &entry.Description},
-		{"Reference", &entry.Reference},
-		{"Source reference", &entry.Source},
+		{"Memo", &entry.Memo},
+		{receiptLabel, &entry.Source},
 	}
+	if len(opts.extra) > 0 {
+		metadata[3].Label, metadata[4].Label = "Reference", "Source reference"
+	}
+	metadata = append(metadata, opts.extra...)
 	for row, item := range metadata {
-		field := themedInputField().SetLabel(item.label).SetLabelWidth(20).
-			SetText(*item.value).SetChangedFunc(func(text string) { *item.value = text })
+		field := themedInputField().SetLabel(item.Label).SetLabelWidth(20).
+			SetText(*item.Value).SetChangedFunc(func(text string) { *item.Value = text })
 		switch row {
 		case 1:
 			updatePayee := func(text string) {
 				entry.Payee = text
 				name := strings.TrimSpace(text)
-				if draft.revision == nil {
-					name = draft.books.canonicalPayee(name)
-				}
 				label := "Payee"
-				if name != "" && draft.requirePayee(name) != nil {
+				if name != "" && opts.declared != nil && !opts.declared(name) {
 					label = "Payee (undeclared)"
 				}
 				field.SetLabel(label)
 			}
 			updatePayee(entry.Payee)
 			field.SetChangedFunc(updatePayee)
-			completeInput(field, draft.history.matchingPayees)
+			completeInput(field, opts.history.matchingPayees)
 		case 2:
-			completeInput(field, func(query string) []string { return matchingText(draft.history.descriptions, query) })
+			completeInput(field, func(query string) []string { return matchingText(opts.history.descriptions, query) })
 		}
 		register(field, field.Box, row, 0, true, nil)
 		inputs.AddItem(field, row, 0, 1, 3, 0, 0, row == 0)
 	}
-	inputs.AddItem(tview.NewTextView().SetText("#"), 6, 0, 1, 1, 0, 0, false)
-	inputs.AddItem(tview.NewTextView().SetText("Account"), 6, 1, 1, 1, 0, 0, false)
-	inputs.AddItem(tview.NewTextView().SetText("USD (+ debit / - credit)"), 6, 2, 1, 1, 0, 0, false)
-	choices := draft.completionAccounts()
+	header := len(metadata) + 1
+	inputs.AddItem(tview.NewTextView().SetText("#"), header, 0, 1, 1, 0, 0, false)
+	inputs.AddItem(tview.NewTextView().SetText("Account"), header, 1, 1, 1, 0, 0, false)
+	inputs.AddItem(tview.NewTextView().SetText("USD (+ debit / - credit)"), header, 2, 1, 1, 0, 0, false)
 	for i := range entry.Postings {
 		posting := &entry.Postings[i]
-		row := 7 + i
+		row := header + 1 + i
 		account := themedInputField().SetText(posting.Account).
 			SetPlaceholder("Account code or name").
 			SetChangedFunc(func(text string) { posting.Account = text })
-		browsing := completeAccountInput(account, choices, draft.accountSearch)
+		browsing := completeAccountInput(account, opts.accounts, opts.search)
 		amount := themedInputField().SetText(posting.Amount).
 			SetPlaceholder("0.00 or -0.00").
 			SetChangedFunc(func(text string) {
@@ -135,7 +165,7 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 		label string
 		run   func()
 	}{
-		{"Save (F2)", save},
+		{"Save (" + opts.shortcuts.label(formSave) + ")", save},
 		{"Add posting", add},
 		{"Remove last posting", remove},
 		{"Back (Esc)", discard},
@@ -143,9 +173,9 @@ func newEntryGrid(app *tview.Application, entry *Entry, draft *Draft, focus *int
 		button := themedButton(action.label).SetSelectedFunc(action.run)
 		button.SetDisabled(action.label == "Remove last posting" && len(entry.Postings) <= 2)
 		buttons.AddItem(button, 0, 1, false)
-		register(button, button.Box, 8+len(entry.Postings), 0, false, nil)
+		register(button, button.Box, len(rows)+1, 0, false, nil)
 	}
-	if st := draft.statement; st != nil {
+	if st := opts.statement; st != nil {
 		if st.accountNotice != "" {
 			grid.AddItem(tview.NewTextView().SetTextColor(tuiHighlight).SetText(st.accountNotice), 3, 0, false)
 		} else if st.accountSuggestion.Account != "" {

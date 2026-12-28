@@ -415,7 +415,7 @@ func TestServiceRefundAndWorkspaceRestorePreserveEvidenceAndLock(t *testing.T) {
 	after, err := books.transactions(books.Config.Journal)
 	require.NoError(t, err)
 	require.Len(t, after, len(before))
-	for _, tag := range []string{"id", "bank-row", "bank-description", "source"} {
+	for _, tag := range []string{"id", "receipt"} {
 		require.Equal(t, transactionTag(before[1], tag), transactionTag(after[1], tag))
 	}
 	require.Equal(t, before[1].Date, after[1].Date)

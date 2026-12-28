@@ -20,9 +20,6 @@ func prepareWorkspace(cfg Config) error {
 	if err := ensureDirectory(filepath.Dir(cfg.Journal)); err != nil {
 		return fmt.Errorf("prepare generated directory: %w", err)
 	}
-	if err := ensureDirectory(cfg.Sources); err != nil {
-		return fmt.Errorf("prepare sources directory: %w", err)
-	}
 	if err := cfg.checkYears(); err != nil {
 		return err
 	}

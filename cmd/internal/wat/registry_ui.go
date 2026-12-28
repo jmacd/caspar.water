@@ -123,7 +123,7 @@ func (ui *terminal) registryForm(title string, form *tview.Form, draft *Registry
 func (ui *terminal) accountSaveForm(title string, form *tview.Form, save func() (string, bool, error)) {
 	var show func()
 	show = func() {
-		ui.screen(title, form, "F2 Save this step | Esc Discard draft\nEarlier saves are retained.")
+		ui.formScreen(title, form, "F2 Save this step | Esc Discard draft\nEarlier saves are retained.", formSave)
 		ui.app.SetFocus(form)
 	}
 	discard := func() {
@@ -151,7 +151,7 @@ func (ui *terminal) accountSaveForm(title string, form *tview.Form, save func() 
 		ui.message(" Saved ", text, ui.registryMenu)
 	}
 	form.SetBorder(true).SetTitle(" " + title + " - UNSAVED ")
-	form.AddButton("Save (F2)", commit).AddButton("Back (Esc)", discard)
+	form.AddButton("Save ("+ui.books.Config.Shortcuts.label(formSave)+")", commit).AddButton("Back (Esc)", discard)
 	form.SetCancelFunc(discard)
 	form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		for i := 0; i < form.GetFormItemCount(); i++ {
@@ -294,7 +294,7 @@ func (ui *terminal) accountReportForm(kind, id string) {
 	}
 	var show func()
 	show = func() {
-		ui.screen("Statement period", form, "Enter Select | Esc Back")
+		ui.formScreen("Statement period", form, "Enter Select | Esc Back")
 		ui.app.SetFocus(form)
 	}
 	back := func() {
@@ -378,11 +378,11 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 		form.AddInputField("Existing disbursement transaction ID", "", 40, nil, func(text string) { transaction = text })
 	} else if action == "final-assessment" {
 		form.AddInputField("Final charge only (no prior balance) USD", "", 16, nil, func(text string) { amount = text }).
-			AddInputField("Binding agreement / closing reference", "", 60, nil, func(text string) { reference = text })
+			AddInputField("Binding agreement / approval", "", 60, nil, func(text string) { reference = text })
 	} else {
 		form.AddInputField("Posting date", date, 12, nil, func(text string) { date = text }).
 			AddInputField("USD amount (adjust: negative = credit)", "", 16, nil, func(text string) { amount = text }).
-			AddInputField("Approved policy / evidence reference", "", 60, nil, func(text string) { reference = text })
+			AddInputField("Approval", "", 60, nil, func(text string) { reference = text })
 	}
 	if action == "adjust" {
 		form.AddInputField("Service covered through (inclusive)", "", 12, nil, func(text string) { through = text }).
@@ -400,7 +400,7 @@ func (ui *terminal) serviceTransactionForm(id, action string) {
 		if action == "final-assessment" {
 			help = "Replaces regular billing through move-out. No later true-up or payment is posted."
 		}
-		ui.screen(action+" "+id, form, "Tab Choose field or button | Esc Back\n"+help)
+		ui.formScreen(action+" "+id, form, "Tab Choose field or button | Esc Back\n"+help)
 		ui.app.SetFocus(form)
 	}
 	back := func() { ui.accountDetails("service", id) }

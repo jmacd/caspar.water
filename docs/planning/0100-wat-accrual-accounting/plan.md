@@ -2,6 +2,11 @@
 
 Proposal, 2026-12-23 (UTC) · [Effort 0100](README.md) · [Worked report and customer tour](annotated-report.md)
 
+**Update, 2026-12-25 (UTC):** The [current execution decision](execution.md#working-through-a-statement)
+keeps `cmd/wat`, the existing journals and the operator's receipt paths.
+It replaces the proposed hashed PDF copies and separate invoice journal
+below. The accounting and reporting objectives still apply.
+
 **Start with the report we need to explain.** A customer can ask why a cost
 appears on a bill. The bookkeeper can ask which work, invoice and payment
 support it. A reviewer can ask how the same cost reached a particular line

@@ -17,7 +17,7 @@ func (b *Books) BrowseBillingReview(d BillingDates, policyPath string, allExpens
 	}
 	applyTUITheme()
 	app := tview.NewApplication()
-	list.showPager(app, notices, os.Getenv("NO_COLOR") == "")
+	list.showPager(app, notices, os.Getenv("NO_COLOR") == "", b.Config.Shortcuts)
 	return app.Run()
 }
 
@@ -48,7 +48,7 @@ func billingTable(title string, headers ...string) *tview.Table {
 	return table
 }
 
-func (list *billingListing) showPager(app *tview.Application, notices string, color bool) {
+func (list *billingListing) showPager(app *tview.Application, notices string, color bool, layout shortcutLayout) {
 	expenses := billingTable("Expenses", "Period", "Account / subtotal", "Net USD", "#Dr", "#Cr", "Policy")
 	balances := billingTable("Nonbank assets and liabilities", "Account", "Opening USD", "Change USD", "Closing USD", "#Dr", "#Cr", "Policy")
 	text := func(s string) *tview.TableCell { return tview.NewTableCell(tview.Escape(s)) }
@@ -134,5 +134,5 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 		}
 		return event
 	})
-	showWatScreen(app, title, "", pages, hint+" | Esc Quit\nUp/Down Line | PgUp/PgDn Page | Home/End First/last | Left/Right Columns | q Quit")
+	layout.bindings(listHelp).show(app, title, "", pages, hint+" | Esc Quit\nUp/Down Line | PgUp/PgDn Page | Home/End First/last | Left/Right Columns | q Quit")
 }

@@ -1,6 +1,7 @@
 package wat
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,20 +42,25 @@ func recognitionFixture(t *testing.T) (*Books, string) {
 	for _, name := range []string{testTaxAsset, testTaxExpense, testTaxLiability, testInsuranceAsset, testInsuranceLiability, "Expense:684.000:Insurance:General"} {
 		config = strings.Replace(config, "ledger_accounts:\n", "ledger_accounts:\n  - "+name+"\n", 1)
 	}
+	config += "accrual_checks:\n  prepayments: [Asset:174.001:Prepaid]\n  payables: [Liability:231.002]\n"
 	require.NoError(t, os.WriteFile(b.Config.configPath, []byte(config), 0600))
 	cfg, err := LoadConfig(b.Config.configPath)
 	require.NoError(t, err)
 	b, err = Open(cfg)
 	require.NoError(t, err)
 	bank := bankJournal(t, b, "Bank:131.200:Checking")
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "tax.pdf"), []byte("%PDF-tax"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(b.Config.root, "receipts", "policy.pdf"), []byte("%PDF-policy"), 0600))
 	require.NoError(t, os.WriteFile(bank, []byte(`2022-03-04 Journal | Test tax payment
     ; id: test-tax
+    ; receipt: receipts/tax.pdf
     Bank:131.200:Checking  $-150.03
-    Expense:615.000:Utility  $30
+    Equity:218.000:Owner  $30
     `+testTaxAsset+`  $120.03
 
 2023-10-25 Journal | Insurance premium
     ; id: test-insurance
+    ; receipt: receipts/policy.pdf
     Bank:131.200:Checking  $-120.05
     `+testInsuranceAsset+`  $120.05
 `), 0600))
@@ -75,9 +81,9 @@ func TestRecognitionTaxFromSplitPayment(t *testing.T) {
 	require.Equal(t, 6, strings.Count(p.preview, "  Dr "))
 	require.NotContains(t, p.preview, "Projected running balances")
 	require.NotContains(t, p.preview, "| asset ")
-	require.Equal(t, 6, strings.Count(p.journal, "recognition-source: test-tax"))
+	require.Equal(t, 6, strings.Count(p.journal, "amortizes: test-tax"))
 	require.NotContains(t, p.journal, "Bank:")
-	require.NotContains(t, p.journal, "Expense:615")
+	require.NotContains(t, p.journal, "Equity:218")
 	_, err = p.apply(p.token, false)
 	require.ErrorContains(t, err, "acknowledge")
 	_, err = p.apply("wrong token", true)
@@ -85,7 +91,10 @@ func TestRecognitionTaxFromSplitPayment(t *testing.T) {
 	a, err := s.plan(3, "2022-H1", "")
 	require.NoError(t, err)
 	require.False(t, a.warnings)
-	require.Equal(t, 7, strings.Count(a.journal, "recognition-source: test-tax"))
+	require.Equal(t, 7, strings.Count(a.journal, "amortizes: test-tax"))
+	require.Contains(t, a.journal, "amortizes: test-tax 1 clear")
+	require.Contains(t, a.journal, "amortizes: test-tax 1 6/6")
+	require.NotContains(t, a.journal, "1/7")
 	require.Contains(t, a.preview, "2022-01-31  Dr "+testTaxExpense+"  Cr "+testTaxLiability+"  $20.01")
 	require.Contains(t, a.preview, "2022-03-04  Dr "+testTaxLiability+"  Cr "+testTaxAsset+"  $40.02")
 	require.Contains(t, a.preview, "2022-03-31  Dr "+testTaxExpense+"  Cr "+testTaxAsset+"  $20.01")
@@ -94,7 +103,7 @@ func TestRecognitionTaxFromSplitPayment(t *testing.T) {
 	require.Empty(t, read(t, b.Config.fixtureManual()))
 	_, err = b.SpreadPosting("test-tax", testTaxAsset, "2022-H1", "accrual", true, false)
 	require.NoError(t, err)
-	require.Equal(t, original, read(t, bank))
+	require.Equal(t, original, strings.Replace(read(t, bank), a.marker.comment()+"\n", "", 1))
 	txs, err := b.transactions(a.snapshot.target)
 	require.NoError(t, err)
 	total := int64(0)
@@ -142,7 +151,7 @@ func TestRecognitionCoverageAndWarnings(t *testing.T) {
 	require.NoError(t, err)
 	p, err := s.plan(2, "2023-11", "")
 	require.NoError(t, err)
-	require.Equal(t, 12, strings.Count(p.journal, "Monthly recognition"))
+	require.Equal(t, 12, strings.Count(p.journal, "Monthly amortization"))
 	require.Contains(t, p.preview, "2024-02-29  Dr Expense:684.000:Insurance:General  Cr "+testInsuranceAsset+"  $10.01")
 	require.Contains(t, p.preview, "2024-10-31  Dr Expense:684.000:Insurance:General  Cr "+testInsuranceAsset+"  $10.00")
 	require.Contains(t, p.preview, "WARNING: applied billing")
@@ -190,7 +199,7 @@ func TestRecognitionInsuranceFromJournalHistory(t *testing.T) {
 		frame = key(tcell.KeyRune, r)
 	}
 	require.Contains(t, frame.text, "Policy effective month")
-	require.Contains(t, frame.text, "Review recognition schedule")
+	require.Contains(t, frame.text, "Review amortization schedule")
 	require.Contains(t, frame.text, "2024-02-29")
 	frame = key(tcell.KeyBackspace2, 0)
 	require.Contains(t, frame.text, "Cannot preview")
@@ -200,12 +209,31 @@ func TestRecognitionInsuranceFromJournalHistory(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	key(tcell.KeyTab, 0)
 	require.Contains(t, key(tcell.KeyEnter, 0).text, "Schedule applied")
-	require.Equal(t, 12, strings.Count(read(t, b.Config.journalAt(syntheticJournal, "2023-10-25")), "recognition-source: test-insurance"))
-	require.Equal(t, original, read(t, bank))
+	require.Equal(t, 12, strings.Count(read(t, b.Config.journalAt(syntheticJournal, "2023-10-25")), "amortizes: test-insurance"))
+	require.Contains(t, read(t, bank), "amortization: 2023-11 asset")
+	require.Equal(t, strings.Count(original, "Bank:"), strings.Count(read(t, bank), "Bank:"))
+}
+
+// Exercise the one-off conversion tools against their actual input format,
+// independently of how a new schedule is written.
+func oldSchedule(t *testing.T, p *recognitionPlan, id string, number int, coverage, method, evidence string) string {
+	t.Helper()
+	var text strings.Builder
+	for i, line := range p.lines {
+		entry := Entry{Date: line.date, Payee: "Journal", Description: line.purpose + " " + coverage,
+			comments: []string{"recognition-source: " + id, "recognition-posting: " + strconv.Itoa(number),
+				evidence, "recognition-coverage: " + coverage, "recognition-method: " + method},
+			Postings: []Posting{{line.debit, formatCents(line.cents)}, {line.credit, formatCents(-line.cents)}}}
+		data, err := entry.render(p.snapshot.accounts, fmt.Sprintf("%s-%02d", spreadKey(id, number), i+1))
+		require.NoError(t, err)
+		text.WriteString(data + "\n")
+	}
+	return text.String()
 }
 
 func TestCutoverIndependentReviewCopy(t *testing.T) {
 	b, _ := recognitionFixture(t)
+	old := map[string]string{}
 	for _, tc := range []struct {
 		id, coverage string
 		posting      int
@@ -214,9 +242,16 @@ func TestCutoverIndependentReviewCopy(t *testing.T) {
 		require.NoError(t, err)
 		p, err := s.plan(tc.posting, tc.coverage, "")
 		require.NoError(t, err)
-		_, err = p.apply(p.token, true)
-		require.NoError(t, err)
+		old[p.snapshot.target] = oldSchedule(t, p, tc.id, tc.posting, tc.coverage, strings.Fields(p.marker.value)[1], "recognition-digest: "+s.digest)
 	}
+	for path, data := range old {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	}
+	settings, err := LoadConfig(b.Config.configPath)
+	require.NoError(t, err)
+	b, err = Open(settings)
+	require.NoError(t, err)
 	// Coverage predates the payments and has a verified empty expense list.
 	const marker = `
 2021-01-31 Journal | Cutoff
@@ -227,7 +262,7 @@ func TestCutoverIndependentReviewCopy(t *testing.T) {
 `
 	original := read(t, b.Config.fixtureManual()) + marker
 	require.NoError(t, os.WriteFile(b.Config.fixtureManual(), []byte(original), 0600))
-	_, err := cutoverGit(b.Config.root, "init", "--quiet", "--template=")
+	_, err = cutoverGit(b.Config.root, "init", "--quiet", "--template=")
 	require.NoError(t, err)
 	_, err = cutoverGit(b.Config.root, "add", ".")
 	require.NoError(t, err)
@@ -246,7 +281,7 @@ func TestCutoverIndependentReviewCopy(t *testing.T) {
 	require.NotContains(t, converted, "billing-expenses:")
 	require.Contains(t, converted, "billing-evidence-version: 2")
 	require.NoFileExists(t, filepath.Join(copy, recognitionSourcesFile))
-	require.Contains(t, read(t, filepath.Join(copy, "books", "2021", "bank-checking.journal")), testTaxAsset+"  $120.03\n        ; recognition-lock: 2022-H1 accrual ")
+	require.Contains(t, read(t, filepath.Join(copy, "books", "2021", "bank-checking.journal")), testTaxAsset+"  $120.03\n        ; amortization: 2022-H1 accrual ")
 	require.Equal(t, original, read(t, b.Config.fixtureManual()))
 	_, err = b.ReviewEvidenceCopy(copy, true)
 	require.ErrorContains(t, err, "already exists")
@@ -285,10 +320,10 @@ func TestYearDirectoryRecognitionUsesPaymentYear(t *testing.T) {
 	_, err = p.apply(p.token, true)
 	require.NoError(t, err)
 	schedule := read(t, filepath.Join(dir, "2023", "synthetic.journal"))
-	require.Equal(t, 12, strings.Count(schedule, "recognition-source: test-insurance"))
+	require.Equal(t, 12, strings.Count(schedule, "amortizes: test-insurance"))
 	require.Contains(t, schedule, "2024-10-31 Journal")
 	require.NoDirExists(t, filepath.Join(dir, "2024"))
-	require.Equal(t, source, read(t, bank))
+	require.Equal(t, source, strings.Replace(read(t, bank), p.marker.comment()+"\n", "", 1))
 	require.NoError(t, b.Check())
 }
 
@@ -321,16 +356,19 @@ func TestRecognitionManualPrepayments(t *testing.T) {
 	manual := b.Config.fixtureManual()
 	const sources = `2021-01-15 ! Journal | Owner-funded tax
     ; id: tax-h1
+    ; receipt: receipts/tax.pdf
     ` + testTaxAsset + `  $60.03
     Equity:218.000:Owner
 
 2021-07-01 ! Journal | Tax payable
     ; id: tax-h2
+    ; receipt: receipts/tax.pdf
     ` + testTaxAsset + `  $66.03
     ` + testTaxLiability + `
 
 2021-02-19 ! Journal | Owner-funded policy
     ; id: policy
+    ; receipt: receipts/policy.pdf
     ` + testInsuranceAsset + `  $120.05
     Equity:218.000:Owner
 `
@@ -422,7 +460,7 @@ func TestRecognitionInsuranceAccrual(t *testing.T) {
 	require.Equal(t, testInsuranceAsset, p.lines[3].credit)
 	_, err = p.apply(p.token, false)
 	require.NoError(t, err)
-	require.Contains(t, read(t, bank), "recognition-lock: 2023-08 accrual ")
+	require.Contains(t, read(t, bank), "amortization: 2023-08 accrual ")
 	require.NoError(t, b.Check())
 	saved := read(t, p.snapshot.target)
 	out, err := b.SpreadPosting("test-insurance", testInsuranceAsset, "2023-08", "", true, false)
@@ -468,8 +506,9 @@ func TestReadableRecognitionRecordsNewSources(t *testing.T) {
 		require.NoFileExists(t, p.snapshot.target, "preview must not create a yearly journal")
 		require.Equal(t, want, read(t, bank), "preview must not annotate the payment")
 		require.Contains(t, p.preview, p.marker.comment())
-		require.Contains(t, p.journal, "recognition-evidence-version: 2")
-		require.Contains(t, p.journal, "recognition-schedule: 1")
+		require.NotContains(t, p.journal, "evidence-version:")
+		require.Contains(t, p.journal, "amortizes: "+tc.id+" 1 1/")
+		require.Equal(t, len(p.lines), strings.Count(p.journal, "    ; "))
 		require.NotContains(t, p.journal, "recognition-posting:")
 		require.NotContains(t, p.journal, "recognition-digest:")
 		_, err = p.apply(p.token, true)
@@ -477,17 +516,16 @@ func TestReadableRecognitionRecordsNewSources(t *testing.T) {
 		want = strings.Replace(want, tc.anchor, tc.anchor+p.marker.comment()+"\n", 1)
 		require.Equal(t, want, read(t, bank), "only the new marker should be inserted")
 		// Old schedules use the original posting position as their ID.
-		legacy[p.snapshot.target] = strings.NewReplacer("recognition-schedule: 1", "recognition-posting: "+strconv.Itoa(tc.number),
-			spreadKey(tc.id, 1), spreadKey(tc.id, tc.number)).Replace(read(t, p.snapshot.target))
+		legacy[p.snapshot.target] = oldSchedule(t, p, tc.id, tc.number, tc.coverage, tc.method, "recognition-evidence-version: 2")
 		m, err := recognitionMarkerFor(s.tx, tc.number, tc.number, tc.coverage, tc.method, p.lines, false)
 		require.NoError(t, err)
 		migrated = strings.Replace(migrated, tc.anchor, tc.anchor+m.comment()+"\n", 1)
 	}
 	require.NoError(t, b.Check())
 	dir := b.Config.booksDir()
-	require.Equal(t, 7, strings.Count(read(t, filepath.Join(dir, "2022", "synthetic.journal")), "recognition-source: test-tax"))
+	require.Equal(t, 7, strings.Count(read(t, filepath.Join(dir, "2022", "synthetic.journal")), "amortizes: test-tax"))
 	insurance := filepath.Join(dir, "2023", "synthetic.journal")
-	require.Equal(t, 12, strings.Count(read(t, insurance), "recognition-source: test-insurance"))
+	require.Equal(t, 12, strings.Count(read(t, insurance), "amortizes: test-insurance"))
 	require.Contains(t, read(t, insurance), "2024-10-31 Journal")
 	require.NoFileExists(t, filepath.Join(dir, "2024", "synthetic.journal"))
 	require.NoFileExists(t, filepath.Join(dir, "2023", "manual.journal"))
@@ -512,26 +550,26 @@ func TestReadableRecognitionRecordsNewSources(t *testing.T) {
 	report, err := RecognitionMarkers(b.Config)
 	require.NoError(t, err)
 	require.Contains(t, report, "2 missing recognition marker(s)")
-	require.Contains(t, report, "books/2021/bank-checking.journal:5")
+	require.Contains(t, report, "books/2021/bank-checking.journal:6")
 	require.Contains(t, report, "After "+testTaxAsset+"  $120.03")
 	require.Equal(t, source, read(t, bank))
 	require.Equal(t, original, read(t, evidencePath))
 	for line := range strings.Lines(migrated) {
-		if strings.Contains(line, "; recognition-lock:") {
+		if strings.Contains(line, "; amortization:") {
 			require.Contains(t, report, line)
 		}
 	}
 	// The saved copy names the old position; place the lock on the live
-	// debit even if the bank and the other expense now follow it.
+	// debit even if the bank and the other split now follow it.
 	reorder := func(payment string) string {
-		const others = "    Bank:131.200:Checking  $-150.03\n    Expense:615.000:Utility  $30\n"
+		const others = "    Bank:131.200:Checking  $-150.03\n    Equity:218.000:Owner  $30\n"
 		payment = strings.Replace(payment, others, "", 1)
 		return strings.Replace(payment, "\n\n2023-10-25", "\n"+others+"\n2023-10-25", 1)
 	}
 	require.NoError(t, os.WriteFile(bank, []byte(reorder(source)), 0600))
 	ordered, err := RecognitionMarkers(b.Config)
 	require.NoError(t, err)
-	require.Equal(t, strings.Replace(report, "bank-checking.journal:5", "bank-checking.journal:3", 1), ordered)
+	require.Equal(t, strings.Replace(report, "bank-checking.journal:6", "bank-checking.journal:4", 1), ordered)
 	first, _, ok := strings.Cut(migrated, "2023-10-25")
 	require.True(t, ok)
 	_, last, ok := strings.Cut(source, "2023-10-25")
@@ -602,8 +640,7 @@ func TestRecognitionNumberedLockMigration(t *testing.T) {
 	legacy, err := recognitionMarkerFor(s.tx, 3, 3, "2022-H1", "accrual", p.lines, true)
 	require.NoError(t, err)
 	old := strings.Replace(source, "; id: test-tax\n", "; id: test-tax\n    ; recognition-lock-3: "+legacy.value+"\n", 1)
-	schedule := strings.NewReplacer("recognition-schedule: 1", "recognition-posting: 3",
-		spreadKey("test-tax", 1), spreadKey("test-tax", 3)).Replace(p.journal)
+	schedule := oldSchedule(t, p, "test-tax", 3, "2022-H1", "accrual", "recognition-evidence-version: 2")
 	require.NoError(t, os.MkdirAll(filepath.Dir(p.snapshot.target), 0700))
 	require.NoError(t, os.WriteFile(p.snapshot.target, []byte(schedule), 0600))
 	require.NoError(t, os.WriteFile(bank, []byte(old), 0600))
@@ -654,7 +691,7 @@ func TestRecognitionMarkerLocksFinancialFactsNotDescriptions(t *testing.T) {
 	relocated := strings.Replace(payment, lock, "", 1)
 	for _, tc := range []struct{ name, path, data, message string }{
 		{"other split", bank, strings.NewReplacer("$-150.03", "$-151.03", "$30.00", "$31.00").Replace(payment), "checksum mismatch"},
-		{"other account", bank, strings.Replace(payment, "Expense:615.000:Utility", "Equity:218.000:Owner", 1), "checksum mismatch"},
+		{"other account", bank, strings.Replace(payment, "Equity:218.000:Owner", "Expense:615.000:Utility", 1), "checksum mismatch"},
 		{"payment date", bank, strings.Replace(payment, "2022-03-04", "2022-03-05", 1), "recognition"},
 		{"missing marker", bank, relocated, "missing its recognition marker"},
 		{"duplicate marker", bank, strings.Replace(payment, lock, lock+lock, 1), "duplicate recognition marker"},
@@ -678,7 +715,7 @@ func TestRecognitionMarkerLocksFinancialFactsNotDescriptions(t *testing.T) {
 
 func TestRecognitionMarkersSharePayment(t *testing.T) {
 	b, bank := markedRecognitionFixture(t)
-	text := strings.Replace(read(t, bank), "Expense:615.000:Utility", testInsuranceAsset, 1)
+	text := strings.Replace(read(t, bank), "Equity:218.000:Owner", testInsuranceAsset, 1)
 	require.NoError(t, os.WriteFile(bank, []byte(text), 0600))
 	for _, tc := range []struct {
 		number   int
@@ -691,7 +728,7 @@ func TestRecognitionMarkersSharePayment(t *testing.T) {
 		_, err = p.apply(p.token, true)
 		require.NoError(t, err)
 	}
-	require.Equal(t, 2, strings.Count(read(t, bank), "; recognition-lock:"))
+	require.Equal(t, 2, strings.Count(read(t, bank), "; amortization:"))
 	require.NoError(t, b.Check())
 	d, e, err := b.EditDraft("test-tax")
 	require.NoError(t, err)
@@ -713,7 +750,7 @@ func TestRecognitionEqualDebitsAndPaymentOrder(t *testing.T) {
 	b, bank := markedRecognitionFixture(t)
 	const debit = "    " + testTaxAsset + "  $120.03\n"
 	const credit = "    Bank:131.200:Checking  $-240.06\n"
-	const header = "2022-03-04 Journal | Taxes\n    ; id: test-tax\n"
+	const header = "2022-03-04 Journal | Taxes\n    ; id: test-tax\n    ; receipt: receipts/tax.pdf\n"
 	prepare := func(postings string, number int) *recognitionPlan {
 		t.Helper()
 		require.NoError(t, os.WriteFile(bank, []byte(header+postings), 0600))

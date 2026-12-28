@@ -28,13 +28,24 @@ func renderExpenseEvidence(m *billingWorksheet) (string, error) {
 		if !ok || account.Category != "Expense" {
 			return "", fmt.Errorf("cutoff %s: cannot encode expense posting account %q", m.key(), r.account)
 		}
+
 		fmt.Fprintf(&out, "    ; billing-expense-%04d: %s\n", i+1, r.label())
 	}
 	return out.String(), nil
 }
 
+func cutoffCosts(m *billingWorksheet) string {
+	rows := slices.Clone(m.expenseRows)
+	slices.SortFunc(rows, compareExpenseRows)
+	var out strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&out, "    ; cost: %s\n", r.label())
+	}
+	return out.String()
+}
+
 func readExpenseEvidence(s billingSpan, tags map[string]string) ([]billingExpenseRow, error) {
-	if tags["billing-evidence-version"] != "2" {
+	if v, ok := tags["billing-evidence-version"]; ok && v != "2" {
 		return nil, fmt.Errorf("cutoff %s: expected billing-evidence-version: 2", s.key())
 	}
 	rows := map[int]billingExpenseRow{}

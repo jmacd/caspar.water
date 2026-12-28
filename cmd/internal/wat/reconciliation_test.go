@@ -125,7 +125,7 @@ func TestRecoveryReopenCascadesAfterChangedTransaction(t *testing.T) {
 	selector := checkpoint.Transactions[0].ID
 
 	root := books.Config.root
-	laterPDF := filepath.Join(root, "later.pdf")
+	laterPDF := filepath.Join(root, "receipts", "later.pdf")
 	laterJSON := filepath.Join(root, "later.json")
 	laterData := strings.NewReplacer(
 		"2021-04-", "2021-06-",
@@ -220,7 +220,7 @@ func TestReconciliationRequiresRecordedRowsAndEarlierStatements(t *testing.T) {
 	require.ErrorContains(t, books.FinishReconciliation(statement), "record every statement row")
 
 	root := books.Config.root
-	earlierPDF := filepath.Join(root, "earlier.pdf")
+	earlierPDF := filepath.Join(root, "receipts", "earlier.pdf")
 	earlierJSON := filepath.Join(root, "earlier.json")
 	earlierData := strings.ReplaceAll(statementJSON, "2021-04-", "2021-02-")
 	earlierData = strings.ReplaceAll(earlierData, "2021-05-", "2021-03-")
@@ -236,7 +236,7 @@ func TestReconciliationOrderingIsIndependentPerBankAccount(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	addBankAccount(t, books, "Bank:131.200:Savings")
 	root := books.Config.root
-	earlierPDF := filepath.Join(root, "earlier-savings.pdf")
+	earlierPDF := filepath.Join(root, "receipts", "earlier-savings.pdf")
 	earlierJSON := filepath.Join(root, "earlier-savings.json")
 	earlierData := strings.NewReplacer(
 		"2021-04-", "2021-02-",
@@ -257,10 +257,8 @@ func TestReconciliationRejectsChangedStatementEvidence(t *testing.T) {
 	books, statement, _ := statementFixture(t)
 	recordStatement(t, books, statement)
 	require.NoError(t, books.FinishReconciliation(statement))
-	cache := filepath.Dir(filepath.Join(books.Config.root, statement.Source))
-	extracted := read(t, filepath.Join(cache, "extracted.json"))
-	require.NoError(t, os.WriteFile(filepath.Join(cache, "extracted.json"),
-		[]byte(strings.Replace(extracted, `"end":"2021-05-31"`, `"end":"2021-06-01"`, 1)), 0600))
+	extracted := string(testStatementFile(t, books, statement).Extraction)
+	replaceTestExtraction(t, books, statement, strings.Replace(extracted, "2021-05-31", "2021-06-01", 1))
 	changed, err := books.cachedStatement(statement.Hash)
 	require.NoError(t, err)
 	_, err = books.loadCheckpoint(changed)
@@ -301,7 +299,7 @@ func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
 	require.NoError(t, err)
 	b, err := Open(cfg)
 	require.NoError(t, err)
-	pdf, extraction := filepath.Join(root, "year-end.pdf"), filepath.Join(root, "year-end.json")
+	pdf, extraction := filepath.Join(root, "receipts", "year-end.pdf"), filepath.Join(root, "year-end.json")
 	data := strings.NewReplacer("2021-04-", "2021-12-", "2021-05-", "2022-01-").Replace(statementJSON)
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF-1.7\nyear end\n"), 0600))
 	require.NoError(t, os.WriteFile(extraction, []byte(data), 0600))
@@ -317,9 +315,9 @@ func TestYearDirectoryStatementAcrossNewYear(t *testing.T) {
 	require.NoError(t, err)
 	require.NoDirExists(t, filepath.Dir(second))
 	recordStatement(t, b, s)
-	require.Equal(t, 2, strings.Count(read(t, first), "; bank-row:"))
-	require.Contains(t, read(t, second), s.key(2))
-	require.NotContains(t, read(t, first), s.key(2))
+	require.Equal(t, 2, strings.Count(read(t, first), "; receipt:"))
+	require.Contains(t, read(t, second), s.Hash[:32]+" row=3")
+	require.NotContains(t, read(t, first), s.Hash[:32]+" row=3")
 	require.NoFileExists(t, filepath.Join(cfg.booksDir(), "bank-checking.journal"))
 
 	cfg, err = LoadConfig(path)
@@ -358,7 +356,7 @@ func TestReadableReconciliationRenameAndRecovery(t *testing.T) {
 	require.Len(t, locked.Outstanding, 1)
 	require.NotNil(t, locked.Outstanding[0].Transaction)
 	path := filepath.Join(b.Config.root, "reconciliations", s.Hash+".json")
-	require.NoFileExists(t, filepath.Join(b.Config.Sources, "statements", s.Hash, "reconciliation.json"))
+	require.NoDirExists(t, filepath.Join(b.Config.root, "sources"))
 	text := read(t, path)
 	require.NotContains(t, text, `"digest"`)
 	require.NotContains(t, text, "statement_digest")

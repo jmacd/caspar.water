@@ -145,7 +145,7 @@ func (ui *terminal) splitStatementReceipt(d *Draft, entry Entry, use func([]Post
 			}
 			return formNavigation(event)
 		})
-		ui.screen("Split deposit by payer | Deposit: "+closeUSD(received)+" | "+row.Date+" | NOT SAVED", form, hint)
+		ui.formScreen("Split deposit by payer | Deposit: "+closeUSD(received)+" | "+row.Date+" | NOT SAVED", form, hint, formSave)
 	}
 	var totals, review func()
 	totals = func() {

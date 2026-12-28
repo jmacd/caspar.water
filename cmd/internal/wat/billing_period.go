@@ -91,7 +91,10 @@ func appliedBillingSpans(txs []journalTransaction, version int) ([]billingSpan, 
 				len(tx.Postings) != 0 || id != "billing-close-"+s.key() {
 				return nil, fmt.Errorf("%s: invalid or duplicate billing cutoff marker", raw)
 			}
-			if version == 2 {
+			if tx.cutoff || version == 2 {
+				if !tx.cutoff && tags["billing-evidence-version"] != "2" {
+					return nil, fmt.Errorf("cutoff %s: expected billing-evidence-version: 2", s.key())
+				}
 				if _, err := readExpenseEvidence(s, tags); err != nil {
 					return nil, err
 				}
@@ -150,7 +153,7 @@ func priorBillingWarnings(txs []journalTransaction, version int) (string, error)
 		}
 		detail := ""
 		changed := false
-		if version == 2 {
+		if tx.cutoff || version == 2 {
 			tags := map[string]string{}
 			for _, tag := range tx.Tags {
 				if strings.HasPrefix(tag[0], "billing-") {

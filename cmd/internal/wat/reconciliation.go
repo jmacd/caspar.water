@@ -109,10 +109,14 @@ func statementDigest(statement *Statement) (string, error) {
 }
 
 func (b *Books) reconciliationPath(hash, name string) string {
-	if b.Config.EvidenceVersion == readableEvidenceVersion && name == "reconciliation.json" {
-		return filepath.Join(b.Config.root, "reconciliations", hash+".json")
+	suffix := ".json"
+	switch name {
+	case ".reconcile-lock":
+		suffix = ".lock"
+	case "reconciliation-work.json":
+		suffix = ".work"
 	}
-	return filepath.Join(b.Config.Sources, "statements", hash, name)
+	return filepath.Join(b.Config.root, "reconciliations", hash+suffix)
 }
 
 func (b *Books) checkpointVersion() int {
@@ -177,12 +181,10 @@ func (b *Books) loadCheckpoint(statement *Statement) (*ReconciliationCheckpoint,
 	if !validStatementHash(statement.Hash) {
 		return nil, fmt.Errorf("invalid statement fingerprint")
 	}
-	if b.Config.EvidenceVersion == readableEvidenceVersion {
-		if _, err := b.checkpointDirectory(false); os.IsNotExist(err) {
-			return nil, nil
-		} else if err != nil {
-			return nil, err
-		}
+	if _, err := b.checkpointDirectory(false); os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
 	path := b.reconciliationPath(statement.Hash, "reconciliation.json")
 	var checkpoint ReconciliationCheckpoint
@@ -234,10 +236,18 @@ func (b *Books) validateCheckpoint(statement *Statement, checkpoint *Reconciliat
 		row := statement.Rows[item.Row-1]
 		valid := validDigest(item.Digest) && item.Transaction == nil
 		if checkpoint.Version == readableEvidenceVersion {
+			if item.Transaction == nil {
+				return nil, fmt.Errorf("reconciliation checkpoint has invalid reconciled transaction evidence")
+			}
+			links, err := receiptLinks(item.Transaction.Tags)
+			if err != nil {
+				return nil, fmt.Errorf("checkpoint row %d: %w", item.Row, err)
+			}
+			link := bankReceipt(links)
 			valid = item.Digest == "" && item.Transaction.validID(item.ID) && item.Transaction.Date == item.Date &&
 				item.BankDescription == row.Description && item.BankReference == row.Reference &&
 				item.Transaction.matchesBank(checkpoint.BankAccount, item.Cents) &&
-				item.Transaction.tag("bank-row") == statement.key(item.Row-1) && item.Transaction.tag("bank-description") == descriptionKey(row.Description)
+				link.matchesRow(statement, item.Row-1)
 		}
 		if strings.TrimSpace(item.ID) == "" || ids[item.ID] || !valid ||
 			item.Date != row.Date || item.Cents != row.Cents {
@@ -268,13 +278,6 @@ func (b *Books) validateCheckpoint(statement *Statement, checkpoint *Reconciliat
 }
 
 func (b *Books) rawReconciliationCheckpoints() ([]*ReconciliationCheckpoint, error) {
-	legacy, err := b.legacyCheckpoints()
-	if err != nil || b.Config.EvidenceVersion != readableEvidenceVersion {
-		return legacy, err
-	}
-	if len(legacy) != 0 {
-		return nil, fmt.Errorf("legacy checkpoint for %s in readable-evidence workspace", legacy[0].StatementHash)
-	}
 	root, err := b.checkpointDirectory(false)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -299,7 +302,7 @@ func (b *Books) rawReconciliationCheckpoints() ([]*ReconciliationCheckpoint, err
 		if err := decodeJSONFile(filepath.Join(root, entry.Name()), &c); err != nil {
 			return nil, fmt.Errorf("read checkpoint %s: %w", hash, err)
 		}
-		if c.Version != readableEvidenceVersion || c.StatementHash != hash || c.BankAccount == "" || c.Period.Start == "" || c.Period.End == "" {
+		if c.Version != b.checkpointVersion() || c.StatementHash != hash || c.BankAccount == "" || c.Period.Start == "" || c.Period.End == "" {
 			return nil, fmt.Errorf("invalid checkpoint identity for %s", hash)
 		}
 		checkpoints = append(checkpoints, &c)
@@ -307,94 +310,30 @@ func (b *Books) rawReconciliationCheckpoints() ([]*ReconciliationCheckpoint, err
 	return checkpoints, nil
 }
 
-func (b *Books) legacyCheckpoints() ([]*ReconciliationCheckpoint, error) {
-	root, err := b.statementCacheRoot()
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	dirs, err := os.ReadDir(root)
-	if err != nil {
-		return nil, fmt.Errorf("list reconciliation checkpoints: %w", err)
-	}
-	var checkpoints []*ReconciliationCheckpoint
-	for _, entry := range dirs {
-		hash := entry.Name()
-		fingerprint, err := hex.DecodeString(hash)
-		if err != nil || len(fingerprint) != sha256.Size || hash != strings.ToLower(hash) {
-			continue
-		}
-		if !entry.IsDir() {
-			return nil, fmt.Errorf("statement cache %s is not a directory", hash)
-		}
-		path := filepath.Join(root, hash, "reconciliation.json")
-		var checkpoint ReconciliationCheckpoint
-		if err := decodeJSONFile(path, &checkpoint); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, fmt.Errorf("read reconciliation checkpoint %s: %w", hash, err)
-		}
-		if checkpoint.Version != reconciliationVersion ||
-			checkpoint.StatementHash != hash ||
-			checkpoint.BankAccount == "" ||
-			checkpoint.Period.Start == "" ||
-			checkpoint.Period.End == "" {
-			return nil, fmt.Errorf("reconciliation checkpoint %s has invalid identity evidence", hash)
-		}
-		checkpoints = append(checkpoints, &checkpoint)
-	}
-	slices.SortStableFunc(checkpoints, func(a, b *ReconciliationCheckpoint) int {
-		if byAccount := strings.Compare(a.BankAccount, b.BankAccount); byAccount != 0 {
-			return byAccount
-		}
-		return strings.Compare(a.Period.Start, b.Period.Start)
-	})
-	return checkpoints, nil
-}
-
 func (b *Books) checkpoints() ([]*ReconciliationCheckpoint, error) {
-	if b.Config.EvidenceVersion == readableEvidenceVersion {
-		raw, err := b.rawReconciliationCheckpoints()
-		if err != nil {
-			return nil, err
-		}
-		for i, c := range raw {
-			s, err := b.cachedStatement(c.StatementHash)
-			if err != nil {
-				return nil, fmt.Errorf("checkpoint %s: %w", c.StatementHash, err)
-			}
-			raw[i], err = b.loadCheckpoint(s)
-			if err != nil {
-				return nil, fmt.Errorf("checkpoint %s: %w", c.StatementHash, err)
-			}
-			if raw[i] == nil {
-				return nil, fmt.Errorf("checkpoint %s disappeared during review", c.StatementHash)
-			}
-		}
-		slices.SortStableFunc(raw, func(a, b *ReconciliationCheckpoint) int { return strings.Compare(a.Period.Start, b.Period.Start) })
-		return raw, nil
+	raw, err := b.rawReconciliationCheckpoints()
+	if err != nil || len(raw) == 0 {
+		return raw, err
 	}
-	statements, err := b.CachedStatements()
+	files, err := b.statementFiles()
 	if err != nil {
 		return nil, err
 	}
-	var checkpoints []*ReconciliationCheckpoint
-	for _, statement := range statements {
-		checkpoint, err := b.loadCheckpoint(statement)
-		if err != nil {
-			return nil, err
+	for _, c := range raw {
+		file := files[c.StatementHash]
+		if file == nil {
+			return nil, fmt.Errorf("checkpoint %s: missing statement extraction under receipts/", c.StatementHash)
 		}
-		if checkpoint != nil {
-			checkpoints = append(checkpoints, checkpoint)
+		s, err := b.statementAt(file.source, c.StatementHash)
+		if err != nil {
+			return nil, fmt.Errorf("checkpoint %s: %w", c.StatementHash, err)
+		}
+		if _, err := b.validateCheckpoint(s, c); err != nil {
+			return nil, fmt.Errorf("checkpoint %s: %w", c.StatementHash, err)
 		}
 	}
-	slices.SortStableFunc(checkpoints, func(a, b *ReconciliationCheckpoint) int {
-		return strings.Compare(a.Period.Start, b.Period.Start)
-	})
-	return checkpoints, nil
+	slices.SortStableFunc(raw, func(a, b *ReconciliationCheckpoint) int { return strings.Compare(a.Period.Start, b.Period.Start) })
+	return raw, nil
 }
 
 func (b *Books) ReopenReconciliation(statement *Statement) ([]*ReconciliationCheckpoint, error) {
@@ -650,6 +589,9 @@ func writePrivateJSON(path string, value any) (err error) {
 }
 
 func (b *Books) saveReconciliationWork(statement *Statement, selected map[string]bool) error {
+	if _, err := b.checkpointDirectory(true); err != nil {
+		return err
+	}
 	ids := make([]string, 0, len(selected))
 	for id, outstanding := range selected {
 		if outstanding {
@@ -741,7 +683,7 @@ func (b *Books) Reconciliation(statement *Statement) (*Reconciliation, error) {
 	matched := make(map[string]bool)
 	for index := range statement.Rows {
 		for _, tx := range transactions {
-			if transactionTag(tx, "bank-row") != statement.key(index) {
+			if !bankReceipt(tx.receipts).matchesRow(statement, index) {
 				continue
 			}
 			id, err := transactionID(tx)
@@ -860,6 +802,9 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	if !validStatementHash(statement.Hash) {
 		return fmt.Errorf("invalid statement fingerprint")
 	}
+	if _, err := b.checkpointDirectory(true); err != nil {
+		return err
+	}
 	reconciliationLockPath := b.reconciliationPath(statement.Hash, ".reconcile-lock")
 	lock, err := os.OpenFile(reconciliationLockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -945,7 +890,7 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 	for index := range statement.Rows {
 		found := false
 		for _, tx := range transactions {
-			if transactionTag(tx, "bank-row") != statement.key(index) {
+			if !bankReceipt(tx.receipts).matchesRow(statement, index) {
 				continue
 			}
 			id, err := transactionID(tx)
@@ -991,11 +936,6 @@ func (b *Books) FinishReconciliation(statement *Statement) (err error) {
 		return fmt.Errorf("refusing to finish: %w", err)
 	}
 	path := b.reconciliationPath(statement.Hash, "reconciliation.json")
-	if checkpoint.Version == readableEvidenceVersion {
-		if _, err := b.checkpointDirectory(true); err != nil {
-			return err
-		}
-	}
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("statement reconciliation is already finished")
 	} else if !os.IsNotExist(err) {

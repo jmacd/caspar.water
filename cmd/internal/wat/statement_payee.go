@@ -21,8 +21,6 @@ import (
 //go:embed statement_payees.py
 var statementPayeeParser string
 
-const statementCheckPayeesFile = "check-payees.json"
-
 var statementCheckMetadata = regexp.MustCompile(
 	`^[0-9]{3,10}[[:space:]]+([0-9]{2}/[0-9]{2}/[0-9]{4})[[:space:]]+\$([0-9][0-9,]*\.[0-9]{2})$`,
 )
@@ -337,21 +335,9 @@ func applyStatementCheckPayees(statement *Statement, cache *statementCheckPayeeC
 	statement.checkPayeesLoaded = true
 }
 
-func (b *Books) loadStatementCheckPayees(statement *Statement, dir string) error {
-	path := filepath.Join(dir, statementCheckPayeesFile)
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+func (b *Books) loadStatementCheckPayees(statement *Statement, data []byte) error {
+	if data == nil {
 		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("statement check payee cache is not a regular file: %s", path)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read check payee extraction: %w", err)
 	}
 	cache, err := decodeStatementCheckPayeesWithCoverage(data, statement, false)
 	if err != nil {
@@ -466,39 +452,6 @@ func (b *Books) extractStatementCheckPayees(
 	return data, nil
 }
 
-func publishStatementCheckPayees(dir string, data []byte) error {
-	return publishStatementCache(dir, statementCheckPayeesFile, data)
-}
-
-func publishStatementCache(dir, name string, data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-	temp, err := os.CreateTemp(dir, ".statement-cache-")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	defer os.Remove(tempName)
-	if err := writeSynced(tempName, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tempName, filepath.Join(dir, name)); err != nil {
-		return fmt.Errorf("publish %s: %w", name, err)
-	}
-	cacheDir, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(cacheDir.Sync(), cacheDir.Close()); err != nil {
-		return fmt.Errorf("%s saved but directory sync failed: %w", name, err)
-	}
-	return nil
-}
-
 func (b *Books) EnsureStatementCheckPayees(statement *Statement, progress io.Writer) error {
 	if progress == nil {
 		progress = io.Discard
@@ -506,10 +459,27 @@ func (b *Books) EnsureStatementCheckPayees(statement *Statement, progress io.Wri
 	if statement.checkPayeesLoaded || len(statementCheckPayeeCandidates(statement)) == 0 {
 		return nil
 	}
-	path := filepath.Join(b.Config.root, filepath.FromSlash(statement.Source))
-	data, err := b.extractStatementCheckPayees(path, statement, progress)
+	file, err := b.verifiedStatementFile(statement.Source, statement.Hash)
 	if err != nil {
 		return err
 	}
-	return publishStatementCheckPayees(filepath.Dir(path), data)
+	if file.RowsHash != statementRowsHash(statement.Rows) {
+		return fmt.Errorf("statement rows changed; reopen %s", statement.Source)
+	}
+	path := filepath.Join(b.Config.root, filepath.FromSlash(statement.Source))
+	updated := *statement
+	data, err := b.extractStatementCheckPayees(path, &updated, progress)
+	if err != nil {
+		return err
+	}
+	next := *file
+	next.CheckPayees = data
+	next.AccountSuggestions = nil
+	if err := b.updateStatementFile(file, &next); err != nil {
+		return err
+	}
+	updated.accountSuggestions = nil
+	updated.accountSuggestionsLoaded = false
+	*statement = updated
+	return nil
 }

@@ -401,17 +401,9 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, finals map[
 			return "", fmt.Errorf("%s: cutoff must include the entire binding final assessment %s", f.service.ID, f.span.key())
 		}
 	}
-	var basis string
-	if b.Config.EvidenceVersion == 2 {
-		basis, err = renderExpenseEvidence(m)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		basis = fmt.Sprintf("    ; billing-expenses: %s\n", m.expenseDigest())
-	}
+	basis := cutoffCosts(m)
 	marker := func(count int) string {
-		return fmt.Sprintf("\n%s Journal | Billing cutoff %s\n    ; id: billing-close-%s\n    ; billing-close: %s\n    ; billing-count: %d\n%s", s.last, s.key(), s.key(), s.key(), count, basis)
+		return fmt.Sprintf("\n%s Journal | Billing cutoff\n    ; cutoff: %s %d\n%s", s.last, s.key(), count, basis)
 	}
 	allExpenses, eligible := m.expenses, m.expenses
 	var earlyExpenses map[string]billingRollforward
@@ -500,16 +492,16 @@ func (plan *billingClosePlan) buildJournal(txs []journalTransaction, finals map[
 			return "", err
 		}
 		entry := Entry{Date: m.last, Payee: account.Payee, Description: "Water service assessment " + m.key() + " " + s.ID,
-			comments: []string{"billing-period: " + coverageKey, "service-through: " + m.last},
+			comments: []string{"assessment: " + s.ID + " " + coverageKey},
 			Postings: []Posting{{s.ReceivableAccount, formatCents(share.cents)}, {income, formatCents(-share.cents)}}}
 		if share.move != nil {
 			entry.Description = "Water service assessment " + s.ServiceFrom + ".." + m.last + " " + s.ID
-			entry.comments = append(entry.comments, "service-from: "+s.ServiceFrom)
+			entry.comments[0] += " from=" + s.ServiceFrom
 		}
 		if share.units > 1 {
 			entry.Description += fmt.Sprintf(" (%d shares)", share.units)
 		}
-		text, err := entry.render(accounts, "billing-"+coverageKey+"-"+s.ID)
+		text, err := entry.render(accounts, "")
 		if err != nil {
 			return "", err
 		}
@@ -585,11 +577,6 @@ func (p *billingClosePlan) assessmentJournal(entries string) string {
 				findings++
 				if findings <= limit {
 					out.WriteString(comment(strings.TrimSpace(c.Month+" "+c.Condition) + ": " + c.finding()))
-					if c.needsMonthTag {
-						f := r.Facts[c.Refs[0]-1]
-						out.WriteString(comment("  " + f.location()))
-						out.WriteString(comment("  Expected one service-month: YYYY-MM on " + f.Account))
-					}
 				}
 			}
 			if findings > limit {

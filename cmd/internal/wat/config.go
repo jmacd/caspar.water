@@ -26,7 +26,6 @@ const (
 	capitalJournal     = "capital.journal"
 	statementsJournal  = "statements.journal"
 	syntheticJournal   = "synthetic.journal"
-	sourcesDirectory   = "sources"
 )
 
 var (
@@ -39,8 +38,11 @@ const maxStatementTransactionPromptLength = 4000
 type Config struct {
 	Version            int                     `yaml:"version"`
 	Name               string                  `yaml:"name"`
+	Shortcuts          shortcutLayout          `yaml:"shortcuts,omitempty"`
 	LedgerAccounts     []string                `yaml:"ledger_accounts"`
 	BillableExpenses   []string                `yaml:"billable_expenses,omitempty"`
+	MonthlyExpenses    []string                `yaml:"monthly_expenses,omitempty"`
+	AccrualChecks      AccrualCheckSettings    `yaml:"accrual_checks,omitempty"`
 	BillingClasses     map[string]string       `yaml:"billing_classes,omitempty"`
 	Billing            *BillingSettings        `yaml:"billing,omitempty"`
 	BillingChecks      *BillingCheckSettings   `yaml:"billing_checks,omitempty"`
@@ -55,7 +57,6 @@ type Config struct {
 	ChartDefs          []string                `yaml:"-"`
 	Payees             string                  `yaml:"-"`
 	yearJournals       []string
-	Sources            string `yaml:"-"`
 	QuickBooksMappings string `yaml:"-"`
 	Registry           string `yaml:"-"`
 	PayeeRegistryFile  string `yaml:"-"`
@@ -69,6 +70,44 @@ type Config struct {
 
 type BankAccountConfig struct {
 	Account string `yaml:"account"`
+}
+
+type AccrualCheckSettings struct {
+	Prepayments []string `yaml:"prepayments,omitempty"`
+	Payables    []string `yaml:"payables,omitempty"`
+}
+
+func accountOrChild(account, selector string) bool {
+	return account == selector || strings.HasPrefix(account, selector+":")
+}
+
+func matchesAccountSelector(account string, selectors []string) bool {
+	return slices.ContainsFunc(selectors, func(selector string) bool {
+		return accountOrChild(account, selector)
+	})
+}
+
+func (c Config) validateCheckAccounts() error {
+	declared := c.postingAccounts()
+	for _, list := range []struct {
+		key, category string
+		selectors     []string
+	}{
+		{"monthly_expenses", "Expense", c.MonthlyExpenses},
+		{"accrual_checks.prepayments", "Asset", c.AccrualChecks.Prepayments},
+		{"accrual_checks.payables", "Liability", c.AccrualChecks.Payables},
+	} {
+		seen := make(map[string]bool)
+		for _, selector := range list.selectors {
+			if seen[selector] || !strings.HasPrefix(selector, list.category+":") || !slices.ContainsFunc(declared, func(account string) bool {
+				return accountOrChild(account, selector)
+			}) {
+				return fmt.Errorf("%s: expected a distinct declared %s account or parent, got %q", list.key, list.category, selector)
+			}
+			seen[selector] = true
+		}
+	}
+	return nil
 }
 
 type StatementConfig struct {
@@ -143,6 +182,9 @@ func LoadConfig(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Name) == "" {
 		return cfg, fmt.Errorf("name is required")
 	}
+	if cfg.Shortcuts != "" && cfg.Shortcuts != "function" && cfg.Shortcuts != laptopShortcuts {
+		return cfg, fmt.Errorf("shortcuts: expected function or laptop, got %q", cfg.Shortcuts)
+	}
 	if strings.TrimSpace(cfg.Statement.APIBase) != "" && strings.TrimSpace(cfg.Statement.OllamaURL) != "" {
 		return cfg, fmt.Errorf("statement.api_base and legacy statement.ollama_url cannot both be set")
 	}
@@ -196,7 +238,6 @@ func LoadConfig(path string) (Config, error) {
 	books := cfg.booksDir()
 	cfg.Journal = filepath.Join(cfg.root, generatedDirectory, masterJournal)
 	cfg.Payees = filepath.Join(books, payeesJournal)
-	cfg.Sources = filepath.Join(cfg.root, sourcesDirectory)
 	cfg.QuickBooksMappings = filepath.Join(cfg.root, "quickbooks-mappings.yaml")
 	if cfg.ChartDefPaths == nil {
 		cfg.ChartDefPaths = []string{filepath.Join(booksDirectory, chartJournal)}
@@ -253,6 +294,9 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("account %q is configured more than once; declare it exactly once across ledger_accounts and billable_expenses", name)
 		}
 		accounts[name] = true
+	}
+	if err := cfg.validateCheckAccounts(); err != nil {
+		return cfg, err
 	}
 	for index := range cfg.BankAccounts {
 		bank := &cfg.BankAccounts[index]

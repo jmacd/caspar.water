@@ -303,7 +303,7 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 		if err != nil {
 			return err
 		}
-		if d.books.Config.EvidenceVersion == readableEvidenceVersion {
+		if d.books.Config.EvidenceVersion == readableEvidenceVersion || hasCompactRecords(transactions) {
 			if err := d.books.validateReadableRecords(transactions, false); err != nil {
 				return err
 			}
@@ -312,21 +312,47 @@ func (d *Draft) validateBooks(data []byte, requireDetail bool) error {
 				return err
 			}
 		}
-		var selected []journalTransaction
-		ids := 0
-		for _, tx := range transactions {
-			for _, tag := range tx.Tags {
-				if tag[0] == "id" && tag[1] == d.id {
-					ids++
-					selected = append(selected, tx)
+		index := -1
+		if d.revision != nil && d.revision.receiptOnly != nil {
+			r := d.revision.receiptOnly
+			if err := d.books.checkRevisionLock(d.id); err != nil {
+				return err
+			}
+			if err := r.verify(transactions); err != nil {
+				return err
+			}
+			index = r.index
+		} else {
+			ids := 0
+			for i, tx := range transactions {
+				for _, tag := range tx.Tags {
+					if tag[0] == "id" && tag[1] == d.id {
+						ids++
+						index = i
+					}
+				}
+			}
+			if ids != 1 {
+				return fmt.Errorf("proposed books must contain exactly one entry with ID %q; found %d", d.id, ids)
+			}
+		}
+		selected := transactions[index : index+1]
+		if err := d.checkStatement(selected[0]); err != nil {
+			return err
+		}
+		if link := bankReceipt(selected[0].receipts); link.row != 0 {
+			if err := d.books.verifyBankRow(selected[0], link, make(map[string]*Statement)); err != nil {
+				return err
+			}
+			for i, tx := range transactions {
+				if i != index && bankReceipt(tx.receipts).key() == link.key() {
+					return fmt.Errorf("statement row %d is recorded more than once", link.row)
 				}
 			}
 		}
-		if ids != 1 {
-			return fmt.Errorf("proposed books must contain exactly one entry with ID %q; found %d", d.id, ids)
-		}
-		if err := d.checkStatement(selected[0]); err != nil {
-			return err
+		receipts := receiptReader{books: d.books}
+		if issues := receipts.check(selected[0]); len(issues) != 0 {
+			return fmt.Errorf("receipt links: %s", strings.Join(issues, "; "))
 		}
 		if err := d.requirePayee(selected[0].payee()); err != nil {
 			return err

@@ -79,7 +79,7 @@ func payeeAliasFixture(t *testing.T) *Books {
 
 func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	books := payeeAliasFixture(t)
-	require.NoError(t, books.Check(), "both historical aliases and canonical names remain declared")
+	require.ErrorContains(t, books.Check(), "direct bank expense", "the alias passes payee validation; the payment still needs accrual")
 	entries, err := books.JournalEntries()
 	require.NoError(t, err)
 	require.Equal(t, "Electric company | Original bill", entries[0].Description)
@@ -135,7 +135,7 @@ func TestPayeeRegistryHistoryAndDraftsPreserveOriginalEvidence(t *testing.T) {
 	require.NoError(t, os.Remove(books.Config.Journal))
 	reopened, err := Open(books.Config)
 	require.NoError(t, err)
-	require.NoError(t, reopened.Check(), "native declarations can be regenerated from YAML")
+	require.ErrorContains(t, reopened.Check(), "direct bank expense", "regenerating declarations does not fix a direct charge")
 	require.NoError(t, os.Remove(books.Config.PayeeRegistryFile))
 	_, err = Open(books.Config)
 	require.ErrorContains(t, err, "payee registry", "an enabled missing registry is never an empty replacement")
@@ -152,8 +152,7 @@ func TestPayeeAliasesApplyToStatementDraftsNotBankEvidence(t *testing.T) {
 	require.Equal(t, "Electric company", entry.Payee, "explicit aliases precede AI guesses")
 	require.Empty(t, entry.Description)
 	require.Equal(t, "POWER CO", statement.Rows[1].Description)
-	require.Equal(t, descriptionKey("POWER CO"), entry.BankDescription)
-	require.Equal(t, statement.key(1), entry.BankRow)
+	require.Equal(t, statement.rowReceipt(1), bankReceipt(entry.receipts))
 	entry.Postings[1].Account = "Expense:615.000:Utility"
 	_, err = draft.Preview(entry)
 	require.NoError(t, err)

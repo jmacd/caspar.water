@@ -34,6 +34,16 @@ type recognitionLine struct {
 	cents                        int64
 }
 
+// A clearing retires the accrued liability. It is never a thirteenth
+// insurance month or a seventh tax month.
+func (r recognitionRule) installment(line recognitionLine, month *int) (int, string) {
+	if line.debit == r.liability {
+		return 0, "clear"
+	}
+	*month++
+	return *month, fmt.Sprintf("%d/%d", *month, r.months)
+}
+
 func (r recognitionRule) schedule(date, coverage, method string, cents int64) (billingSpan, []recognitionLine, error) {
 	month := coverage
 	if r.isPlantTax() {
@@ -76,7 +86,7 @@ func (r recognitionRule) schedule(date, coverage, method string, cents int64) (b
 			accrued += n
 			credit = r.liability
 		}
-		lines = append(lines, recognitionLine{end, r.expense, credit, "Monthly recognition", n})
+		lines = append(lines, recognitionLine{end, r.expense, credit, "Monthly amortization", n})
 	}
 	if accrued > 0 {
 		lines = append(lines, recognitionLine{date, r.liability, r.asset, "Clear recognized accrual", accrued})
@@ -107,16 +117,14 @@ func (b *Books) recognitionSource(id string) (*recognitionSource, error) {
 		return nil, err
 	}
 	schedules := map[int]int{}
-	if b.Config.EvidenceVersion == readableEvidenceVersion {
-		err = b.verifyRecognition(txs, nil, func(payment journalTransaction, _ []journalTransaction, marker recognitionMarker) error {
-			if transactionTag(payment, "id") == id {
-				schedules[marker.number] = marker.schedule
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	err = b.verifyRecognition(txs, nil, func(payment journalTransaction, _ []journalTransaction, marker recognitionMarker) error {
+		if transactionTag(payment, "id") == id {
+			schedules[marker.number] = marker.schedule
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	var source *journalTransaction
 	for i, tx := range txs {
@@ -180,7 +188,7 @@ func (cfg Config) recognitionMethod(tx journalTransaction, r recognitionRule, me
 	if !funded {
 		return "", fmt.Errorf("recognition requires a funding credit for %s", r.asset)
 	}
-	if !bank && transactionTag(tx, "bank-row") != "" {
+	if !bank && bankReceipt(tx.receipts).key() != "" {
 		return "", fmt.Errorf("a statement-linked source requires a credit to a configured bank account")
 	}
 	if method == "accrual" && payable && !r.isPlantTax() {
@@ -227,23 +235,23 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if cents <= 0 || p.Date != nil || p.Date2 != nil {
 		return nil, fmt.Errorf("select a positive asset debit dated with the source entry")
 	}
-	schedule, link := number, "recognition-posting"
-	if s.draft.books.Config.EvidenceVersion == readableEvidenceVersion {
-		link = "recognition-schedule"
-		schedule = s.schedules[number]
-		if schedule == 0 {
-			schedule = 1
-			for _, used := range s.schedules {
-				schedule = max(schedule, used+1)
-			}
+	schedule := s.schedules[number]
+	if schedule == 0 {
+		schedule = 1
+		for _, used := range s.schedules {
+			schedule = max(schedule, used+1)
 		}
+	}
+	if strings.ContainsAny(s.id, " \t") {
+		return nil, fmt.Errorf("amortization requires a transaction id without whitespace")
 	}
 	key := spreadKey(s.id, schedule)
 	stored := map[string]journalTransaction{}
+	compact := true
 	for _, tx := range s.txs {
 		id := transactionTag(tx, "id")
 		sameSource := transactionTag(tx, "recognition-source") == s.id
-		if sameSource && s.draft.books.Config.EvidenceVersion != 2 && transactionTag(tx, "recognition-digest") != s.digest {
+		if sameSource && tx.installment == "" && s.draft.books.Config.EvidenceVersion != 2 && transactionTag(tx, "recognition-digest") != s.digest {
 			return nil, fmt.Errorf("the saved source of an existing recognition schedule changed; reconcile it before creating another")
 		}
 		linked := transactionTag(tx, "recognition-schedule")
@@ -260,6 +268,14 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 			return nil, fmt.Errorf("duplicate recognition entry %q", id)
 		}
 		priorCoverage, priorMethod := transactionTag(tx, "recognition-coverage"), transactionTag(tx, "recognition-method")
+		compact = tx.installment != ""
+		if tx.installment != "" {
+			fields := strings.Fields(postingLock(s.tx, number))
+			if len(fields) != 3 {
+				return nil, fmt.Errorf("missing amortization marker for %s", s.id)
+			}
+			priorCoverage, priorMethod = fields[0], fields[1]
+		}
 		if len(stored) != 0 && (coverage != priorCoverage || method != priorMethod) {
 			return nil, fmt.Errorf("existing schedule has inconsistent coverage or accounting method")
 		}
@@ -299,23 +315,23 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 	if method == "accrual" {
 		fmt.Fprintf(&out, "Month ends before %s credit %s. On that date Wat clears the accrued amount against the prepaid asset (174), without a second expense or payment.\n", s.tx.Date, r.liability)
 	}
+	month := 0
 	for i, l := range lines {
-		id := fmt.Sprintf("%s-%02d", key, i+1)
+		number, part := r.installment(l, &month)
+		if !compact {
+			number = i + 1
+		}
+		id := fmt.Sprintf("%s-%02d", key, number)
 		if plan.existing {
 			tx, found := stored[id]
 			if !found || !matchesRecognition(tx, l) {
 				return nil, fmt.Errorf("existing recognition entry %s does not match the saved schedule; reconcile it manually", id)
 			}
 		}
-		evidenceTag := "recognition-digest: " + s.digest
-		if s.draft.books.Config.EvidenceVersion == 2 {
-			evidenceTag = "recognition-evidence-version: 2"
-		}
 		entry := Entry{Date: l.date, Payee: "Journal", Description: l.purpose + " " + coverage,
-			comments: []string{"recognition-source: " + s.id, link + ": " + strconv.Itoa(schedule),
-				evidenceTag, "recognition-coverage: " + coverage, "recognition-method: " + method},
+			comments: []string{fmt.Sprintf("amortizes: %s %d %s", s.id, schedule, part)},
 			Postings: []Posting{{l.debit, formatCents(l.cents)}, {l.credit, formatCents(-l.cents)}}}
-		text, err := entry.render(s.draft.accounts, id)
+		text, err := entry.render(s.draft.accounts, "")
 		if err != nil {
 			return nil, err
 		}
@@ -326,21 +342,19 @@ func (s *recognitionSource) plan(number int, coverage, method string) (*recognit
 		plan.preview = "Already recorded; no new entries.\n" + out.String()
 		return plan, nil
 	}
-	if s.draft.books.Config.EvidenceVersion == readableEvidenceVersion {
-		if err := plan.checkPaymentWritable(); err != nil {
-			return nil, err
-		}
-		plan.marker, err = recognitionMarkerFor(s.tx, number, schedule, coverage, method, lines, false)
-		if err != nil {
-			return nil, err
-		}
-		data := s.draft.files[s.draft.books.transactionFile(s.tx)].data
-		plan.paymentEdit, err = markerInsertion(s.tx, data, plan.marker)
-		if err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(&out, "\nWat will add this lock automatically below the prepaid posting in %s:\n%s\n", s.draft.books.transactionLocation(s.tx), plan.marker.comment())
+	if err := plan.checkPaymentWritable(); err != nil {
+		return nil, err
 	}
+	plan.marker, err = recognitionMarkerFor(s.tx, number, schedule, coverage, method, lines, false)
+	if err != nil {
+		return nil, err
+	}
+	data := s.draft.files[s.draft.books.transactionFile(s.tx)].data
+	plan.paymentEdit, err = markerInsertion(s.tx, data, plan.marker)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&out, "\nWat will add this lock automatically below the prepaid posting in %s:\n%s\n", s.draft.books.transactionLocation(s.tx), plan.marker.comment())
 	payees, err := s.draft.books.declaredPayees()
 	if err != nil {
 		return nil, err
@@ -487,15 +501,7 @@ func (p *recognitionPlan) apply(token string, acknowledged bool) (string, error)
 	if p.warnings && !acknowledged {
 		return "", fmt.Errorf("review and explicitly acknowledge the schedule warnings before applying")
 	}
-	if p.marker.number != 0 {
-		return p.applyMarked()
-	}
-	d := p.snapshot
-	data := d.proposedText(p.journal)
-	backup, _, err := d.saveJournal(data, func() error {
-		return d.withProposedBooks(map[string][]byte{d.target: data}, d.books.checkSyntax)
-	})
-	return backup, err
+	return p.applyMarked()
 }
 
 // SpreadPosting resolves the named account against the same source snapshot
@@ -516,7 +522,7 @@ func (b *Books) SpreadPosting(id, account, coverage, method string, apply, ackno
 			continue
 		}
 		if number != 0 {
-			return "", fmt.Errorf("transaction %s has multiple postings to %s; use F5 in journal history to select the specific debit", id, account)
+			return "", fmt.Errorf("transaction %s has multiple postings to %s; use %s in journal history to select the specific debit", id, account, b.Config.Shortcuts.label(listAmortize))
 		}
 		number = i + 1
 	}
@@ -547,5 +553,5 @@ func (b *Books) SpreadPosting(id, account, coverage, method string, apply, ackno
 	if err != nil {
 		return "", err
 	}
-	return "Saved recognition schedule. Recovery copy: " + backup + "\n", nil
+	return "Saved amortization schedule. Recovery copy: " + backup + "\n", nil
 }

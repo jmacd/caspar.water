@@ -53,10 +53,10 @@ func TestResolveCheckPayeeUsesDeclaredNameWithoutChangingEvidence(t *testing.T) 
 	require.Equal(t, original, read(t, b.Config.PayeeRegistryFile))
 	saved := read(t, d.target)
 	require.Contains(t, saved, "2021-04-05 Electric company")
-	require.Contains(t, saved, "bank-description: "+descriptionKey("POWER CO"))
-	require.Contains(t, saved, "bank-row: "+s.key(1))
+	require.NotContains(t, saved, "bank-description:")
+	require.Contains(t, saved, "receipt: "+s.Source+" "+s.Hash[:32]+" row=2")
 	require.Equal(t, "Electric Co", s.checkPayees[1].Payee)
-	require.NoError(t, b.Check())
+	require.ErrorContains(t, b.Check(), "direct bank expense")
 }
 
 func TestDeclarePayeeInPlaceDoesNotPostUntilSecondSave(t *testing.T) {
@@ -80,7 +80,7 @@ func TestDeclarePayeeInPlaceDoesNotPostUntilSecondSave(t *testing.T) {
 	require.Empty(t, read(t, d.target))
 	require.Contains(t, key(tcell.KeyF2, 0).text, "Transaction saved and validated")
 	require.Equal(t, 1, strings.Count(read(t, d.target), "; id: "+d.id))
-	require.NoError(t, b.Check())
+	require.ErrorContains(t, b.Check(), "direct bank expense")
 }
 
 func TestPayeeValidationScopedToDraft(t *testing.T) {
@@ -130,6 +130,7 @@ func TestCheckUsesHledgerDeclaredPayees(t *testing.T) {
 	for _, description := range []string{"PG&E", "PG&E | Electricity"} {
 		t.Run(description, func(t *testing.T) {
 			journal := "2021-01-01 " + description + "\n" +
+				"    ; receipt: receipts/power.pdf\n" +
 				"    Expense:615.000:Utility  $12.34\n" +
 				"    Equity:218.000:Owner  $-12.34\n"
 			books, _ := fixture(t, journal)
@@ -146,6 +147,7 @@ func TestCheckUsesHledgerDeclaredPayees(t *testing.T) {
 
 func TestCheckAcceptsDeclaredPayeeWithSplitExpenses(t *testing.T) {
 	journal := `2021-01-01 Feiner Fixings | Water treatment
+    ; receipt: receipts/power.pdf
     Expense:615.000:Utility  $40.00
     Expense:615.000:Utility  $200.00
     Equity:218.000:Owner  $-240.00
@@ -165,14 +167,14 @@ func TestCheckAcceptsBankDeposit(t *testing.T) {
 	require.NoError(t, books.Check())
 }
 
-func TestCheckAcceptsJournalExpenseWithoutMetadata(t *testing.T) {
+func TestCheckRequiresEvidenceForOwnerExpense(t *testing.T) {
 	journal := `2021-01-01 Journal | Owner-contributed utility expense
     Expense:615.000:Utility  $12.34
     Equity:218.000:Owner  $-12.34
 `
 	books, _ := fixture(t, journal)
 	configurePayees(t, books)
-	require.NoError(t, books.Check())
+	require.ErrorContains(t, books.Check(), "missing expense evidence")
 }
 
 func TestBuiltInLabelsWithoutRegisteredPayees(t *testing.T) {
@@ -213,6 +215,7 @@ func TestCheckAcceptsNativeDescriptionSyntax(t *testing.T) {
 	} {
 		t.Run(description, func(t *testing.T) {
 			journal := "2021-01-01 " + description + "\n" +
+				"    ; receipt: receipts/power.pdf\n" +
 				"    Expense:615.000:Utility  $12.34\n" +
 				"    Equity:218.000:Owner  $-12.34\n"
 			books, _ := fixture(t, journal)

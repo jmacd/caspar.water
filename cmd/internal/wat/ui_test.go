@@ -84,9 +84,69 @@ func TestScreenHelpPreservesDraftAndFocus(t *testing.T) {
 	require.Empty(t, read(t, b.Config.fixtureManual()))
 }
 
+func TestLaptopReceiptWorkflow(t *testing.T) {
+	const journal = `2021-04-05 ! Electric company | Power bill
+    Expense:615.000:Utility  $12
+    Equity:218.000:Owner
+`
+	b, _ := fixture(t, journal)
+	b.Config.Shortcuts = laptopShortcuts
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.checkBooks() })
+	require.Contains(t, frame.text, "? Help")
+	require.Contains(t, frame.text, "A Attach")
+	require.NotContains(t, frame.text, "F7")
+	require.Contains(t, key(tcell.KeyRune, '?').text, "Shortcuts")
+	require.Contains(t, key(tcell.KeyRune, 'a').text, "Shortcuts", "help must not open a picker")
+	key(tcell.KeyRune, '?')
+	frame = key(tcell.KeyRune, 'a')
+	require.Contains(t, frame.text, "Ctrl-G Help")
+	require.Contains(t, frame.text, "Ctrl-O Use links")
+	require.Contains(t, frame.text, "Ctrl-F Unused/all")
+	require.NotContains(t, frame.text, "F2")
+	key(tcell.KeyRune, 'a')
+	require.Equal(t, "a?", key(tcell.KeyRune, '?').value, "list shortcuts are text in a filter")
+	require.Contains(t, key(tcell.KeyCtrlG, 0).text, "Ctrl-G Back")
+	require.Equal(t, "a?", key(tcell.KeyEscape, 0).value)
+	key(tcell.KeyCtrlU, 0)
+	require.Contains(t, key(tcell.KeyCtrlF, 0).text, "Unused + attached")
+	key(tcell.KeyEnter, 0)
+	frame = key(tcell.KeyCtrlO, 0)
+	require.Contains(t, frame.text, "S Save")
+	require.Contains(t, frame.text, "receipt: receipts/power.pdf")
+	require.Equal(t, journal, read(t, b.Config.fixtureManual()))
+	require.Contains(t, key(tcell.KeyRune, 's').text, "Transaction saved")
+	require.Contains(t, key(tcell.KeyEnter, 0).text, "The books pass")
+}
+
+func TestLaptopJournalAndEntryShortcuts(t *testing.T) {
+	b, _ := recognitionFixture(t)
+	b.Config.Shortcuts = laptopShortcuts
+	frame, key := registryTestTerminal(t, b, func(ui *terminal) { ui.journalEntryList("test-tax") })
+	require.Contains(t, frame.text, "A Amortize posting")
+	key(tcell.KeyRune, '/')
+	key(tcell.KeyRune, 'a')
+	require.Equal(t, "a?", key(tcell.KeyRune, '?').value)
+	require.Contains(t, key(tcell.KeyEscape, 0).text, "A Amortize posting")
+	require.Contains(t, key(tcell.KeyRune, 'A').text, "Select the asset posting")
+	key(tcell.KeyEscape, 0)
+	frame = key(tcell.KeyEnter, 0)
+	require.Contains(t, frame.text, "Save (Ctrl-O)")
+	require.Contains(t, frame.text, "Ctrl-R Receipts")
+	require.Contains(t, frame.text, "Ctrl-T Amortize")
+	frame = key(tcell.KeyF1, 0)
+	require.Contains(t, frame.text, "Ctrl-J Ledger editor")
+	require.Contains(t, frame.text, "Ctrl-F Service")
+	require.NotContains(t, frame.text, "F1 Back")
+	key(tcell.KeyCtrlG, 0)
+	require.Contains(t, key(tcell.KeyCtrlR, 0).text, "Find receipt")
+	require.Contains(t, key(tcell.KeyF3, 0).text, "Unused + attached")
+	key(tcell.KeyEscape, 0)
+	require.Contains(t, key(tcell.KeyCtrlO, 0).text, "Transaction saved")
+}
+
 func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
 	const journal = `2021-03-02 Missing vendor | Later
-    ; bank-description: abcdef1234567890
+    ; memo: private check number
     Expense:615.000:Utility  $8
     Bank:131.200:Checking  $-8
 
@@ -118,7 +178,7 @@ func TestCheckBooksListsUndeclaredPayeesAndKeepsNativeDetail(t *testing.T) {
 	require.Contains(t, frame.text, "payees.yaml")
 	require.Contains(t, frame.text, "Another name")
 	require.Contains(t, frame.text, "D hledger error")
-	require.NotContains(t, frame.text, "bank-description")
+	require.NotContains(t, frame.text, "private check number")
 	require.NotContains(t, frame.text, "POWER ONLINE")
 	table := app.GetFocus().(*tview.Table)
 	require.Equal(t, "Missing vendor", table.GetCell(2, 0).Text)
@@ -291,7 +351,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	typeText("check-7")
 	key(tcell.KeyTab, 0)
-	typeText("sources/power.pdf")
+	typeText("receipts/power.pdf")
 	frame = key(tcell.KeyDown, 0)
 	accountX, firstY := frame.x, frame.y
 	typeText("pow")
@@ -353,7 +413,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	key(tcell.KeyTab, 0)
 	key(tcell.KeyTab, 0)
 	frame = key(tcell.KeyTab, 0)
-	require.Equal(t, "Reference", frame.focus)
+	require.Equal(t, "Memo", frame.focus)
 	require.Equal(t, "check-7", frame.value)
 	for range "check-7" {
 		key(tcell.KeyBackspace2, 0)
@@ -366,7 +426,7 @@ func TestTerminalRecordReviewAndCancel(t *testing.T) {
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Transaction saved and validated")
 	saved = read(t, books.Config.fixtureManual())
-	require.Contains(t, saved, "; reference: check-8")
+	require.Contains(t, saved, "; memo: check-8")
 	require.Equal(t, 1, strings.Count(saved, "; id:"))
 	frame = key(tcell.KeyEnter, 0)
 	require.Contains(t, frame.text, "Review / revise journal")

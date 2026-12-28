@@ -40,22 +40,22 @@ func (ui *terminal) spreadPosting(id string, number int, back, afterSave func())
 		}
 	}
 	if list.GetItemCount() == 0 {
-		ui.message(" Spread posting ", "This entry has no supported asset debit.", back)
+		ui.message(" Amortize posting ", "This entry has no supported asset debit.", back)
 		return
 	}
 	list.ShowSecondaryText(false).SetBorder(true).SetTitle(" Select the asset posting (not the whole entry) ")
 	list.SetDoneFunc(back)
-	ui.screen("Spread prepaid posting", list, "Enter Choose | Esc Back")
+	ui.screen("Amortize prepaid posting", list, "Enter Choose | Esc Back")
 }
 
 func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave func()) {
 	r, ok := ui.books.Config.recognitionRule(s.tx.Postings[number-1].Account)
 	if !ok {
-		ui.message(" Spread posting ", "Select the prepaid insurance or plant property-tax asset posting.", back)
+		ui.message(" Amortize posting ", "Select the prepaid insurance or plant property-tax asset posting.", back)
 		return
 	}
 	form := themedForm().SetItemPadding(0).SetCancelFunc(back)
-	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Recognition schedule - no new bank payment ")
+	form.SetBorder(true).SetBorderPadding(0, 0, 1, 1).SetTitle(" Amortization schedule - no new bank payment ")
 	coverage := themedInputField().SetFieldWidth(10)
 	form.AddFormItem(coverage)
 	if r.isPlantTax() {
@@ -70,14 +70,14 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 
 	color := os.Getenv("NO_COLOR") == ""
 	view := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetDynamicColors(color)
-	view.SetBorder(true).SetTitle(" Review recognition schedule ")
+	view.SetBorder(true).SetTitle(" Review amortization schedule ")
 	body := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(form, 6, 0, true).AddItem(view, 0, 1, false)
 	var plan *recognitionPlan
 	var problem string
 	details := false
 	render := func() {
 		message := problem
-		title := " Review recognition schedule "
+		title := " Review amortization schedule "
 		if plan != nil {
 			if details {
 				title, message = " Full posting details ", plan.preview
@@ -140,7 +140,7 @@ func (ui *terminal) spreadForm(s *recognitionSource, number int, back, afterSave
 		}
 		return event
 	})
-	ui.screen("Spread saved posting", body, "F4 Summary/details | Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.")
+	ui.formScreen("Spread saved posting", body, "F4 Summary/details | Tab Choose | PgUp/PgDn Scroll | Esc Back\nPreview updates as you edit.", formEditor)
 }
 
 func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
@@ -155,8 +155,8 @@ func (p *recognitionPlan) scheduleSummary(r recognitionRule) string {
 	fmt.Fprintf(&out, "%s  |  %s from the %s entry\nCoverage: %s to %s (%d months)\n",
 		expense, closeUSD(p.cents), p.source.Date, p.span.first, p.span.last, r.months)
 	if p.marker.number != 0 {
-		fmt.Fprintf(&out, "Apply marks the prepaid posting in %s and posts the schedule. F4 shows the marker.\n",
-			p.snapshot.books.transactionLocation(p.source))
+		fmt.Fprintf(&out, "Apply marks the prepaid posting in %s and posts the schedule. %s shows the marker.\n",
+			p.snapshot.books.transactionLocation(p.source), p.snapshot.books.Config.Shortcuts.label(formEditor))
 	}
 	if p.warnings {
 		out.WriteString("\n" + p.warningText)

@@ -75,7 +75,7 @@ func (ui *terminal) closePeriodForm(v *closeFormValues, back func()) {
 		}
 		return formNavigation(event)
 	})
-	ui.screen("Billing close", form, fmt.Sprintf("F2 Preview | Esc Back\nFixed pool of %d shares. Eligible connections get one share unless billing_shares sets a different count by the cutoff.", billingShareCount))
+	ui.formScreen("Billing close", form, fmt.Sprintf("F2 Preview | Esc Back\nFixed pool of %d shares. Eligible connections get one share unless billing_shares sets a different count by the cutoff.", billingShareCount), formSave)
 }
 
 func closeUSD(cents int64) string {
@@ -186,17 +186,17 @@ func (ui *terminal) closePeriodPreviewAt(p *billingClosePlan, edit, done func(),
 	if p.readiness != nil {
 		checks := ui.readinessTable(p.readiness, func() { show() })
 		var detail []string
-		var tagged, months int
+		var covered, months int
 		for _, c := range p.readiness.Checks {
 			if strings.HasSuffix(c.Key, "/coverage") {
 				months++
-				if c.regularCharges == 1 {
-					tagged++
+				if c.regularCharges > 0 {
+					covered++
 				}
 			}
 		}
 		if months > 0 {
-			detail = append(detail, fmt.Sprintf("By cutoff: one operator charge in %d/%d months", tagged, months))
+			detail = append(detail, fmt.Sprintf("By cutoff: operator expense in %d/%d months", covered, months))
 		}
 		if hint := p.readiness.cutoffHint(); hint != "" {
 			detail = append(detail, hint)

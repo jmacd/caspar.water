@@ -610,12 +610,12 @@ func renderQuickBooksCandidates(
 		}
 		entry := Entry{
 			Date: candidate.Date, Payee: candidate.Payee,
-			Description: candidate.Description, Reference: candidate.Reference,
+			Description: candidate.Description, Memo: candidate.Reference,
 			Postings: make([]Posting, len(candidate.Postings)),
 		}
 		var identity strings.Builder
 		fmt.Fprintf(&identity, "%s\x00%s\x00%s\x00%s",
-			entry.Date, entry.Payee, entry.Description, entry.Reference)
+			entry.Date, entry.Payee, entry.Description, entry.Memo)
 		postingIdentities := make([]string, len(candidate.Postings))
 		postingAmounts := make(map[int64]bool, len(candidate.Postings))
 		candidateAccounts := make(map[string]bool, len(candidate.Postings))

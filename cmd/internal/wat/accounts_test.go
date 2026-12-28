@@ -356,7 +356,7 @@ func TestPostingChoicesRequireDepthNotLeaves(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.NoError(t, books.Check())
+	require.ErrorContains(t, books.Check(), "direct bank expense")
 }
 
 func TestGeneratedAccountsRejectUndeclaredLegacyEntriesAtOpen(t *testing.T) {
@@ -387,7 +387,7 @@ func TestNewEntriesRejectShallowAccountsInFormAndText(t *testing.T) {
 	require.NoError(t, err)
 	_, err = draft.Save()
 	require.NoError(t, err)
-	require.NoError(t, books.Check())
+	require.ErrorContains(t, books.Check(), "direct bank expense")
 }
 
 func TestBankAccountRenameRequiresStatementRebinding(t *testing.T) {
