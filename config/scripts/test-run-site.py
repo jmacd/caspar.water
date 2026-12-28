@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Run run.sh's site case against a stub pond and check what it publishes."""
 
-from datetime import datetime, timezone
-import io
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -11,9 +10,6 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
-
-import staging_startup
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,34 +52,6 @@ def report(pond):
         "state": "healthy" if checks else "unknown",
         "checks": checks,
     }
-
-
-class StagingStartup(unittest.TestCase):
-    def test_waits_for_sample_then_for_push(self):
-        boot = 1800000000
-        finished = "ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=100\n"
-        pushing = "ActiveState=activating\nResult=success\nExecMainExitTimestampMonotonic=0\n"
-
-        def evidence(timestamp):
-            latest = {"timestamp": datetime.fromtimestamp(timestamp, timezone.utc).isoformat()}
-            freshness = {"column": "well_depth_value", "latest": latest}
-            return json.dumps({"checks": [{"evidence": {"freshness": freshness}}]})
-
-        with patch.object(Path, "read_text", side_effect=[
-            evidence(boot - 1), evidence(boot + 1), evidence(boot + 1)
-        ]), patch.object(subprocess, "check_output", side_effect=[
-            finished, finished, finished, pushing, finished, finished, finished, finished, finished
-        ]), patch.object(time, "time", return_value=boot + 60), patch.object(time, "sleep") as sleep:
-            staging_startup.wait_for_producers(boot)
-        self.assertEqual(sleep.call_count, 2)
-
-    def test_timeout_warns_and_allows_publication(self):
-        with patch.object(staging_startup, "pending", return_value=["missing sample"]), \
-                patch.object(time, "monotonic", side_effect=[0, 900]), \
-                patch("sys.stderr", new_callable=io.StringIO) as errors:
-            staging_startup.wait_for_producers(0)
-        self.assertIn("WARNING", errors.getvalue())
-        self.assertIn("missing sample", errors.getvalue())
 
 
 class SitePublication(unittest.TestCase):

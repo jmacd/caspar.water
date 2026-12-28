@@ -274,14 +274,6 @@ Staging uses MinIO on watershop. Production uses Azure native-v2 publication
 with a separate service principal for each producer and a read-only identity
 for `site-prod`.
 
-On the first `pond@site-staging.service` start after boot, the site waits for
-successful water, septic and Noyo runs and a post-boot well-depth reading.
-The monitor can show the reading before the water push finishes, so the site
-also checks that the producer has exited successfully. It rechecks every ten
-seconds for up to 15 minutes, then logs a warning naming any outstanding
-conditions and builds with the available data. The live monitor keeps its
-own alarms. Subsequent builds follow the normal three-hour schedule.
-
 ### Production state (2026-09-12)
 
 Production is running Watertown `0.165.228` from

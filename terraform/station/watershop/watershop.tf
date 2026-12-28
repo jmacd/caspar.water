@@ -513,7 +513,6 @@ resource "null_resource" "watershop" {
 
         # Install systemd unit templates (container + selfmon native)
         "cp ${local.base_dir}/config/systemd/pond@.service ${local.home}/.config/systemd/user/",
-        var.deploy_staging ? "install -D -m 0644 ${local.base_dir}/config/systemd/pond@site-staging.service.d/startup.conf ${local.home}/.config/systemd/user/pond@site-staging.service.d/startup.conf" : ":",
         var.deploy_staging && var.water_staging_five_minute_ingest ? "cp ${local.base_dir}/config/systemd/pond-water-staging-upkeep.service ${local.base_dir}/config/systemd/pond-water-staging-upkeep.timer ${local.home}/.config/systemd/user/" : ":",
         "cp ${local.base_dir}/config/systemd/pond-selfmon@.service ${local.home}/.config/systemd/user/",
         "cp ${local.base_dir}/config/systemd/pond-selfmon-fsck@.service ${local.base_dir}/config/systemd/pond-selfmon-fsck@.timer ${local.home}/.config/systemd/user/",
