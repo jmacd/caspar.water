@@ -961,7 +961,8 @@ func TestStatementInboxDefersJSONUntilExtraction(t *testing.T) {
 	require.Len(t, statements, 1)
 	paths, err := books.receiptPaths()
 	require.NoError(t, err)
-	require.Contains(t, paths, extracted.Source)
+	require.NotContains(t, paths, extracted.Source, "statements are not receipt evidence")
+	require.NotContains(t, paths, pending[0].Source, "pending statements are not receipt evidence")
 	require.NotContains(t, paths, extracted.Source+"-extract.json")
 	require.NoDirExists(t, filepath.Join(root, "sources"))
 }

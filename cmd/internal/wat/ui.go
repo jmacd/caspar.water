@@ -56,7 +56,7 @@ func highlightStyle() tcell.Style {
 }
 
 func themedList() *tview.List {
-	return tview.NewList().SetHighlightFullLine(true).SetSelectedStyle(highlightStyle())
+	return tview.NewList().SetHighlightFullLine(true).SetSelectedStyle(highlightStyle()).SetWrapAround(false)
 }
 
 func themedTable() *tview.Table {
@@ -308,7 +308,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 			if event.Key() == tcell.KeyF5 {
 				switch {
 				case payerSplit:
-					ui.message(" Split deposit ", "Use "+ui.books.Config.Shortcuts.label(formSplit)+" to split this deposit by payer.", showForm)
+					ui.message(" Split deposit ", "Use "+ui.books.Config.Shortcuts.label(splitKey)+" to split this deposit by payer.", showForm)
 				case draft.revision == nil || entry.journalText(draft.id) != initial:
 					ui.message(" Amortize posting ", "Save the source transaction and reopen it before spreading a posting.", showForm)
 				case focus < 5 || focus >= 5+2*len(entry.Postings):
@@ -354,21 +354,21 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 		})
 		target := focus
 		hint := "F2 Save | Esc Back | F7 Receipts"
-		actions := []shortcut{formSave, formChoose, formEditor, formReceipts}
+		actions := []shortcut{saveKey, chooseKey, editorKey, receiptsKey}
 		if payerSplit {
 			label := "F6 Split deposit by payer"
 			if ui.books.Config.Shortcuts == laptopShortcuts {
 				label = "F6 Split deposit"
 			}
 			hint = label + " | " + hint
-			actions = append(actions, formSplit)
+			actions = append(actions, splitKey)
 		} else if draft.revision != nil {
 			label := "F5 Amortize posting"
 			if ui.books.Config.Shortcuts == laptopShortcuts {
 				label = "F5 Amortize"
 			}
 			hint = label + " | " + hint
-			actions = append(actions, formAmortize)
+			actions = append(actions, amortizeKey)
 		}
 		detail := "F3 Service | F4 Ledger editor | Up/Down Move | Tab/Shift-Tab Next/previous field | Ctrl-N/P Suggest | Enter Accept"
 		detail += "\nTransaction id: " + draft.id
@@ -377,7 +377,7 @@ func (ui *terminal) entryForm(draft *Draft, entry Entry, back func(), focus int)
 				detail = why + "\n\n" + detail
 			}
 		}
-		ui.formScreen(title, form, hint+"\n"+detail, actions...)
+		ui.screen(title, form, hint+"\n"+detail, actions...)
 		ui.app.SetFocus(form.controls[target].primitive)
 	}
 	showForm()
@@ -417,7 +417,7 @@ func (ui *terminal) preview(draft *Draft, text string, back, edit func()) {
 	view.SetBorder(true).SetTitle(" Preview - NOT SAVED ")
 	buttons := themedForm().
 		AddButton("Save", func() { ui.save(draft, back) }).
-		AddButton("Edit ledger text ("+ui.books.Config.Shortcuts.label(listEditor)+")", edit).
+		AddButton("Edit ledger text ("+ui.books.Config.Shortcuts.label(editorKey)+")", edit).
 		AddButton("Back to edit", back)
 	buttons.SetCancelFunc(back)
 	buttons.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -441,7 +441,7 @@ func (ui *terminal) preview(draft *Draft, text string, back, edit func()) {
 		}
 		return event
 	})
-	ui.screen("Preview transaction", body, "Up/Down or Tab Choose | F4 Ledger editor | PgUp/PgDn Scroll | Esc Back", listEditor)
+	ui.screen("Preview transaction", body, "Up/Down or Tab Choose | F4 Ledger editor | PgUp/PgDn Scroll | Esc Back", editorKey)
 	ui.app.SetFocus(buttons)
 }
 

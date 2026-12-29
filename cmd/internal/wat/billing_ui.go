@@ -134,5 +134,5 @@ func (list *billingListing) showPager(app *tview.Application, notices string, co
 		}
 		return event
 	})
-	layout.bindings(listHelp).show(app, title, "", pages, hint+" | Esc Quit\nUp/Down Line | PgUp/PgDn Page | Home/End First/last | Left/Right Columns | q Quit")
+	layout.bindings().show(app, title, "", pages, hint+" | Esc Quit\nUp/Down Line | PgUp/PgDn Page | Home/End First/last | Left/Right Columns | q Quit")
 }

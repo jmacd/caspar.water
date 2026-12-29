@@ -3,7 +3,6 @@ package wat
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -13,57 +12,43 @@ type shortcutLayout string
 
 const laptopShortcuts shortcutLayout = "laptop"
 
-// Only bind actions offered by the current screen. Letters are for lists;
-// forms use control keys so typing never invokes an action.
+// Only bind actions offered by the current screen. Each action has one
+// Control key on every screen, so typing never invokes an action.
 type shortcut struct {
 	fn, ctrl tcell.Key
-	letter   rune
 }
 
 var (
-	listHelp     = shortcut{fn: tcell.KeyF1, letter: '?'}
-	listSave     = shortcut{fn: tcell.KeyF2, letter: 's'}
-	listEditor   = shortcut{fn: tcell.KeyF4, letter: 'e'}
-	listAmortize = shortcut{fn: tcell.KeyF5, letter: 'a'}
-	listAttach   = shortcut{fn: tcell.KeyF7, letter: 'a'}
-	formHelp     = shortcut{fn: tcell.KeyF1, ctrl: tcell.KeyCtrlG}
-	formSave     = shortcut{fn: tcell.KeyF2, ctrl: tcell.KeyCtrlO}
-	formChoose   = shortcut{fn: tcell.KeyF3, ctrl: tcell.KeyCtrlF}
-	formEditor   = shortcut{fn: tcell.KeyF4, ctrl: tcell.KeyCtrlJ}
-	formAmortize = shortcut{fn: tcell.KeyF5, ctrl: tcell.KeyCtrlT}
-	formSplit    = shortcut{fn: tcell.KeyF6, ctrl: tcell.KeyCtrlT}
-	formReceipts = shortcut{fn: tcell.KeyF7, ctrl: tcell.KeyCtrlR}
+	helpKey     = shortcut{fn: tcell.KeyF1, ctrl: tcell.KeyCtrlG}
+	saveKey     = shortcut{fn: tcell.KeyF2, ctrl: tcell.KeyCtrlO}
+	chooseKey   = shortcut{fn: tcell.KeyF3, ctrl: tcell.KeyCtrlF}
+	editorKey   = shortcut{fn: tcell.KeyF4, ctrl: tcell.KeyCtrlJ}
+	amortizeKey = shortcut{fn: tcell.KeyF5, ctrl: tcell.KeyCtrlT}
+	splitKey    = shortcut{fn: tcell.KeyF6, ctrl: tcell.KeyCtrlT}
+	receiptsKey = shortcut{fn: tcell.KeyF7, ctrl: tcell.KeyCtrlR}
 )
 
 func (layout shortcutLayout) label(k shortcut) string {
 	if layout != laptopShortcuts {
 		return tcell.KeyNames[k.fn]
 	}
-	if k.letter != 0 {
-		return string(unicode.ToUpper(k.letter))
-	}
 	return tcell.KeyNames[k.ctrl]
 }
 
 type screenShortcuts []shortcut
 
-func (layout shortcutLayout) bindings(help shortcut, actions ...shortcut) screenShortcuts {
+func (layout shortcutLayout) bindings(actions ...shortcut) screenShortcuts {
 	if layout != laptopShortcuts {
 		return nil
 	}
-	return append(screenShortcuts{help}, actions...)
+	return append(screenShortcuts{helpKey}, actions...)
 }
 
 func (keys screenShortcuts) translate(e *tcell.EventKey) *tcell.EventKey {
 	for _, k := range keys {
-		if k.letter != 0 {
-			if e.Key() != tcell.KeyRune || unicode.ToLower(e.Rune()) != k.letter || e.Modifiers()&^tcell.ModShift != 0 {
-				continue
-			}
-		} else if e.Key() != k.ctrl {
-			continue
+		if e.Key() == k.ctrl {
+			return tcell.NewEventKey(k.fn, 0, tcell.ModNone)
 		}
-		return tcell.NewEventKey(k.fn, 0, tcell.ModNone)
 	}
 	return e
 }
@@ -124,12 +109,7 @@ func actionBar(actions string) *tview.Box {
 
 func (ui *terminal) screen(title string, body tview.Primitive, controls string, actions ...shortcut) {
 	cfg := ui.books.Config
-	cfg.Shortcuts.bindings(listHelp, actions...).show(ui.app, title+"  |  "+cfg.Name, cfg.Journal, body, controls)
-}
-
-func (ui *terminal) formScreen(title string, body tview.Primitive, controls string, actions ...shortcut) {
-	cfg := ui.books.Config
-	cfg.Shortcuts.bindings(formHelp, actions...).show(ui.app, title+"  |  "+cfg.Name, cfg.Journal, body, controls)
+	cfg.Shortcuts.bindings(actions...).show(ui.app, title+"  |  "+cfg.Name, cfg.Journal, body, controls)
 }
 
 func showWatScreen(app *tview.Application, title, journal string, body tview.Primitive, controls string) {

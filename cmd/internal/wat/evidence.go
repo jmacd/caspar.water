@@ -31,12 +31,18 @@ func (b *Books) readReceipt(path string) ([]byte, error) {
 	return file.data, nil
 }
 
+// Bank statements are not receipt evidence: skip PDFs with a saved extraction
+// or waiting in this run's statement inbox.
 func (b *Books) receiptPaths() ([]string, error) {
 	root := filepath.Join(b.Config.root, receiptDir)
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
+	}
+	statements := map[string]bool{}
+	for _, source := range b.statementInbox {
+		statements[source] = true
 	}
 	var paths []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -52,20 +58,25 @@ func (b *Books) receiptPaths() ([]string, error) {
 		if d.IsDir() {
 			return nil
 		}
+		rel, err := filepath.Rel(b.Config.root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
 		if isStatementFile(strings.TrimSuffix(path, ".wat-lock")) {
+			statements[strings.TrimSuffix(strings.TrimSuffix(rel, ".wat-lock"), extractSuffix)] = true
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("not a regular receipt file: %s", path)
 		}
-		rel, err := filepath.Rel(b.Config.root, path)
-		if err != nil {
-			return err
-		}
-		paths = append(paths, filepath.ToSlash(rel))
+		paths = append(paths, rel)
 		return nil
 	})
-	return paths, err
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return statements[path] }), nil
 }
 
 type receipt struct {

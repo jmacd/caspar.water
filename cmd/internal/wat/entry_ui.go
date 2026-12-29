@@ -165,7 +165,7 @@ func buildEntryGrid(app *tview.Application, entry *Entry, opts gridOptions, focu
 		label string
 		run   func()
 	}{
-		{"Save (" + opts.shortcuts.label(formSave) + ")", save},
+		{"Save (" + opts.shortcuts.label(saveKey) + ")", save},
 		{"Add posting", add},
 		{"Remove last posting", remove},
 		{"Back (Esc)", discard},

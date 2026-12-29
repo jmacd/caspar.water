@@ -69,7 +69,7 @@ func (ui *terminal) chooseCustomerHistory(back func()) {
 		}
 		return nil
 	})
-	show = func() { ui.formScreen("Customer history", body, "Type Filter by name | Enter History | Esc Back") }
+	show = func() { ui.screen("Customer history", body, "Type Filter by name | Enter History | Esc Back") }
 	show()
 }
 

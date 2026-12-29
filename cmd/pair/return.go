@@ -62,7 +62,11 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", r.name(), err)
 		}
-		fmt.Fprintf(out, "  %s (%s): %s ", r.name(), printable(step.branch), printable(step.reason))
+		branch := step.branch
+		if branch == "(detached)" {
+			branch = "detached"
+		}
+		fmt.Fprintf(out, "  %s (%s): %s ", r.name(), printable(branch), printable(step.reason))
 		if step.action == "" {
 			fmt.Fprintln(out, "Leave unchanged.")
 			continue
@@ -103,8 +107,8 @@ func confirmMain(steps []mainStep, in io.Reader, out io.Writer) error {
 // parent, so it blocks that transition just like a staged file.
 func (r *repo) holdReason() (string, error) {
 	switch {
-	case r.head == "" || r.branch == "(detached)":
-		return "No checked-out branch with a commit.", nil
+	case r.head == "":
+		return "No checked-out commit.", nil
 	case r.merge != "" || r.pin.conflicted() || len(r.conflicts) != 0:
 		return "Merge or conflict in progress.", nil
 	case r.edited() || r.pin.stage[0] != r.pin.head:
@@ -135,16 +139,22 @@ func planMain(dir string) (mainStep, error) {
 	if s.reason, err = r.holdReason(); err != nil || s.reason != "" {
 		return s, err
 	}
-	var pr review
-	if r.branch != "main" {
+	switch r.branch {
+	case "main":
+	case "(detached)":
+		if s.reason, err = r.detachedReason(); err != nil || s.reason != "" {
+			return s, err
+		}
+	default:
 		r.github, err = lookup(r)
 		if err != nil {
 			return s, fmt.Errorf("cannot verify PR: %w", err)
 		}
-		pr = r.review()
+		pr := r.review()
 		if s.reason, err = r.topicReason(pr); err != nil || s.reason != "" {
 			return s, err
 		}
+		s.reason = pr.detail + "."
 	}
 	s.local, err = git(dir, "rev-parse", "--verify", "--quiet", "refs/heads/main")
 	if err != nil {
@@ -189,7 +199,9 @@ func planMain(dir string) (mainStep, error) {
 		}
 		s.reason = "On main."
 	} else {
-		s.reason = pr.detail + "."
+		if r.branch == "(detached)" {
+			s.reason = "Detached checkout; origin/main matches the parent pin."
+		}
 		s.action = "Switch to main."
 	}
 	if d.behind != 0 {
@@ -199,6 +211,34 @@ func planMain(dir string) (mainStep, error) {
 		s.action += fmt.Sprintf(" Main records %s at %s; no recursive update.", r.child, short(r.pin.main))
 	}
 	return s, nil
+}
+
+func (r *repo) detachedReason() (string, error) {
+	parent, err := git(r.dir, "rev-parse", "--show-superproject-working-tree")
+	if err != nil {
+		return "", err
+	}
+	if parent == "" || filepath.Dir(r.dir) != parent || !developmentLink(filepath.Base(r.dir)) {
+		return "Detached checkout outside a development submodule.", nil
+	}
+	p, err := inspect(parent)
+	if err != nil {
+		return "", err
+	}
+	if p.child != filepath.Base(r.dir) || p.pin.conflicted() || p.pin.stage[0] != p.pin.head {
+		return "The parent submodule pin is unavailable or has uncommitted changes.", nil
+	}
+	if p.pin.head != r.base {
+		return fmt.Sprintf("The parent pins %s, but origin/main is %s.", short(p.pin.head), short(r.base)), nil
+	}
+	d, err := compare(r.dir, r.head, r.base)
+	if err != nil {
+		return "", err
+	}
+	if d.ahead != 0 {
+		return "Detached checkout has commits outside origin/main.", nil
+	}
+	return "", nil
 }
 
 func (r *repo) topicReason(pr review) (string, error) {
@@ -280,6 +320,13 @@ func (s mainStep) checkCheckout(branch, want string) error {
 		return err
 	} else if reason != "" {
 		return errors.New(reason)
+	}
+	if s.branch == "(detached)" {
+		if reason, err := r.detachedReason(); err != nil {
+			return err
+		} else if reason != "" {
+			return errors.New(reason)
+		}
 	}
 	return nil
 }

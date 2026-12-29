@@ -133,6 +133,9 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 		var expenses []string
 		file := filepath.Base(b.transactionFile(tx))
 		generated := file == syntheticJournal && transactionTag(tx, "recognition-source") != ""
+		// These findings name only the tag, so one fix to the entry clears
+		// every posting that carries it.
+		annotated := make(map[string]bool)
 		for n, p := range tx.Postings {
 			date := postingDate(tx, n)
 			if file != capitalJournal {
@@ -142,6 +145,10 @@ func (b *Books) checkAccruals(txs []journalTransaction) error {
 				span.last = max(span.last, date)
 			}
 			for _, tag := range p.Tags {
+				if annotated[tag[0]] {
+					continue
+				}
+				annotated[tag[0]] = true
 				switch tag[0] {
 				case "receipt", "memo", "approval":
 					report(tag[0] + " belongs above the first posting, on the transaction")

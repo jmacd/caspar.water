@@ -102,6 +102,17 @@ func TestAccrualCheck(t *testing.T) {
 		require.Contains(t, out.String(), value)
 	}
 	require.Equal(t, split, read(t, manual))
+
+	const repeated = `2021-03-09 Electric company
+    Expense:615.000:Utility  $80.00  ; service-month: 2021-01
+    Expense:615.000:Utility  $80.00  ; service-month: 2021-02
+    Bank:131.200:Checking  $-160.00
+`
+	require.NoError(t, os.WriteFile(manual, []byte(repeated), 0600))
+	out.Reset()
+	require.Error(t, b.CheckReport(&out, false))
+	require.Equal(t, 1, strings.Count(out.String(), "retired posting annotation: service-month"), out.String())
+	require.Equal(t, 2, strings.Count(out.String(), "Expense:615.000:Utility  $80.00: direct bank expense"), out.String())
 }
 
 func TestMonthlyExpensesFollowPostingDates(t *testing.T) {

@@ -59,11 +59,19 @@ func lookup(r *repo) (*remote, error) {
 	if parts == nil {
 		return nil, errors.New("no supported github.com origin")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "graphql",
+	data, err := githubAPI("graphql",
 		"-f", "query="+query, "-f", "owner="+parts[1], "-f", "name="+strings.TrimSuffix(parts[2], ".git"),
 		"-f", "branch="+r.branch, "-f", "ref=refs/heads/"+r.branch)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRemote(data, r.child)
+}
+
+func githubAPI(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", append([]string{"api", "--hostname", "github.com"}, args...)...)
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
 	data, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -77,7 +85,53 @@ func lookup(r *repo) (*remote, error) {
 		}
 		return nil, err
 	}
-	return decodeRemote(data, r.child)
+	return data, nil
+}
+
+// GitHub can only compare commits it has. Unpushed commits cannot be on
+// GitHub's main, so compare from the newest commit GitHub has, the pushed
+// branch tip or else where the branch left main, and add the rest locally.
+func (r *repo) compareOnGitHub() (*distance, error) {
+	parts := githubURL.FindStringSubmatch(r.origin)
+	if parts == nil {
+		return nil, errors.New("no supported github.com origin")
+	}
+	anchor := r.github.topic
+	if anchor != "" {
+		if d, err := compare(r.dir, anchor, r.head); err != nil || d.ahead != 0 {
+			anchor = ""
+		}
+	}
+	if anchor == "" {
+		if r.base == "" {
+			return nil, errors.New("no fetched main to compare from")
+		}
+		var err error
+		if anchor, err = git(r.dir, "merge-base", r.head, r.base); err != nil {
+			return nil, err
+		}
+	}
+	local, err := compare(r.dir, r.head, anchor)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("repos/%s/%s/compare/%s...%s?per_page=1",
+		parts[1], strings.TrimSuffix(parts[2], ".git"), r.github.main, anchor)
+	data, err := githubAPI(path)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Ahead  *int `json:"ahead_by"`
+		Behind *int `json:"behind_by"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	if result.Ahead == nil || result.Behind == nil {
+		return nil, errors.New("GitHub comparison did not include commit counts")
+	}
+	return &distance{ahead: *result.Ahead + local.ahead, behind: *result.Behind}, nil
 }
 
 func decodeRemote(data []byte, child string) (*remote, error) {

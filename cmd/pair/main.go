@@ -28,9 +28,8 @@ func run(args []string) error {
 		args = args[1:]
 	}
 	flags := flag.NewFlagSet("pair", flag.ContinueOnError)
-	local := flags.Bool("local", false, "use local Git refs only; skip GitHub")
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: pair [whereami | status] [--local]\n       pair main [--dry-run]\nShow the branch table. Use whereami for work summaries or status for Git details.")
+		fmt.Fprintln(flags.Output(), "Usage: pair [whereami | status]\n       pair main [--dry-run]\nShow the branch table. Use whereami for work summaries or status for Git details.")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -40,21 +39,19 @@ func run(args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected argument %q; use pair whereami [--local]", flags.Arg(0))
+		return fmt.Errorf("unexpected argument %q; use pair [whereami | status]", flags.Arg(0))
 	}
 
 	repos, err := discover()
 	if err != nil {
 		return err
 	}
-	if !*local {
-		var wg sync.WaitGroup
-		for _, r := range repos {
-			wg.Go(func() { r.github, r.lookupErr = lookup(r) })
-		}
-		wg.Wait()
+	var wg sync.WaitGroup
+	for _, r := range repos {
+		wg.Go(func() { r.github, r.lookupErr = lookup(r) })
 	}
-	report, err := formatReport(repos, mode, *local)
+	wg.Wait()
+	report, err := formatReport(repos, mode)
 	if err != nil {
 		return err
 	}
@@ -62,22 +59,19 @@ func run(args []string) error {
 	return err
 }
 
-func formatReport(repos []*repo, mode string, local bool) (string, error) {
+func formatReport(repos []*repo, mode string) (string, error) {
 	var out strings.Builder
 	var work, details *strings.Builder
 	if mode != "" {
 		work = new(strings.Builder)
 		fmt.Fprintln(&out, printable(repos[0].dir))
-		if local {
-			fmt.Fprintln(&out, "Local refs only. GitHub not checked.")
-		}
 		fmt.Fprintln(&out)
 	}
 	if mode == "status" {
 		details = new(strings.Builder)
 	}
 	table := tabwriter.NewWriter(&out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(table, "Repository\tBranch\tChanges\tBehind origin/main\tPR")
+	fmt.Fprintln(table, "Repository\tBranch\tChanges\tBehind main\tPR")
 	for _, r := range repos {
 		if err := r.report(table, work, details); err != nil {
 			return "", fmt.Errorf("%s: %w", r.dir, err)

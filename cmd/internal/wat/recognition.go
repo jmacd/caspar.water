@@ -522,7 +522,7 @@ func (b *Books) SpreadPosting(id, account, coverage, method string, apply, ackno
 			continue
 		}
 		if number != 0 {
-			return "", fmt.Errorf("transaction %s has multiple postings to %s; use %s in journal history to select the specific debit", id, account, b.Config.Shortcuts.label(listAmortize))
+			return "", fmt.Errorf("transaction %s has multiple postings to %s; use %s in journal history to select the specific debit", id, account, b.Config.Shortcuts.label(amortizeKey))
 		}
 		number = i + 1
 	}

@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -120,7 +122,7 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	}
 	checkRow("work\tuncommitted + 1 commit\tno\tunknown")
 	r.github = nil
-	checkRow("work\tuncommitted + 1 commit\tno\tnot checked")
+	checkRow("work\tuncommitted\tunknown\tnot checked")
 }
 
 func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
@@ -145,7 +147,7 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 		t.Fatalf("checkout drift presented as work to commit: %s", out.String())
 	}
 	inner.base = inner.head
-	inner.overview(&out, "watertown", distance{}, inner.review())
+	inner.overview(&out, "watertown", &distance{}, inner.review())
 	if got := out.String(); got != "watertown\tmain\tnone\tno\t-\n" {
 		t.Fatalf("nested drift should not flag parent changes: %q", got)
 	}
@@ -159,14 +161,64 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 
 func TestDefaultReportOnlyShowsTable(t *testing.T) {
 	r := &repo{dir: "/workspace/project", current: true, branch: "topic", head: "same", base: "same", untracked: []string{"new-file"}}
-	report, err := formatReport([]*repo{r}, "", true)
+	report, err := formatReport([]*repo{r}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(report, "\n"), "\n")
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "Repository Branch Changes Behind origin/main PR" ||
-		strings.Join(strings.Fields(lines[1]), " ") != "project (here) topic uncommitted no not checked" {
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "Repository Branch Changes Behind main PR" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "project (here) topic uncommitted unknown not checked" {
 		t.Fatalf("expected only the table header and one repository: %q", report)
+	}
+}
+
+func TestStatusUsesCurrentMain(t *testing.T) {
+	dir, commit := commits(t)
+	cached := commit("", "old main")
+	head := commit(cached, "published work")
+	main := commit(head, "latest main")
+	r := &repo{dir: dir, branch: "topic", head: head, base: cached, github: &remote{main: main}}
+	out, err := formatReport([]*repo{r}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "topic none 1 commit none"; !strings.HasSuffix(strings.Join(strings.Fields(out), " "), want) {
+		t.Errorf("wanted %q, got %s", want, out)
+	}
+}
+
+func TestStatusWhenCurrentMainIsNotFetched(t *testing.T) {
+	dir, commit := commits(t)
+	head := commit("", "old main")
+	main := strings.Repeat("a", len(head))
+	bin := t.TempDir()
+	path := "repos/a/project/compare/" + main + "..." + head + "?per_page=1"
+	gh := "#!/bin/sh\n[ \"$4\" = '" + path + "' ] || exit 1\n" +
+		"printf '%s\\n' '{\"ahead_by\":0,\"behind_by\":2}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := &repo{dir: dir, origin: "git@github.com:a/project.git", branch: "topic",
+		head: head, base: head, github: &remote{main: main}}
+	out, err := formatReport([]*repo{r}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(strings.Join(strings.Fields(out), " "), "topic none 2 commits none") {
+		t.Fatalf("wanted GitHub's live status, got %s", out)
+	}
+	// GitHub has only the pushed tip; the unpushed commit is counted locally.
+	r.github.topic = head
+	r.head = commit(head, "unpushed")
+	out, err = formatReport([]*repo{r}, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"topic 1 commit 2 commits none", "vs main: 1 ahead, 2 behind"} {
+		if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
 	}
 }
 
@@ -178,6 +230,9 @@ func TestBriefReportKeepsWorkAndLookupFailures(t *testing.T) {
 	var table, work, details strings.Builder
 	if err := r.report(&table, &work, nil); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasSuffix(table.String(), "uncommitted\tunknown\tunknown\n") {
+		t.Fatalf("cached main must not count as live status: %s", table.String())
 	}
 	if !strings.Contains(work.String(), "Uncommitted changes: README.md") ||
 		!strings.Contains(work.String(), "offline") || strings.Contains(work.String(), "Modified:") {

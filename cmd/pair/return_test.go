@@ -74,3 +74,47 @@ func TestMainRequiresConfirmationAndUnchangedPlan(t *testing.T) {
 		t.Fatalf("diverged main must be preserved: %+v, %v", next, err)
 	}
 }
+
+func TestMainRestoresDetachedSubmoduleAtParentPin(t *testing.T) {
+	parent, _ := commits(t)
+	source, commit := commits(t)
+	base := commit("", "original")
+	tip := commit(base, "current main")
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := git(dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	run(source, "update-ref", "refs/heads/main", tip)
+	run(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "sprintr")
+	run(parent, "-c", "user.name=Pair", "-c", "user.email=pair@example.org", "commit", "-m", "Record Sprintr pin")
+	dir := filepath.Join(parent, "sprintr")
+	run(dir, "update-ref", "--no-deref", "HEAD", base)
+	run(dir, "update-ref", "refs/heads/main", base)
+	step, err := planMain(dir)
+	if err != nil || !strings.Contains(step.action, "Switch to main. Fast-forward main") {
+		t.Fatalf("expected detached recovery: %+v, %v", step, err)
+	}
+
+	run(parent, "update-index", "--cacheinfo", "160000", base, "sprintr")
+	if err := step.apply(); err == nil {
+		t.Fatal("ignored staged pin change since preview")
+	}
+	run(parent, "update-index", "--cacheinfo", "160000", tip, "sprintr")
+	private := run(dir, "-c", "user.name=Pair", "-c", "user.email=pair@example.org",
+		"commit-tree", tip+"^{tree}", "-p", base, "-m", "Detached work")
+	run(dir, "update-ref", "--no-deref", "HEAD", private)
+	if next, err := planMain(dir); err != nil || next.action != "" || !strings.Contains(next.reason, "commits outside origin/main") {
+		t.Fatalf("detached work must be preserved: %+v, %v", next, err)
+	}
+	run(dir, "update-ref", "--no-deref", "HEAD", base)
+	if err := confirmMain([]mainStep{step}, strings.NewReader("yes\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.checkCheckout("main", tip); err != nil {
+		t.Fatal(err)
+	}
+}

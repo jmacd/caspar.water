@@ -108,7 +108,7 @@ func (ui *terminal) journalEntryList(selectedID string) {
 	} else if len(ui.books.Config.BankAccounts) > 1 {
 		footer += "\n Bank balances are tracked independently for each configured account"
 	}
-	show := func() { ui.screen("Review / revise journal", body, footer, listAmortize) }
+	show := func() { ui.screen("Review / revise journal", body, footer, amortizeKey) }
 	search.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEscape {
 			search.SetText("")
@@ -144,7 +144,7 @@ func (ui *terminal) journalEntryList(selectedID string) {
 			return nil
 		}
 		if event.Rune() == '/' {
-			ui.formScreen("Review / revise journal", body, "Enter Results | Esc Clear search")
+			ui.screen("Review / revise journal", body, "Enter Results | Esc Clear search")
 			ui.app.SetFocus(search)
 			return nil
 		}

@@ -8,7 +8,6 @@ For the Git spelling, put the same executable on `PATH` as `git-pair`.
 pair                   # branch table only
 pair whereami          # add the checkout path and short work summaries
 pair status            # add file, commit, PR and submodule details
-pair whereami --local  # no network
 git pair whereami      # when installed as git-pair
 pair main --dry-run    # refresh origin/main and preview the return
 pair main              # preview, then ask before changing checkouts
@@ -31,6 +30,9 @@ or type `y` to apply the listed changes.
   `main` only when GitHub confirms that its exact tip was merged into
   `main` and the fetched history includes the merge commit. This works
   for squash merges even when the remote topic branch was deleted.
+- A detached development submodule can return to `main` if the fetched tip
+  matches the parent's unchanged pin and contains the detached commit.
+  The local `main` must also be able to fast-forward to that tip.
 - Local edits, untracked files, staged pins, conflicts, a pending Git
   operation or work after the PR keep that repository in place. A local
   `main` with separate commits or in another worktree stays untouched.
@@ -47,28 +49,31 @@ on errors. Changes across repositories are not atomic. If it stops, use
 The table and short notes come from Git status, commit history and GitHub
 metadata. Git reports wholly untracked directories as a single path.
 
-- **Changes** shows file edits, staged pins and commits ahead of `origin/main`.
+- **Changes** shows file edits, staged pins and commits ahead of `main`.
   For a merged PR, it counts only commits since the reviewed tip. An
   advanced child checkout alone does not count as work in the parent.
-- **Behind origin/main** counts commits missing from this checkout. `no`
-  means the branch includes the local `origin/main`, even if it is ahead.
-  `GitHub differs` means the local comparison may be stale.
+- **Behind main** counts commits on GitHub's `main` missing from this
+  checkout. `no` means the checkout includes the current `main`; `unknown`
+  means GitHub could not be reached, and `pair whereami` says why.
 - **PR** shows the matching review, including merged PRs. `none` means
   no matching PR was found, `-` marks main or a detached checkout, and
   `not checked` or `unknown` means there is no reliable GitHub verdict.
 
 ## Details (`pair status`)
 
-- **Branch history** counts commits relative to the local `origin/main`.
-  **Branch changes** summarizes paths changed since the common ancestor
-  and shows up to three recent commits. A squash can leave commits ahead
-  even though their contents are already on main.
+- **Branch history** counts commits ahead of and behind `main`, as in the
+  table. **Branch changes** summarizes paths changed since the common
+  ancestor and shows up to three recent commits, using the most recent
+  `main` this clone has. A squash can leave commits ahead even though
+  their contents are already on main.
 - **GitHub** uses `gh` to check live `main`, the branch of the same name
   on `origin`, and up to five recent PRs with that head name. A merged
   PR's original tip separates reviewed work from subsequent commits.
   A missing remote branch can also mean it was deleted after merging.
-  If GitHub is unavailable the report says so and uses local refs.
-- **Pin** means the commit the parent recorded. A checkout ahead of the
+  If the live status is unavailable, `pair status` explains why and
+  still includes local history.
+- **Pin** means the commit the parent recorded; `(main: …)` shows the
+  pin on `main` when it differs. A checkout ahead of the
   pin is normal during development. A staged pin changes what the next
   parent commit would record. If the pin matches but Git shows a modified
   submodule, look one level deeper for file edits or another changed pin.
