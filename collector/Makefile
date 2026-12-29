@@ -24,5 +24,5 @@ collector.bbb: build
 
 build:
 	@mkdir -p ./build
-	go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
+	go install go.opentelemetry.io/collector/cmd/builder@v0.167.0
 	${HOME}/go/bin/builder --config build.yaml --skip-compilation
