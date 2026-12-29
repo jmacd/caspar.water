@@ -187,7 +187,10 @@ remain locked. A missing monthly charge has no existing entry to open.
 
 Use **F7 Receipts** on a transaction. Type part of a filename or directory,
 move with the arrow keys and press **Enter** to toggle a file. Select
-several if necessary. **F3** switches between all files and unused files
+several if necessary. Bank
+statements are left out: Wat skips each PDF with an `-extract.json` file and
+each pending PDF in `--statement-inbox`. A statement already linked to the
+transaction stays listed. **F3** switches between all files and unused files
 plus this entry's attachments. **F2** returns the links to the form; **F2**
 on the form saves. **Esc** cancels the picker. Search the journal with
 **/** and a filename to find linked transactions.
@@ -1674,7 +1677,7 @@ not ask an LLM to invent account assignments. A deposit is not assumed to be inc
 The original PDF stays under `receipts/`. The adjacent `-extract.json`
 file holds `pdf_sha256`, the parser's `extraction`, `rows_sha256` and any
 check-payee and account suggestions. Journal receipts point to the PDF;
-F7 skips the generated JSON. Wat discovers extracted statements throughout
+F7 skips the statement PDF and its generated JSON. Wat discovers extracted statements throughout
 `receipts/` when you reopen it. Supply `--statement-inbox` on each launch
 to include unextracted PDFs from that directory.
 Keep the PDF and JSON together. Renaming the folder also changes the paths
