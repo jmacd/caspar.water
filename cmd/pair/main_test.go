@@ -81,7 +81,7 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 			{"number":12,"state":"OPEN","headRepository":{"nameWithOwner":"other/repo"}},
 			{"number":11,"state":"MERGED","baseRefName":"main","headRefOid":%q,"mergeCommit":{"oid":%q},"headRepository":{"nameWithOwner":"a/repo"}}
 		]}}}}`, squash, reviewed, squash)
-	gh, err := decodeRemote([]byte(data))
+	gh, err := decodeRemote([]byte(data), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +246,55 @@ func TestStatusUsesCurrentMain(t *testing.T) {
 	}
 	if want := "topic none 1 commit none"; !strings.HasSuffix(strings.Join(strings.Fields(out), " "), want) {
 		t.Errorf("wanted %q, got %s", want, out)
+	}
+}
+
+func TestForkReportsUpstreamAtCheckoutNotNewerTopic(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "fork main")
+	head := commit(base, "checked out")
+	topic := commit(head, "pushed elsewhere")
+	upstream := strings.Repeat("a", len(head))
+	bin := t.TempDir()
+	gh := fmt.Sprintf(`#!/bin/sh
+case "$4" in
+  graphql)
+    case "$*" in
+      *owner=contributor*)
+        echo '{"data":{"repository":{"nameWithOwner":"contributor/project","parent":{"nameWithOwner":"org/project"},"local":{"oid":"%s"},"main":{"target":{"oid":"%s"}},"topic":{"target":{"oid":"%s"}}}}}' ;;
+      *owner=org*)
+        echo '{"data":{"repository":{"nameWithOwner":"org/project","main":{"target":{"oid":"%s"}},"pullRequests":{"nodes":[
+          {"number":3,"state":"OPEN","headRepository":{"nameWithOwner":"other/project"}},
+          {"number":4,"state":"OPEN","isDraft":true,"baseRefName":"main","headRefOid":"%s","headRepository":{"nameWithOwner":"contributor/project"}}
+        ]}}}}' ;;
+      *) exit 1 ;;
+    esac ;;
+  'repos/org/project/compare/%s...%s?per_page=1')
+    echo '{"ahead_by":1,"behind_by":20}' ;;
+  *) exit 1 ;;
+esac
+`, head, base, topic, upstream, topic, upstream, head)
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := &repo{dir: dir, origin: "git@github.com:contributor/project.git", branch: "work", head: head, base: base}
+	var err error
+	r.github, err = lookup(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := formatReport([]*repo{r}, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"work 1 commit 20 commits draft org/project#4", "1 behind vs remote branch", "Comparing with org/project main"} {
+		if !strings.Contains(strings.Join(strings.Fields(report), " "), want) {
+			t.Errorf("missing %q in %s", want, report)
+		}
+	}
+	if reason, err := r.topicReason(r.review()); err != nil || !strings.Contains(reason, "org/project#4 is still open") {
+		t.Fatalf("fork PR must hold the branch: %s, %v", reason, err)
 	}
 }
 

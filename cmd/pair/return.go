@@ -246,12 +246,16 @@ func (r *repo) detachedReason() (string, error) {
 }
 
 func (r *repo) topicReason(pr review) (string, error) {
-	if r.github.main != r.base {
+	originMain := r.github.main
+	if r.github.upstream != "" {
+		originMain = r.github.forkMain
+	}
+	if originMain != r.base {
 		return "GitHub main differs from the fetched tip.", nil
 	}
 	for _, pr := range r.github.prs {
 		if pr.State == "OPEN" {
-			return fmt.Sprintf("PR #%d is still open.", pr.Number), nil
+			return fmt.Sprintf("PR %s is still open.", pr.ref()), nil
 		}
 	}
 	if pr.mergedHead == "" {

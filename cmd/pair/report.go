@@ -163,6 +163,9 @@ func (r *repo) report(table io.Writer, work, details *strings.Builder) error {
 		return nil
 	}
 	r.summarize(work)
+	if r.github != nil && r.github.upstream != "" {
+		fmt.Fprintf(work, "  %s: Comparing with %s main; pair main uses origin/main.\n", r.name(), r.github.upstream)
+	}
 	if r.lookupErr != nil {
 		fmt.Fprintf(work, "  %s: GitHub unknown: %s\n", r.name(), printable(r.lookupErr.Error()))
 	}
@@ -219,7 +222,11 @@ func (r *repo) details(out *strings.Builder, name string, pr review, publication
 	}
 	base, current := tip, tip != ""
 	if !current {
-		base = r.base
+		if r.github != nil && r.github.upstream != "" {
+			fmt.Fprintln(out, "  Upstream main is unavailable locally; omitting local comparison with main.")
+		} else {
+			base = r.base
+		}
 	}
 	historyLabel := "Branch changes"
 	if r.branch != "(detached)" && r.branch != "main" {

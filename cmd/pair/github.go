@@ -14,9 +14,11 @@ import (
 
 var githubURL = regexp.MustCompile(`^(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$`)
 
-const query = `query($owner:String!, $name:String!, $branch:String!, $ref:String!, $after:String) {
+const query = `query($owner:String!, $name:String!, $branch:String!, $ref:String!, $head:String!, $after:String) {
   repository(owner:$owner, name:$name) {
     nameWithOwner
+    parent { nameWithOwner }
+    local:object(expression:$head) { oid }
     main:ref(qualifiedName:"refs/heads/main") {
       target { oid ... on Commit {
         submodules(first:100, after:$after) {
@@ -40,13 +42,19 @@ type pullRequest struct {
 	BaseRefName    string
 	MergeCommit    struct{ OID string }
 	HeadRepository struct{ NameWithOwner string }
+	upstream       string
+}
+
+func (pr pullRequest) ref() string {
+	return fmt.Sprintf("%s#%d", pr.upstream, pr.Number)
 }
 
 type remote struct {
-	main, topic string
-	pins        map[string]string
-	prs         []pullRequest
-	next        string
+	main, topic, knownHead string
+	upstream, forkMain     string
+	pins                   map[string]string
+	prs                    []pullRequest
+	next                   string
 }
 
 type githubRef struct {
@@ -69,8 +77,27 @@ func lookup(r *repo) (*remote, error) {
 	if parts == nil {
 		return nil, errors.New("no supported github.com origin")
 	}
+	slug := parts[1] + "/" + strings.TrimSuffix(parts[2], ".git")
+	origin, err := lookupRepo(r, slug, "")
+	if err != nil || origin.upstream == "" {
+		return origin, err
+	}
+	upstream, err := lookupRepo(r, origin.upstream, slug)
+	if err != nil {
+		return nil, fmt.Errorf("upstream %s: %w", origin.upstream, err)
+	}
+	// The fork owns the topic and the fetch target. The upstream project
+	// owns the comparison history and the pins shown by status.
+	origin.forkMain, origin.main = origin.main, upstream.main
+	origin.pins = upstream.pins
+	origin.prs = append(upstream.prs, origin.prs...)
+	return origin, nil
+}
+
+func lookupRepo(r *repo, slug, headRepo string) (*remote, error) {
+	owner, name, _ := strings.Cut(slug, "/")
 	base := []string{"graphql",
-		"-f", "query=" + query, "-f", "owner=" + parts[1], "-f", "name=" + strings.TrimSuffix(parts[2], ".git"),
+		"-f", "query=" + query, "-f", "owner=" + owner, "-f", "name=" + name, "-f", "head=" + r.head,
 		"-f", "branch=" + r.branch, "-f", "ref=refs/heads/" + r.branch}
 	var result *remote
 	for {
@@ -82,7 +109,7 @@ func lookup(r *repo) (*remote, error) {
 		if err != nil {
 			return nil, err
 		}
-		page, err := decodeRemote(data)
+		page, err := decodeRemote(data, headRepo)
 		if err != nil {
 			return nil, err
 		}
@@ -123,21 +150,28 @@ func githubAPI(args ...string) ([]byte, error) {
 	return data, nil
 }
 
-// GitHub can only compare commits it has. Unpushed commits cannot be on
-// GitHub's main, so compare from the newest commit GitHub has, the pushed
-// branch tip or else where the branch left main, and add the rest locally.
+// Prefer the checkout itself, even if the remote branch has advanced.
+// For unpublished work, only add commits beyond a known ancestor.
 func (r *repo) compareOnGitHub() (*distance, error) {
 	parts := githubURL.FindStringSubmatch(r.origin)
 	if parts == nil {
 		return nil, errors.New("no supported github.com origin")
 	}
-	anchor := r.github.topic
-	if anchor != "" {
+	slug := parts[1] + "/" + strings.TrimSuffix(parts[2], ".git")
+	if r.github.upstream != "" {
+		slug = r.github.upstream
+	}
+	anchor := r.github.knownHead
+	if anchor == "" && r.github.topic != "" {
+		anchor = r.github.topic
 		if d, err := compare(r.dir, anchor, r.head); err != nil || d.ahead != 0 {
 			anchor = ""
 		}
 	}
 	if anchor == "" {
+		if r.github.upstream != "" {
+			return nil, errors.New("no published ancestor to compare with upstream main")
+		}
 		if r.base == "" {
 			return nil, errors.New("no fetched main to compare from")
 		}
@@ -150,8 +184,7 @@ func (r *repo) compareOnGitHub() (*distance, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := fmt.Sprintf("repos/%s/%s/compare/%s...%s?per_page=1",
-		parts[1], strings.TrimSuffix(parts[2], ".git"), r.github.main, anchor)
+	path := fmt.Sprintf("repos/%s/compare/%s...%s?per_page=1", slug, r.github.main, anchor)
 	data, err := githubAPI(path)
 	if err != nil {
 		return nil, err
@@ -169,11 +202,13 @@ func (r *repo) compareOnGitHub() (*distance, error) {
 	return &distance{ahead: *result.Ahead + local.ahead, behind: *result.Behind}, nil
 }
 
-func decodeRemote(data []byte) (*remote, error) {
+func decodeRemote(data []byte, headRepo string) (*remote, error) {
 	var result struct {
 		Data struct {
 			Repository struct {
 				NameWithOwner string
+				Parent        struct{ NameWithOwner string }
+				Local         struct{ OID string }
 				Main, Topic   githubRef
 				PullRequests  struct{ Nodes []pullRequest }
 			}
@@ -190,7 +225,10 @@ func decodeRemote(data []byte) (*remote, error) {
 	if gh.Main.Target.OID == "" {
 		return nil, errors.New("could not read GitHub main")
 	}
-	state := &remote{main: gh.Main.Target.OID, topic: gh.Topic.Target.OID, pins: make(map[string]string)}
+	state := &remote{
+		main: gh.Main.Target.OID, topic: gh.Topic.Target.OID, knownHead: gh.Local.OID,
+		upstream: gh.Parent.NameWithOwner, pins: make(map[string]string),
+	}
 	modules := gh.Main.Target.Submodules
 	for _, entry := range modules.Nodes {
 		state.pins[entry.Path] = entry.SubprojectCommitOID
@@ -201,8 +239,15 @@ func decodeRemote(data []byte) (*remote, error) {
 			return nil, errors.New("missing GitHub submodule cursor")
 		}
 	}
+	var upstream string
+	if headRepo == "" {
+		headRepo = gh.NameWithOwner
+	} else {
+		upstream = gh.NameWithOwner
+	}
 	for _, pr := range gh.PullRequests.Nodes {
-		if strings.EqualFold(pr.HeadRepository.NameWithOwner, gh.NameWithOwner) {
+		if strings.EqualFold(pr.HeadRepository.NameWithOwner, headRepo) {
+			pr.upstream = upstream
 			state.prs = append(state.prs, pr)
 		}
 	}
@@ -230,14 +275,16 @@ func (r *repo) review() review {
 		return review{status: "not checked"}
 	}
 	for _, pr := range r.github.prs {
-		name := fmt.Sprintf("PR #%d", pr.Number)
 		if pr.State == "OPEN" {
 			state := "open"
 			if pr.IsDraft {
 				state = "draft"
 			}
-			return review{status: fmt.Sprintf("%s #%d", state, pr.Number), detail: name + " " + state + " to " + pr.BaseRefName}
+			return review{status: state + " " + pr.ref(), detail: "PR " + pr.ref() + " " + state + " to " + pr.BaseRefName}
 		}
+	}
+	for _, pr := range r.github.prs {
+		name := "PR " + pr.ref()
 		if pr.HeadRefOID == "" || r.head == "" {
 			continue
 		}
@@ -245,7 +292,7 @@ func (r *repo) review() review {
 			d, err := compare(r.dir, r.head, pr.HeadRefOID)
 			if err == nil && d.behind == 0 {
 				result := review{
-					status:      fmt.Sprintf("merged #%d", pr.Number),
+					status:      "merged " + pr.ref(),
 					detail:      name + " merged; no commits since the reviewed tip",
 					mergedHead:  pr.HeadRefOID,
 					mergeCommit: pr.MergeCommit.OID,
@@ -259,7 +306,7 @@ func (r *repo) review() review {
 		}
 		if pr.HeadRefOID == r.head {
 			state := strings.ToLower(pr.State)
-			return review{status: fmt.Sprintf("%s #%d", state, pr.Number), detail: fmt.Sprintf("%s %s (base %s)", name, state, pr.BaseRefName)}
+			return review{status: state + " " + pr.ref(), detail: fmt.Sprintf("%s %s (base %s)", name, state, pr.BaseRefName)}
 		}
 	}
 	if len(r.github.prs) > 0 {

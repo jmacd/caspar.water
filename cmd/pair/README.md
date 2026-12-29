@@ -46,6 +46,9 @@ or type `y` to apply the listed changes.
   leaves the child alone. Only a separately previewed step can advance
   the child. The command never initializes submodules, deletes the old
   branch, stashes or rebases.
+- For a fork, `pair main` still fetches and fast-forwards against `origin/main`.
+  An open PR to the upstream project keeps the branch in place. A merged PR
+  must have reached the fork's `main` before it permits a return.
 
 The command rechecks each proposed change before applying it and stops
 on errors. Changes across repositories are not atomic. If it stops, use
@@ -66,7 +69,10 @@ metadata. Git reports wholly untracked directories as a single path.
   the parent.
 - **Behind main** counts commits on GitHub's `main` missing from this
   checkout. `no` means the checkout includes the current `main`; `unknown`
-  means GitHub could not be reached, and `pair whereami` says why.
+  means the comparison was unavailable, and `pair whereami` says why.
+  For forks, both commit counts use the upstream project's `main`. The
+  comparison uses the local checkout even if another machine has pushed
+  more commits to the topic.
 - **PR** shows the matching review, including merged PRs. `none` means
   no matching PR was found, `-` marks main or a detached checkout, and
   `not checked` or `unknown` means there is no reliable GitHub verdict.
@@ -79,7 +85,9 @@ metadata. Git reports wholly untracked directories as a single path.
   using the most recent `main` this clone has. A squash can leave commits
   ahead even though their contents are already on main.
 - **GitHub** uses `gh` to check live `main`, the branch of the same name
-  on `origin`, and up to five recent PRs with that head name. A merged
+  on `origin`, and up to five recent PRs with that head name per repository.
+  For a fork, `pair` also checks its parent for PRs from that fork and
+  includes the upstream repository name in the PR column. A merged
   PR's original tip separates reviewed work from subsequent commits.
   A missing remote branch can also mean it was deleted after merging.
   If the live status is unavailable, `pair status` explains why and
