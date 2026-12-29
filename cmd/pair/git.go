@@ -14,7 +14,7 @@ import (
 
 type repo struct {
 	dir, origin, head, branch, upstream, tracking string
-	base, merge, relative                         string
+	base, merge, relative, parentPin              string
 	links                                         map[string]*pin
 	staged, unstaged, untracked, conflicts        []string
 	current                                       bool
@@ -35,6 +35,10 @@ func (p *pin) conflicted() bool {
 
 func (p *pin) staged() bool {
 	return !p.conflicted() && p.stage[0] != p.head
+}
+
+func (p *pin) unchanged() bool {
+	return p != nil && p.head != "" && !p.conflicted() && !p.staged()
 }
 
 func (r *repo) link(name string) *pin {

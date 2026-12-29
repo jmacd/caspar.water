@@ -162,6 +162,35 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 	}
 }
 
+func TestPinnedHistoryIsNotWorkToCommit(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "base")
+	tip := commit(base, "main")
+	head := commit(commit(base, "first"), "pinned")
+	r := &repo{dir: dir, relative: "tools/child", branch: "(detached)", head: head,
+		parentPin: head, base: tip, github: &remote{main: tip}}
+	check := func(want string) {
+		t.Helper()
+		report, err := formatReport([]*repo{r}, "status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(report), " "), "tools/child "+want+" 1 commit -") ||
+			!strings.Contains(report, "vs main: 2 ahead, 1 behind") {
+			t.Fatalf("expected %q with full history in details:\n%s", want, report)
+		}
+	}
+	check("(pinned) none")
+	r.untracked = []string{"notes.txt"}
+	check("(pinned) uncommitted")
+	r.untracked = nil
+	r.parentPin = base
+	check("(detached) 2 commits")
+	r.parentPin = head
+	r.branch = "main"
+	check("main 2 commits")
+}
+
 func TestPinStatusDistinguishesSquashFromChangedFiles(t *testing.T) {
 	dir, commit := commits(t)
 	base := commit("", "base")

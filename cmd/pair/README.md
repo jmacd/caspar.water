@@ -56,6 +56,10 @@ on errors. Changes across repositories are not atomic. If it stops, use
 The table and short notes come from Git status, commit history and GitHub
 metadata. Git reports wholly untracked directories as a single path.
 
+- **(pinned)** marks a detached submodule at the exact commit recorded by
+  its parent, with no staged or conflicting pin change. Its pinned history
+  is not work to commit. Local edits still appear under **Changes** and
+  **Behind main** still shows how far upstream has advanced.
 - **Changes** shows file edits, staged pins and commits ahead of `main`.
   For a merged PR, it counts only commits since the reviewed tip. An
   unstaged submodule checkout difference alone does not count as work in
@@ -69,11 +73,11 @@ metadata. Git reports wholly untracked directories as a single path.
 
 ## Details (`pair status`)
 
-- **Branch history** counts commits ahead of and behind `main`, as in the
-  table. **Branch changes** summarizes paths changed since the common
-  ancestor and shows up to three recent commits, using the most recent
-  `main` this clone has. A squash can leave commits ahead even though
-  their contents are already on main.
+- **Branch history** counts commits ahead of and behind `main`, including
+  the full history of pinned checkouts. **Branch changes** summarizes paths
+  changed since the common ancestor and shows up to three recent commits,
+  using the most recent `main` this clone has. A squash can leave commits
+  ahead even though their contents are already on main.
 - **GitHub** uses `gh` to check live `main`, the branch of the same name
   on `origin`, and up to five recent PRs with that head name. A merged
   PR's original tip separates reviewed work from subsequent commits.

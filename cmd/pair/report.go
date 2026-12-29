@@ -75,6 +75,11 @@ func (r *repo) summarize(out *strings.Builder) {
 }
 
 func (r *repo) overview(out io.Writer, name string, main *distance, pr review) {
+	branch := r.branch
+	pinned := branch == "(detached)" && r.head != "" && r.head == r.parentPin
+	if pinned {
+		branch = "(pinned)"
+	}
 	var changes []string
 	staged, conflict := r.pinChanges()
 	switch {
@@ -94,11 +99,11 @@ func (r *repo) overview(out io.Writer, name string, main *distance, pr review) {
 		if pr.later > 0 {
 			changes = append(changes, fmt.Sprintf("%d %s since PR", pr.later, plural(pr.later, "commit")))
 		}
-	} else if main != nil && main.ahead > 0 {
+	} else if !pinned && main != nil && main.ahead > 0 {
 		changes = append(changes, fmt.Sprintf("%d %s", main.ahead, plural(main.ahead, "commit")))
 	}
 	if len(changes) == 0 {
-		if main == nil && pr.mergedHead == "" {
+		if main == nil && pr.mergedHead == "" && !pinned {
 			changes = append(changes, "no file edits")
 		} else {
 			changes = append(changes, "none")
@@ -110,7 +115,7 @@ func (r *repo) overview(out io.Writer, name string, main *distance, pr review) {
 	} else if main.behind > 0 {
 		behind = fmt.Sprintf("%d %s", main.behind, plural(main.behind, "commit"))
 	}
-	fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", name, r.branch, strings.Join(changes, " + "), behind, pr.status)
+	fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", name, branch, strings.Join(changes, " + "), behind, pr.status)
 }
 
 // mainTip returns GitHub's main when this clone has fetched it, or empty.

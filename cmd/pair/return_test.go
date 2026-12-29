@@ -68,6 +68,9 @@ func TestDiscoverFromNestedCheckoutWithSiblings(t *testing.T) {
 			t.Errorf("missing %q in %s", want, report)
 		}
 	}
+	if !strings.Contains(strings.Join(strings.Fields(report), " "), "library/tools/child (here) (pinned) none") {
+		t.Fatalf("nested checkout not recognized as pinned:\n%s", report)
+	}
 }
 
 func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {

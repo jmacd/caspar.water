@@ -229,7 +229,7 @@ func (r *repo) detachedReason() (string, error) {
 		return "", err
 	}
 	pin := p.links[path]
-	if pin == nil || pin.conflicted() || pin.staged() {
+	if !pin.unchanged() {
 		return "The parent submodule pin is unavailable or has uncommitted changes.", nil
 	}
 	if pin.head != r.base {

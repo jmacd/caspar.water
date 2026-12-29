@@ -169,6 +169,9 @@ func discover(start string) ([]*repo, error) {
 			if err != nil {
 				return nil, err
 			}
+			if p.unchanged() {
+				p.checkout.parentPin = p.head
+			}
 		}
 		return r, nil
 	}
