@@ -1,0 +1,10 @@
+# Desired Debian versions. Leave version empty until a station adopts a release.
+pumphouse:
+  architecture: armhf
+  version: ""
+septicstation:
+  architecture: arm64
+  version: ""
+watershop:
+  architecture: arm64
+  version: ""

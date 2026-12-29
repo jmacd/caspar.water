@@ -1,6 +1,6 @@
 # 0101 - Package the collectors and separate staging from public deployment
 
-**Proposed** · First record: 2026-12-24 (UTC)
+**Partial** · First record: 2026-12-24 (UTC)
 
 Can we deploy a change to `run.sh` on staging, watch a scheduled production
 run use the previous script, then promote exactly what we tried? Can we
@@ -40,8 +40,28 @@ records the public monitoring rollout and the separate staging trial.
 This effort belongs in Caspar Water, which owns the station builds,
 Terraform, scripts and units.
 
-Record package publication, the first isolated staging run, public promotion
-and rollback evidence here as they happen. The cutover established live
-data flow; those deployment changes remain proposed.
+**2026-12-29 UTC — Watermon packaging.** The
+[Actions workflow](../../../.github/workflows/watermon.yml) builds the
+[Debian packages](../../../README.operations.md#watermon-debian-packages)
+from the Sparkplug pin in `52ca790` and Collector upgrade in `8b8686b`, or
+their successors. One OCI manifest groups the three architectures and
+their build records. Publication requires a successful `main` build.
+OTel dependency updates remain manual. The Septic host reports `arm64`
+Debian and currently runs an ARMv7 executable.
+
+[Branch run 2](https://github.com/jmacd/caspar.water/actions/runs/52448865993)
+qualified all three packages at `1d8aafd`, including interrupted queue
+recovery and routing to separate archives on amd64.
+
+**2026-12-29 UTC — [Read-only inventory](../../../README.operations.md#collector-inventory).**
+`deploy` reported three standalone collectors running 0.166.0. The station
+versions remain unpinned. `deploy doctor` distinguished the collector-only
+Watershop state from a full deployment and identified missing local Azure
+and email state. Cloud state and Linode read access were present.
+
+The first publication, package upgrade and rollback rehearsal, `edgemon`
+packaging, station adoption and write operations remain open. The existing
+Terraform roots still use local binaries. Record isolated staging and public
+promotion separately.
 
 Previous: [0100 Wat accrual accounting](../0100-wat-accrual-accounting/README.md) · [Planning history](../README.md#december-2026) · Next: none yet

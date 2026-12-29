@@ -9,7 +9,7 @@ and [operations](../../README.operations.md).
 | No. | First record (UTC) | Effort | Outcome |
 |---|---|---|---|
 | 0100 | 2026-12-23 | [Wat: accrual accounting and an annotated Class D report](0100-wat-accrual-accounting/README.md) · [Statement workflow and receipt paths](0100-wat-accrual-accounting/execution.md#working-through-a-statement) | Partial |
-| 0101 | 2026-12-24 | [Package the collectors and separate staging from public deployment](0101-deployment/README.md) | Proposed |
+| 0101 | 2026-12-24 | [Package the collectors and separate staging from public deployment](0101-deployment/README.md) | Partial |
 
 ## Adding to the history
 
