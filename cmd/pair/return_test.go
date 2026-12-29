@@ -73,11 +73,12 @@ func TestDiscoverFromNestedCheckoutWithSiblings(t *testing.T) {
 	}
 }
 
-func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {
-	parent, _ := commits(t)
+func incomingPin(t *testing.T) (parent, child, old, tip string) {
+	t.Helper()
+	parent, _ = commits(t)
 	source, commit := commits(t)
-	old := commit("", "old")
-	tip := commit(old, "new")
+	old = commit("", "old")
+	tip = commit(old, "new")
 	fixtureGit(t, source, "update-ref", "refs/heads/main", tip)
 	const path = "opentelemetry-mqtt-sparkplug"
 	fixtureGit(t, parent, "submodule", "add", source, path)
@@ -92,6 +93,11 @@ func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {
 	}
 	// Switching back to the old main resets the index but leaves the child at tip.
 	fixtureGit(t, parent, "read-tree", "HEAD")
+	return parent, filepath.Join(parent, path), old, tip
+}
+
+func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {
+	parent, child, _, tip := incomingPin(t)
 	step, err := planMain(parent)
 	if err != nil || !strings.Contains(step.action, "Fast-forward") {
 		t.Fatalf("checkout drift blocked main: %+v, %v", step, err)
@@ -99,8 +105,34 @@ func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {
 	if err := step.apply(); err != nil {
 		t.Fatal(err)
 	}
-	if got := fixtureGit(t, filepath.Join(parent, path), "rev-parse", "HEAD"); got != tip {
+	if got := fixtureGit(t, child, "rev-parse", "HEAD"); got != tip {
 		t.Fatalf("changed the child checkout to %s", got)
+	}
+}
+
+func TestMainPlansDetachedChildWithParentButRechecksActualPin(t *testing.T) {
+	parent, child, old, tip := incomingPin(t)
+	fixtureGit(t, child, "update-ref", "--no-deref", "HEAD", old)
+	fixtureGit(t, child, "update-ref", "refs/heads/main", old)
+	if step, err := planMain(child); err != nil || step.action != "" || !strings.Contains(step.reason, "parent pins") {
+		t.Fatalf("without a parent update the old pin must hold: %+v, %v", step, err)
+	}
+	outer, err := planMain(parent)
+	if err != nil || outer.action == "" {
+		t.Fatalf("expected a parent fast-forward: %+v, %v", outer, err)
+	}
+	inner, err := previewMain(child, map[string]mainStep{parent: outer})
+	if err != nil || !strings.Contains(inner.action, "Switch to main. Fast-forward main") {
+		t.Fatalf("missing child update from preview: %+v, %v", inner, err)
+	}
+	if err := inner.apply(); err == nil {
+		t.Fatal("child accepted a projected pin before the parent advanced")
+	}
+	if err := confirmMain([]mainStep{outer, inner}, strings.NewReader("y\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.checkCheckout("main", tip); err != nil {
+		t.Fatal(err)
 	}
 }
 

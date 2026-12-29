@@ -37,6 +37,9 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 	fmt.Fprintln(out, printable(repos[0].dir))
 	fmt.Fprintln(out, "Fetching origin/main separately in each repository...")
 	var steps []mainStep
+	// Discovery visits parents first. Only steps offered in this preview
+	// can change which pin a detached child will see.
+	planned := make(map[string]mainStep)
 	for _, r := range repos {
 		if r.origin == "" {
 			fmt.Fprintf(out, "  %s: No origin configured. Leave unchanged.\n", r.name())
@@ -50,7 +53,7 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", r.name(), err)
 		}
-		step, err := planMain(r.dir)
+		step, err := previewMain(r.dir, planned)
 		if err != nil {
 			return fmt.Errorf("%s: %w", r.name(), err)
 		}
@@ -65,6 +68,7 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 		}
 		fmt.Fprintln(out, step.action)
 		steps = append(steps, step)
+		planned[r.dir] = step
 	}
 	if *dry || len(steps) == 0 {
 		return nil
@@ -126,6 +130,10 @@ func (r *repo) holdReason() (string, error) {
 }
 
 func planMain(dir string) (mainStep, error) {
+	return previewMain(dir, nil)
+}
+
+func previewMain(dir string, planned map[string]mainStep) (mainStep, error) {
 	r, err := inspect(dir)
 	if err != nil {
 		return mainStep{}, err
@@ -137,7 +145,7 @@ func planMain(dir string) (mainStep, error) {
 	switch r.branch {
 	case "main":
 	case "(detached)":
-		if s.reason, err = r.detachedReason(); err != nil || s.reason != "" {
+		if s.reason, err = r.detachedReason(planned); err != nil || s.reason != "" {
 			return s, err
 		}
 	default:
@@ -210,13 +218,13 @@ func planMain(dir string) (mainStep, error) {
 	}
 	for _, name := range r.linkPaths() {
 		if p := r.links[name]; p.head != p.main {
-			s.action += fmt.Sprintf(" Main records %s at %s; no recursive update.", printable(name), short(p.main))
+			s.action += fmt.Sprintf(" Main will pin %s at %s.", printable(name), short(p.main))
 		}
 	}
 	return s, nil
 }
 
-func (r *repo) detachedReason() (string, error) {
+func (r *repo) detachedReason(planned map[string]mainStep) (string, error) {
 	parent, path, err := superproject(r.dir)
 	if err != nil {
 		return "", err
@@ -232,8 +240,15 @@ func (r *repo) detachedReason() (string, error) {
 	if !pin.unchanged() {
 		return "The parent submodule pin is unavailable or has uncommitted changes.", nil
 	}
-	if pin.head != r.base {
-		return fmt.Sprintf("The parent pins %s, but origin/main is %s.", short(pin.head), short(r.base)), nil
+	required, source := pin.head, "The parent pins"
+	if step, ok := planned[parent]; ok {
+		if p.head != step.head || p.branch != step.branch || p.base != step.target || p.origin != step.origin {
+			return "", errors.New("parent changed during preview")
+		}
+		required, source = pin.main, "The parent will pin"
+	}
+	if required != r.base {
+		return fmt.Sprintf("%s %s, but origin/main is %s.", source, short(required), short(r.base)), nil
 	}
 	d, err := compare(r.dir, r.head, r.base)
 	if err != nil {
@@ -291,6 +306,8 @@ func (r *repo) topicReason(pr review) (string, error) {
 }
 
 func (s mainStep) apply() error {
+	// Earlier steps have run. Recheck against the actual parent, never
+	// the projected pin used to prepare the preview.
 	now, err := planMain(s.dir)
 	if err != nil {
 		return err
@@ -333,7 +350,7 @@ func (s mainStep) checkCheckout(branch, want string) error {
 		return errors.New(reason)
 	}
 	if s.branch == "(detached)" {
-		if reason, err := r.detachedReason(); err != nil {
+		if reason, err := r.detachedReason(nil); err != nil {
 			return err
 		} else if reason != "" {
 			return errors.New(reason)

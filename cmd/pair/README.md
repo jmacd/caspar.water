@@ -35,8 +35,10 @@ or type `y` to apply the listed changes.
   exact tip was merged into `main` and the fetched history must include
   the merge commit. This works for squash merges even when the remote
   topic branch was deleted.
-- A detached submodule can return to `main` if the fetched tip
-  matches the parent's unchanged pin and contains the detached commit.
+- A detached submodule can return to `main` if the fetched tip contains
+  the detached commit and matches the parent pin. When the preview also
+  advances the parent, it uses the incoming pin. Both steps appear in the
+  same preview. Before switching the child, `pair` rechecks the actual pin.
   The local `main` must also be able to fast-forward to that tip.
 - Local edits, untracked files, staged pins, conflicts, a pending Git
   operation or work after the PR keep that repository in place. A local
