@@ -56,6 +56,9 @@ jobs:
             collector/build.yaml
             opentelemetry-mqtt-sparkplug/go.sum
       - name: Build the Debian package and record its Go modules
+        env:
+          # The generated distribution can require a newer Go patch than the root module.
+          GOTOOLCHAIN: auto
         run: bash collector/build-deb.sh "${{ matrix.arch }}" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/debs"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: matrix.arch != 'amd64'
