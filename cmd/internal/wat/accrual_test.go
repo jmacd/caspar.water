@@ -103,7 +103,7 @@ func TestAccrualCheck(t *testing.T) {
 	}
 	require.Equal(t, split, read(t, manual))
 
-	const repeated = `2021-03-09 Operator
+	const repeated = `2021-03-09 Electric company
     Expense:615.000:Utility  $80.00  ; service-month: 2021-01
     Expense:615.000:Utility  $80.00  ; service-month: 2021-02
     Bank:131.200:Checking  $-160.00
