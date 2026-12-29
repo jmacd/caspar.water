@@ -54,7 +54,7 @@ func TestMergeWithNewerPinAlreadyOnGitHub(t *testing.T) {
 	}
 	r.pin.head, r.pin.main = ours, incoming
 	var out strings.Builder
-	r.showPin(&out)
+	r.showPin(&out, false)
 	for _, want := range []string{"PIN CONFLICT", "Our pin contains the incoming pin", "GitHub main already records our pin"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, out.String())
@@ -136,7 +136,7 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 	inner.pin.head = "old"
 	outer := repo{child: "watertown", checkout: inner, pin: pins{head: "current", stage: [4]string{"current"}}}
 	var out strings.Builder
-	outer.showPin(&out)
+	outer.showPin(&out, false)
 	if inner.edited() || inner.child != "sprintr" || !strings.Contains(out.String(), "matches checkout; changes are inside watertown") {
 		t.Fatalf("nested drift: %s", out.String())
 	}
@@ -218,6 +218,18 @@ func TestStatusWhenCurrentMainIsNotFetched(t *testing.T) {
 	}
 	if !strings.HasSuffix(strings.Join(strings.Fields(out), " "), "topic none 2 commits none") {
 		t.Fatalf("wanted GitHub's live status, got %s", out)
+	}
+	// GitHub has only the pushed tip; the unpushed commit is counted locally.
+	r.github.topic = head
+	r.head = commit(head, "unpushed")
+	out, err = formatReport([]*repo{r}, "status", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"topic 1 commit 2 commits none", "vs main: 1 ahead, 2 behind"} {
+		if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
 	}
 }
 

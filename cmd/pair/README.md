@@ -63,17 +63,19 @@ metadata. Git reports wholly untracked directories as a single path.
 
 ## Details (`pair status`)
 
-- **Branch history** counts commits relative to the local `origin/main`.
-  **Branch changes** summarizes paths changed since the common ancestor
-  and shows up to three recent commits. A squash can leave commits ahead
-  even though their contents are already on main.
+- **Branch history** counts commits ahead of and behind `main`, as in the
+  table. **Branch changes** summarizes paths changed since the common
+  ancestor and shows up to three recent commits, using the most recent
+  `main` this clone has. A squash can leave commits ahead even though
+  their contents are already on main.
 - **GitHub** uses `gh` to check live `main`, the branch of the same name
   on `origin`, and up to five recent PRs with that head name. A merged
   PR's original tip separates reviewed work from subsequent commits.
   A missing remote branch can also mean it was deleted after merging.
   If the live status is unavailable, `pair status` explains why and
   still includes local history.
-- **Pin** means the commit the parent recorded. A checkout ahead of the
+- **Pin** means the commit the parent recorded; `(main: …)` shows the
+  pin on `main` when it differs. A checkout ahead of the
   pin is normal during development. A staged pin changes what the next
   parent commit would record. If the pin matches but Git shows a modified
   submodule, look one level deeper for file edits or another changed pin.
