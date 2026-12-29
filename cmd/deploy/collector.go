@@ -1,0 +1,111 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+	"unicode"
+)
+
+//go:embed collector.sh
+var probe string
+
+type observation struct {
+	arch, service, path, kind, running string
+	installed, packageArch             string
+	source, sparkplug                  string
+}
+
+func inspect(host string) (observation, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
+		"-o", "ForwardAgent=no", host, "bash", "-s")
+	cmd.Stdin = strings.NewReader(probe)
+	data, err := output(ctx, cmd)
+	if err != nil {
+		return observation{}, err
+	}
+	return parseObservation(string(data))
+}
+
+func output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	data, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		// Exclude login banners; keep the final diagnostic.
+		lines := strings.Split(strings.TrimSpace(string(exit.Stderr)), "\n")
+		if last := lines[len(lines)-1]; last != "" {
+			return nil, fmt.Errorf("%s: %w: %q", cmd.Args[0], err, last)
+		}
+	}
+	return data, err
+}
+
+func parseObservation(text string) (observation, error) {
+	fields := make(map[string]string)
+	for line := range strings.Lines(text) {
+		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+		if !ok || fields[key] != "" || value == "" || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return observation{}, fmt.Errorf("invalid or duplicate collector field %q", key)
+		}
+		fields[key] = value
+	}
+	if fields["Debian"] == "" || fields["LoadState"] != "loaded" || fields["ActiveState"] == "" || fields["SubState"] == "" {
+		return observation{}, fmt.Errorf("incomplete station report or collector.service not loaded (%q)", fields["LoadState"])
+	}
+	o := observation{
+		arch: fields["Debian"], service: fields["ActiveState"] + "/" + fields["SubState"],
+		path: orDash(fields["Path"]), kind: fields["Kind"], running: "-", installed: "-",
+	}
+	if pkg := fields["Package"]; pkg != "" {
+		p := strings.Split(pkg, "|")
+		if len(p) != 6 || p[0] != "watermon" {
+			return observation{}, errors.New("invalid Watermon package record")
+		}
+		switch p[1] {
+		case "installed":
+			if p[2] == "" || p[3] == "" {
+				return observation{}, errors.New("incomplete installed package record")
+			}
+			o.packageArch, o.installed, o.source, o.sparkplug = p[2], p[3], p[4], p[5]
+		case "config-files", "not-installed":
+		default:
+			return observation{}, fmt.Errorf("Watermon package state: %s", p[1])
+		}
+	}
+	if o.service == "active/running" {
+		version, ok := strings.CutPrefix(fields["Version"], "watermon version ")
+		if !ok || version == "" || o.path == "-" || (o.kind != "package" && o.kind != "standalone") {
+			return observation{}, errors.New("missing or invalid running Watermon identity")
+		}
+		o.running = version
+	}
+	return o, nil
+}
+
+func (o observation) status(t target) (string, error) {
+	switch {
+	case o.service != "active/running":
+		return o.service, fmt.Errorf("collector.service is %s", o.service)
+	case o.arch != t.Architecture || (o.packageArch != "" && o.packageArch != o.arch):
+		return "arch mismatch", fmt.Errorf("desired %s, Debian %s, package %s", t.Architecture, o.arch, orDash(o.packageArch))
+	case o.kind == "package" && o.running != o.installed:
+		return "version mismatch", fmt.Errorf("running %s, installed %s", o.running, o.installed)
+	case t.Version == "":
+		return o.kind + ", unpinned", nil
+	case o.installed != t.Version:
+		return "update pending", nil
+	case o.kind != "package":
+		return "package inactive", nil
+	default:
+		return "current", nil
+	}
+}

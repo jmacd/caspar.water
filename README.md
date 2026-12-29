@@ -53,6 +53,7 @@ for how readings survive radio and NFS outages.
 | Iterate on content/style locally | `cd local && ./setup.sh && ./sync.sh && ./generate.sh && ./serve.sh` |
 | Refresh after editing site content | `cd local && ./refresh.sh` |
 | Re-sync data from staging | `cd local && ./sync.sh && ./generate.sh` |
+| Inspect collectors and deployment prerequisites | `go install ./cmd/deploy`, then [deploy and deploy doctor](README.operations.md#collector-inventory) |
 | Deploy staging before prod | `cd terraform/station/watershop && terraform apply -var deploy_production=false` |
 | Deploy the collector to Watershop | `make -C collector collector.arm64 && cd terraform/station/watershop && terraform apply -target=null_resource.collector` |
 | Deploy to cloud | `cd terraform/station/cloud && terraform apply` |

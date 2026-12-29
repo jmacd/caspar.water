@@ -49,9 +49,19 @@ their build records. Publication requires a successful `main` build.
 OTel dependency updates remain manual. The Septic host reports `arm64`
 Debian and currently runs an ARMv7 executable.
 
+[Branch run 2](https://github.com/jmacd/caspar.water/actions/runs/52448865993)
+qualified all three packages at `1d8aafd`, including interrupted queue
+recovery and routing to separate archives on amd64.
+
+**2026-12-29 UTC — [Read-only inventory](../../../README.operations.md#collector-inventory).**
+`deploy` reported three standalone collectors running 0.166.0. The station
+versions remain unpinned. `deploy doctor` distinguished the collector-only
+Watershop state from a full deployment and identified missing local Azure
+and email state. Cloud state and Linode read access were present.
+
 The first publication, package upgrade and rollback rehearsal, `edgemon`
-packaging, station adoption and the `deploy` helper remain open. The
-existing Terraform roots still use local binaries. Record isolated
-staging and public promotion separately.
+packaging, station adoption and write operations remain open. The existing
+Terraform roots still use local binaries. Record isolated staging and public
+promotion separately.
 
 Previous: [0100 Wat accrual accounting](../0100-wat-accrual-accounting/README.md) · [Planning history](../README.md#december-2026) · Next: none yet
