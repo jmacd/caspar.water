@@ -4,6 +4,7 @@
 # cut the OTel collector binary by ~30-40% which matters a lot when
 # uploading to a BeagleBone over a slow link.
 GOBUILD := go build -trimpath -ldflags="-s -w"
+MANIFEST ?= build.yaml
 
 .PHONY: all build collector.arm64 collector.bbb
 
@@ -23,6 +24,5 @@ collector.bbb: build
 	@rm -rf ./build
 
 build:
-	@mkdir -p ./build
-	go install go.opentelemetry.io/collector/cmd/builder@v0.167.0
-	${HOME}/go/bin/builder --config build.yaml --skip-compilation
+	go run go.opentelemetry.io/collector/cmd/builder@v0.167.0 \
+		--config "$(MANIFEST)" --skip-compilation --skip-strict-versioning=false

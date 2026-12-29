@@ -82,7 +82,7 @@ Used by `${env:VAR}` in configs. Set in env files (terraform-generated) or `loca
 
 ## Local Development
 
-Pull requests to `main` run two GitHub Actions checks. **Go and Wat tests**
+Pull requests to `main` run two general GitHub Actions checks. **Go and Wat tests**
 runs the root Go module with hledger installed, plus the synthetic statement
 parser tests. **Watertown deployment tests** pulls `latest-amd64` from GHCR,
 records its digest, and uses that image's `pond` binary and vendor assets for
@@ -118,6 +118,51 @@ make test-water-config
 This applies `config/water.yaml` twice, checks its typed public schemas,
 validates the empty-input monitor report, and runs a quick filesystem check.
 Set `KEEP_WATER_SMOKE=1` to retain the temporary pond for inspection.
+
+## Watermon Debian packages
+
+[Watermon packages](.github/workflows/watermon.yml) builds the pinned
+Collector distribution and Sparkplug receiver on collector-related pushes
+and pull requests. Each build produces `armhf` (ARMv7), `arm64` and `amd64`
+packages. CI installs and removes each package in a Debian container. On
+amd64 it also interrupts two senders with queued data, then checks that the
+Watershop receiver writes each reading to the correct temporary archive.
+
+Only pushes to `main` publish to GHCR, after all three builds pass. The
+Debian version is the distribution version in `collector/build.yaml` plus
+the workflow run number, for example `0.167.0-42`. The same version appears
+in `watermon --version`. OpenTelemetry upgrades remain manual. The package
+owns `/usr/bin/watermon`; station configuration, queues, credentials, units
+and service activation stay with the operator. The Terraform commands below
+still use the existing local binaries.
+
+The publish job summary gives one OCI manifest digest for the whole release.
+To retrieve only one architecture with ORAS, set `digest` to the full
+`sha256:...` value from that summary and `arch` to the target's
+`dpkg --print-architecture`. Run in an empty directory:
+
+```bash
+set -euo pipefail
+repo=ghcr.io/jmacd/caspar.water/watermon-deb
+oras manifest fetch "$repo@$digest" > manifest.json
+version=$(jq -er '.annotations["org.opencontainers.image.version"]' manifest.json)
+name="watermon_${version}_${arch}"
+for file in "$name.deb" "$name.json"; do
+  blob=$(jq -er --arg file "$file" \
+    '.layers[] | select(.annotations["org.opencontainers.image.title"] == $file) | .digest' manifest.json)
+  oras blob fetch --output "$file" "$repo@$blob"
+  echo "${blob#sha256:}  $file" | sha256sum -c -
+done
+test "$(dpkg-deb -f "$name.deb" Architecture)" = "$arch"
+test "$(dpkg-deb -f "$name.deb" Version)" = "$version"
+jq '{source, sparkplug, version, architecture, sha256}' "$name.json"
+```
+
+The JSON also contains `go version -m` build information. Install with
+`sudo dpkg -i "$name.deb"` on a disposable Debian host of the matching
+architecture. To rehearse rollback, repeat with the previous release digest.
+Septic Station currently runs a 32-bit binary on arm64 Debian; verify device
+access separately before switching it to native arm64.
 
 ## Collector queues and acknowledgments
 
