@@ -359,18 +359,12 @@ func overlap(a, b string) bool {
 	return false
 }
 
-// Compare the two committed snapshots, independently of working-tree edits.
-// Equal trees explain a squash, but never authorize a checkout change.
 func treeNote(dir, a, b string) string {
-	trees, err := git(dir, "rev-parse", a+"^{tree}", b+"^{tree}")
+	same, err := sameTree(dir, a, b)
 	if err != nil {
 		return "; file comparison unavailable"
 	}
-	first, second, ok := strings.Cut(trees, "\n")
-	if !ok || first == "" || second == "" {
-		return "; file comparison unavailable"
-	}
-	if first == second {
+	if same {
 		return "; identical files, different history"
 	}
 	return ""

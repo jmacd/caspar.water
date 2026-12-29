@@ -145,7 +145,12 @@ func previewMain(dir string, planned map[string]mainStep) (mainStep, error) {
 	switch r.branch {
 	case "main":
 	case "(detached)":
-		if s.reason, err = r.detachedReason(planned); err != nil || s.reason != "" {
+		if s.reason, err = r.detachedPinReason(planned); err != nil || s.reason != "" {
+			return s, err
+		}
+		var eligible bool
+		s.reason, eligible, err = r.detachedHistory()
+		if err != nil || !eligible {
 			return s, err
 		}
 	default:
@@ -208,9 +213,6 @@ func previewMain(dir string, planned map[string]mainStep) (mainStep, error) {
 		}
 		s.reason = "On main."
 	} else {
-		if r.branch == "(detached)" {
-			s.reason = "Detached checkout; origin/main matches the parent pin."
-		}
 		s.action = "Switch to main."
 	}
 	if d.behind != 0 {
@@ -224,7 +226,7 @@ func previewMain(dir string, planned map[string]mainStep) (mainStep, error) {
 	return s, nil
 }
 
-func (r *repo) detachedReason(planned map[string]mainStep) (string, error) {
+func (r *repo) detachedPinReason(planned map[string]mainStep) (string, error) {
 	parent, path, err := superproject(r.dir)
 	if err != nil {
 		return "", err
@@ -250,14 +252,34 @@ func (r *repo) detachedReason(planned map[string]mainStep) (string, error) {
 	if required != r.base {
 		return fmt.Sprintf("%s %s, but origin/main is %s.", source, short(required), short(r.base)), nil
 	}
+	return "", nil
+}
+
+func (r *repo) detachedHistory() (string, bool, error) {
 	d, err := compare(r.dir, r.head, r.base)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if d.ahead != 0 {
-		return "Detached checkout has commits outside origin/main.", nil
+	if d.ahead == 0 {
+		return "Detached checkout; origin/main matches the parent pin.", true, nil
 	}
-	return "", nil
+	const hold = "Detached checkout has commits outside origin/main."
+	same, err := sameTree(r.dir, r.head, r.base)
+	if err != nil {
+		return "", false, fmt.Errorf("cannot compare detached checkout with origin/main: %w", err)
+	}
+	if !same {
+		return hold, false, nil
+	}
+	number, err := r.squashPR()
+	if err != nil {
+		return "", false, fmt.Errorf("cannot verify detached squash merge: %w", err)
+	}
+	if number == 0 {
+		return hold + " Identical files, but no verified squash merge.", false, nil
+	}
+	return fmt.Sprintf("Detached tip %s was merged in PR #%d; identical files at the parent pin %s.",
+		short(r.head), number, short(r.base)), true, nil
 }
 
 func (r *repo) topicReason(pr review) (string, error) {
@@ -350,7 +372,9 @@ func (s mainStep) checkCheckout(branch, want string) error {
 		return errors.New(reason)
 	}
 	if s.branch == "(detached)" {
-		if reason, err := r.detachedReason(nil); err != nil {
+		// apply reverified the history for these exact commits. Recheck
+		// the actual parent pin locally after any GitHub round trip.
+		if reason, err := r.detachedPinReason(nil); err != nil {
 			return err
 		} else if reason != "" {
 			return errors.New(reason)

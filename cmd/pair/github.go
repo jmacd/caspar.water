@@ -34,6 +34,22 @@ const query = `query($owner:String!, $name:String!, $branch:String!, $ref:String
   }
 }`
 
+// Look up the published merge, not a branch name or a possibly private HEAD.
+const squashQuery = `query($owner:String!, $name:String!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    main:ref(qualifiedName:"refs/heads/main") {
+      target { oid ... on Commit {
+        parents(first:1) { totalCount }
+        associatedPullRequests(first:100, after:$after) {
+          nodes { number state baseRefName headRefOid mergeCommit { oid } baseRepository { nameWithOwner } }
+          pageInfo { hasNextPage endCursor }
+        }
+      } }
+    }
+  }
+}`
+
 type pullRequest struct {
 	Number         int
 	State          string
@@ -42,6 +58,7 @@ type pullRequest struct {
 	BaseRefName    string
 	MergeCommit    struct{ OID string }
 	HeadRepository struct{ NameWithOwner string }
+	BaseRepository struct{ NameWithOwner string }
 	upstream       string
 }
 
@@ -57,18 +74,81 @@ type remote struct {
 	next                   string
 }
 
+type pageInfo struct {
+	HasNextPage bool
+	EndCursor   string
+}
+
 type githubRef struct {
 	Target struct {
-		OID        string
+		OID                    string
+		Parents                struct{ TotalCount int }
+		AssociatedPullRequests struct {
+			Nodes    []pullRequest
+			PageInfo pageInfo
+		}
 		Submodules struct {
 			Nodes []struct {
 				Path, SubprojectCommitOID string
 			}
-			PageInfo struct {
-				HasNextPage bool
-				EndCursor   string
+			PageInfo pageInfo
+		}
+	}
+}
+
+func (r *repo) squashPR() (int, error) {
+	parts := githubURL.FindStringSubmatch(r.origin)
+	if parts == nil {
+		return 0, nil
+	}
+	owner, name := parts[1], strings.TrimSuffix(parts[2], ".git")
+	slug := owner + "/" + name
+	base := []string{"graphql", "-f", "query=" + squashQuery, "-f", "owner=" + owner, "-f", "name=" + name}
+	cursor := ""
+	for {
+		args := base
+		if cursor != "" {
+			args = append(args, "-f", "after="+cursor)
+		}
+		data, err := githubAPI(args...)
+		if err != nil {
+			return 0, err
+		}
+		var result struct {
+			Data struct {
+				Repository struct {
+					NameWithOwner string
+					Main          githubRef
+				}
+			}
+			Errors []struct{ Message string }
+		}
+		if err := json.Unmarshal(data, &result); err != nil {
+			return 0, err
+		}
+		if len(result.Errors) > 0 {
+			return 0, errors.New(result.Errors[0].Message)
+		}
+		gh := result.Data.Repository
+		tip := gh.Main.Target
+		if !strings.EqualFold(gh.NameWithOwner, slug) || tip.OID != r.base || tip.Parents.TotalCount != 1 {
+			return 0, nil
+		}
+		prs := tip.AssociatedPullRequests
+		for _, pr := range prs.Nodes {
+			if pr.Number > 0 && pr.State == "MERGED" && pr.BaseRefName == "main" &&
+				strings.EqualFold(pr.BaseRepository.NameWithOwner, slug) &&
+				pr.HeadRefOID == r.head && pr.MergeCommit.OID == r.base {
+				return pr.Number, nil
 			}
 		}
+		if !prs.PageInfo.HasNextPage {
+			return 0, nil
+		}
+		if prs.PageInfo.EndCursor == "" || prs.PageInfo.EndCursor == cursor {
+			return 0, errors.New("invalid GitHub pull request cursor")
+		}
+		cursor = prs.PageInfo.EndCursor
 	}
 }
 
