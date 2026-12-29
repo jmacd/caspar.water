@@ -120,6 +120,57 @@ func TestMainStandalonePreview(t *testing.T) {
 	}
 }
 
+func TestMainLocalTopicAlreadyInMain(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "branch point")
+	tip := commit(base, "main moved on")
+	fixtureGit(t, dir, "update-ref", "refs/heads/main", base)
+	fixtureGit(t, dir, "update-ref", "refs/heads/topic", base)
+	fixtureGit(t, dir, "symbolic-ref", "HEAD", "refs/heads/topic")
+	fixtureGit(t, dir, "update-ref", "refs/remotes/origin/main", tip)
+	fixtureGit(t, dir, "remote", "add", "origin", "https://github.com/example/project")
+	bin := t.TempDir()
+	gh := `#!/bin/sh
+printf '%s\n' '{"data":{"repository":{"nameWithOwner":"example/project","main":{"target":{"oid":"` + tip + `"}},"topic":null,"pullRequests":{"nodes":[]}}}}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	step, err := planMain(dir)
+	if err != nil || !strings.Contains(step.action, "Switch to main. Fast-forward main") || !strings.Contains(step.reason, "already contained") {
+		t.Fatalf("expected a safe local return: %+v, %v", step, err)
+	}
+	if err := step.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.checkCheckout("main", tip); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureGit(t, dir, "rev-parse", "refs/heads/topic"); got != base {
+		t.Fatalf("local topic changed: %s", got)
+	}
+}
+
+func TestMainPreservesUnreviewedWork(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "branch point")
+	tip := commit(base, "main")
+	r := repo{dir: dir, branch: "topic", base: tip, head: commit(base, "unpublished"), github: &remote{main: tip}}
+	if reason, err := r.topicReason(r.review()); err != nil || !strings.Contains(reason, "1 commit ahead") {
+		t.Fatalf("unpublished work: %s, %v", reason, err)
+	}
+	r.head, r.github.topic = base, base
+	if reason, err := r.topicReason(r.review()); err != nil || reason == "" {
+		t.Fatalf("published topic without a verified merge: %s, %v", reason, err)
+	}
+	r.github.topic = ""
+	r.github.prs = []pullRequest{{Number: 9, State: "OPEN"}}
+	if reason, err := r.topicReason(r.review()); err != nil || !strings.Contains(reason, "still open") {
+		t.Fatalf("open PR: %s, %v", reason, err)
+	}
+}
+
 func TestMainRequiresConfirmationAndUnchangedPlan(t *testing.T) {
 	dir, commit := commits(t)
 	base := commit("", "original")

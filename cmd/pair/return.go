@@ -149,7 +149,11 @@ func planMain(dir string) (mainStep, error) {
 		if s.reason, err = r.topicReason(pr); err != nil || s.reason != "" {
 			return s, err
 		}
-		s.reason = pr.detail + "."
+		if pr.mergedHead == "" {
+			s.reason = "Local branch already contained in origin/main."
+		} else {
+			s.reason = pr.detail + "."
+		}
 	}
 	s.local, err = git(dir, "rev-parse", "--verify", "--quiet", "refs/heads/main")
 	if err != nil {
@@ -255,6 +259,9 @@ func (r *repo) topicReason(pr review) (string, error) {
 			d, err := compare(r.dir, r.head, r.base)
 			if err != nil {
 				return "", err
+			}
+			if d.ahead == 0 {
+				return "", nil
 			}
 			return fmt.Sprintf("Local branch, %d %s ahead of origin/main. No PR found.", d.ahead, plural(d.ahead, "commit")), nil
 		}

@@ -28,10 +28,13 @@ repository, then lists what it would do in each. `--dry-run` also refreshes
 those remote-tracking refs, but stops at the preview. Press Enter to decline
 or type `y` to apply the listed changes.
 
-- A clean `main` can fast-forward. A topic can return to an existing
-  `main` only when GitHub confirms that its exact tip was merged into
-  `main` and the fetched history includes the merge commit. This works
-  for squash merges even when the remote topic branch was deleted.
+- A clean `main` can fast-forward. A local-only topic with no PR can
+  return to `main` when its entire history is already in `origin/main`.
+  The old topic branch stays available.
+- For a published topic or one with a PR, GitHub must confirm that its
+  exact tip was merged into `main` and the fetched history must include
+  the merge commit. This works for squash merges even when the remote
+  topic branch was deleted.
 - A detached submodule can return to `main` if the fetched tip
   matches the parent's unchanged pin and contains the detached commit.
   The local `main` must also be able to fast-forward to that tip.
