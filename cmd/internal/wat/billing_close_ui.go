@@ -75,7 +75,7 @@ func (ui *terminal) closePeriodForm(v *closeFormValues, back func()) {
 		}
 		return formNavigation(event)
 	})
-	ui.formScreen("Billing close", form, fmt.Sprintf("F2 Preview | Esc Back\nFixed pool of %d shares. Eligible connections get one share unless billing_shares sets a different count by the cutoff.", billingShareCount), formSave)
+	ui.screen("Billing close", form, fmt.Sprintf("F2 Preview | Esc Back\nFixed pool of %d shares. Eligible connections get one share unless billing_shares sets a different count by the cutoff.", billingShareCount), saveKey)
 }
 
 func closeUSD(cents int64) string {

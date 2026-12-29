@@ -49,23 +49,23 @@ and restart Wat:
 shortcuts: laptop
 ```
 
-The footer, buttons and help show one shortcut per action. Function keys
-still work. Omit `shortcuts` or set it to `function` for the default layout
-used in the rest of this guide.
+The footer, buttons and help show one Control key per action, the same on
+every screen. Function keys still work. Omit `shortcuts` or set it to
+`function` for the default layout used in the rest of this guide.
 
-| Action | List or preview | Form or text filter |
-|---|---|---|
-| Help | `?` | Ctrl-G |
-| Save, confirm or continue | S | Ctrl-O |
-| Receipts | A in Check books | Ctrl-R |
-| Choose service or switch receipt filter | | Ctrl-F |
-| Ledger editor or posting details | E | Ctrl-J |
-| Amortize a saved posting | A in journal history | Ctrl-T |
-| Split a deposit by payer | | Ctrl-T on a deposit |
+| Action | Key |
+|---|---|
+| Help | Ctrl-G |
+| Save, confirm or continue | Ctrl-O |
+| Receipts | Ctrl-R |
+| Choose service or switch receipt filter | Ctrl-F |
+| Ledger editor or posting details | Ctrl-J |
+| Amortize a saved posting | Ctrl-T in journal history or a revision |
+| Split a deposit by payer | Ctrl-T on a deposit |
 
-For example, in **Check books**, press **A** to attach a receipt, type part
-of its name, **Enter** to select it and **Ctrl-O** to review. Press **S** to
-save the receipt changes. **Esc** goes back.
+For example, in **Check books**, press **Ctrl-R** to attach a receipt, type
+part of its name, **Enter** to select it and **Ctrl-O** to review. Press
+**Ctrl-O** again to save the receipt changes. **Esc** goes back.
 
 ### Statement inbox
 

@@ -113,7 +113,7 @@ func TestBillingPagerReadsBothSidesAndScrolls(t *testing.T) {
 		app = ui.app
 		list.showPager(app, "; No applied billing cutoff.\n", true, laptopShortcuts)
 	})
-	require.Contains(t, frame.text, "? Help")
+	require.Contains(t, frame.text, "Ctrl-G Help")
 	require.Contains(t, frame.text, "Meter-00")
 	require.Contains(t, frame.text, "79.00 Cr")
 	require.Contains(t, frame.text, "1.00 Dr")

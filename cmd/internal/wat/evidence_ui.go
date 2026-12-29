@@ -85,7 +85,7 @@ func (ui *terminal) attachReceipts(d *Draft, entry *Entry, use, back func()) {
 	body := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(filter, 1, 0, true).AddItem(list, 0, 1, false)
 	show := func() {
-		ui.formScreen("Receipts | Unsaved | "+entry.Date+" "+entry.Payee, body, "Enter Toggle | F2 Use links | F3 Unused/all | Esc Cancel\nType to filter by path | Up/Down Select | PgUp/PgDn Scroll | The statement source stays attached.", formSave, formChoose)
+		ui.screen("Receipts | Unsaved | "+entry.Date+" "+entry.Payee, body, "Enter Toggle | F2 Use links | F3 Unused/all | Esc Cancel\nType to filter by path | Up/Down Select | PgUp/PgDn Scroll | The statement source stays attached.", saveKey, chooseKey)
 	}
 	body.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		switch ev.Key() {

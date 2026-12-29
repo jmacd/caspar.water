@@ -171,7 +171,7 @@ func (ui *terminal) quickBooksMappings(review *quickBooksMappingReview) {
 	ui.screen(
 		"QuickBooks mapping review",
 		list,
-		"Enter Map/unmap | F2 Save and exit | Esc Exit", listSave,
+		"Enter Map/unmap | F2 Save and exit | Esc Exit", saveKey,
 	)
 }
 
