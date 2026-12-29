@@ -10,19 +10,199 @@ import (
 
 func TestMainOnlyIgnoresUnstagedChildDrift(t *testing.T) {
 	dir, _ := commits(t)
-	r := repo{dir: dir, branch: "main", head: "tip", base: "tip", child: "watertown",
-		pin:      pins{head: "pin", stage: [4]string{"pin"}},
-		checkout: &repo{head: "newer", unstaged: []string{"inside.txt"}}}
+	r := repo{dir: dir, branch: "main", head: "tip", base: "tip"}
+	p := r.link("opentelemetry-mqtt-sparkplug")
+	p.head, p.stage[0] = "pin", "pin"
+	p.checkout = &repo{head: "newer", unstaged: []string{"inside.txt"}}
 	if reason, err := r.holdReason(); reason != "" || err != nil {
 		t.Fatalf("independent child work blocked the parent: %s, %v", reason, err)
 	}
-	r.pin.stage[0] = "newer"
+	p.stage[0] = "newer"
 	if reason, err := r.holdReason(); reason == "" || err != nil {
 		t.Fatalf("staged pin must block the parent: %s, %v", reason, err)
 	}
-	r.pin.stage = [4]string{"", "base", "ours", "theirs"}
+	p.stage = [4]string{"", "base", "ours", "theirs"}
 	if reason, err := r.holdReason(); !strings.Contains(reason, "conflict") || err != nil {
 		t.Fatalf("conflicted pin must block the parent: %s, %v", reason, err)
+	}
+}
+
+func fixtureGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	opts := []string{"-c", "user.name=Pair", "-c", "user.email=pair@example.org", "-c", "protocol.file.allow=always"}
+	out, err := git(dir, append(opts, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestDiscoverFromNestedCheckoutWithSiblings(t *testing.T) {
+	root, _ := commits(t)
+	parent, _ := commits(t)
+	source, commit := commits(t)
+	tip := commit("", "component")
+	fixtureGit(t, source, "update-ref", "refs/heads/main", tip)
+	fixtureGit(t, parent, "submodule", "add", source, "tools/child")
+	fixtureGit(t, parent, "commit", "-m", "Nested component")
+	fixtureGit(t, root, "submodule", "add", parent, "library")
+	fixtureGit(t, root, "submodule", "add", source, "other/child")
+	fixtureGit(t, root, "update-index", "--add", "--cacheinfo", "160000", tip, "uninitialized")
+	fixtureGit(t, root, "commit", "-m", "Several components")
+	fixtureGit(t, filepath.Join(root, "library"), "submodule", "update", "--init", "--", "tools/child")
+
+	repos, err := discover(filepath.Join(root, "library", "tools", "child"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) != 4 || repos[0].dir != root || repos[1].name() != "library" ||
+		!repos[2].current || repos[2].name() != "library/tools/child" || repos[3].name() != "other/child" {
+		t.Fatalf("unexpected checkout tree: %+v", repos)
+	}
+	report, err := formatReport(repos, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"library/tools/child (here)", "other/child pin:", "uninitialized pin:", "checkout unavailable (not initialized)"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("missing %q in %s", want, report)
+		}
+	}
+	if !strings.Contains(strings.Join(strings.Fields(report), " "), "library/tools/child (here) (pinned) none") {
+		t.Fatalf("nested checkout not recognized as pinned:\n%s", report)
+	}
+}
+
+func incomingPin(t *testing.T) (parent, child, old, tip string) {
+	t.Helper()
+	parent, _ = commits(t)
+	source, commit := commits(t)
+	old = commit("", "old")
+	tip = commit(old, "new")
+	fixtureGit(t, source, "update-ref", "refs/heads/main", tip)
+	const path = "opentelemetry-mqtt-sparkplug"
+	fixtureGit(t, parent, "submodule", "add", source, path)
+	fixtureGit(t, parent, "update-index", "--cacheinfo", "160000", old, path)
+	fixtureGit(t, parent, "commit", "-m", "Old main pin")
+	fixtureGit(t, parent, "update-index", "--cacheinfo", "160000", tip, path)
+	tree := fixtureGit(t, parent, "write-tree")
+	target := fixtureGit(t, parent, "commit-tree", tree, "-p", "HEAD", "-m", "Merged pin")
+	fixtureGit(t, parent, "update-ref", "refs/remotes/origin/main", target)
+	if step, err := planMain(parent); err != nil || step.action != "" || !strings.Contains(step.reason, "Staged") {
+		t.Fatalf("staged pin must hold main: %+v, %v", step, err)
+	}
+	// Switching back to the old main resets the index but leaves the child at tip.
+	fixtureGit(t, parent, "read-tree", "HEAD")
+	return parent, filepath.Join(parent, path), old, tip
+}
+
+func TestMainFastForwardsPastUnstagedSubmodulePin(t *testing.T) {
+	parent, child, _, tip := incomingPin(t)
+	step, err := planMain(parent)
+	if err != nil || !strings.Contains(step.action, "Fast-forward") {
+		t.Fatalf("checkout drift blocked main: %+v, %v", step, err)
+	}
+	if err := step.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureGit(t, child, "rev-parse", "HEAD"); got != tip {
+		t.Fatalf("changed the child checkout to %s", got)
+	}
+}
+
+func TestMainPlansDetachedChildWithParentButRechecksActualPin(t *testing.T) {
+	parent, child, old, tip := incomingPin(t)
+	fixtureGit(t, child, "update-ref", "--no-deref", "HEAD", old)
+	fixtureGit(t, child, "update-ref", "refs/heads/main", old)
+	if step, err := planMain(child); err != nil || step.action != "" || !strings.Contains(step.reason, "parent pins") {
+		t.Fatalf("without a parent update the old pin must hold: %+v, %v", step, err)
+	}
+	outer, err := planMain(parent)
+	if err != nil || outer.action == "" {
+		t.Fatalf("expected a parent fast-forward: %+v, %v", outer, err)
+	}
+	inner, err := previewMain(child, map[string]mainStep{parent: outer})
+	if err != nil || !strings.Contains(inner.action, "Switch to main. Fast-forward main") {
+		t.Fatalf("missing child update from preview: %+v, %v", inner, err)
+	}
+	if err := inner.apply(); err == nil {
+		t.Fatal("child accepted a projected pin before the parent advanced")
+	}
+	if err := confirmMain([]mainStep{outer, inner}, strings.NewReader("y\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.checkCheckout("main", tip); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMainStandalonePreview(t *testing.T) {
+	dir, _ := commits(t)
+	remoteDir, commit := commits(t)
+	tip := commit("", "base")
+	fixtureGit(t, remoteDir, "update-ref", "refs/heads/main", tip)
+	fixtureGit(t, dir, "remote", "add", "origin", remoteDir)
+	fixtureGit(t, dir, "fetch", "origin")
+	fixtureGit(t, dir, "update-ref", "refs/heads/main", tip)
+	fixtureGit(t, remoteDir, "update-ref", "refs/heads/main", commit(tip, "next"))
+	t.Chdir(dir)
+	var out strings.Builder
+	if err := returnToMain([]string{"--dry-run"}, strings.NewReader("yes\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Fast-forward main by 1 commit") || fixtureGit(t, dir, "rev-parse", "HEAD") != tip {
+		t.Fatalf("expected preview only: %s", out.String())
+	}
+}
+
+func TestMainLocalTopicAlreadyInMain(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "branch point")
+	tip := commit(base, "main moved on")
+	fixtureGit(t, dir, "update-ref", "refs/heads/main", base)
+	fixtureGit(t, dir, "update-ref", "refs/heads/topic", base)
+	fixtureGit(t, dir, "symbolic-ref", "HEAD", "refs/heads/topic")
+	fixtureGit(t, dir, "update-ref", "refs/remotes/origin/main", tip)
+	fixtureGit(t, dir, "remote", "add", "origin", "https://github.com/example/project")
+	bin := t.TempDir()
+	gh := `#!/bin/sh
+printf '%s\n' '{"data":{"repository":{"nameWithOwner":"example/project","main":{"target":{"oid":"` + tip + `"}},"topic":null,"pullRequests":{"nodes":[]}}}}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	step, err := planMain(dir)
+	if err != nil || !strings.Contains(step.action, "Switch to main. Fast-forward main") || !strings.Contains(step.reason, "already contained") {
+		t.Fatalf("expected a safe local return: %+v, %v", step, err)
+	}
+	if err := step.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.checkCheckout("main", tip); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureGit(t, dir, "rev-parse", "refs/heads/topic"); got != base {
+		t.Fatalf("local topic changed: %s", got)
+	}
+}
+
+func TestMainPreservesUnreviewedWork(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "branch point")
+	tip := commit(base, "main")
+	r := repo{dir: dir, branch: "topic", base: tip, head: commit(base, "unpublished"), github: &remote{main: tip}}
+	if reason, err := r.topicReason(r.review()); err != nil || !strings.Contains(reason, "1 commit ahead") {
+		t.Fatalf("unpublished work: %s, %v", reason, err)
+	}
+	r.head, r.github.topic = base, base
+	if reason, err := r.topicReason(r.review()); err != nil || reason == "" {
+		t.Fatalf("published topic without a verified merge: %s, %v", reason, err)
+	}
+	r.github.topic = ""
+	r.github.prs = []pullRequest{{Number: 9, State: "OPEN"}}
+	if reason, err := r.topicReason(r.review()); err != nil || !strings.Contains(reason, "still open") {
+		t.Fatalf("open PR: %s, %v", reason, err)
 	}
 }
 
@@ -80,18 +260,11 @@ func TestMainRestoresDetachedSubmoduleAtParentPin(t *testing.T) {
 	source, commit := commits(t)
 	base := commit("", "original")
 	tip := commit(base, "current main")
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		out, err := git(dir, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
+	run := func(dir string, args ...string) string { return fixtureGit(t, dir, args...) }
 	run(source, "update-ref", "refs/heads/main", tip)
-	run(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "sprintr")
-	run(parent, "-c", "user.name=Pair", "-c", "user.email=pair@example.org", "commit", "-m", "Record Sprintr pin")
-	dir := filepath.Join(parent, "sprintr")
+	run(parent, "submodule", "add", source, "tools/example")
+	run(parent, "commit", "-m", "Record a nested pin")
+	dir := filepath.Join(parent, "tools", "example")
 	run(dir, "update-ref", "--no-deref", "HEAD", base)
 	run(dir, "update-ref", "refs/heads/main", base)
 	step, err := planMain(dir)
@@ -99,13 +272,12 @@ func TestMainRestoresDetachedSubmoduleAtParentPin(t *testing.T) {
 		t.Fatalf("expected detached recovery: %+v, %v", step, err)
 	}
 
-	run(parent, "update-index", "--cacheinfo", "160000", base, "sprintr")
+	run(parent, "update-index", "--cacheinfo", "160000", base, "tools/example")
 	if err := step.apply(); err == nil {
 		t.Fatal("ignored staged pin change since preview")
 	}
-	run(parent, "update-index", "--cacheinfo", "160000", tip, "sprintr")
-	private := run(dir, "-c", "user.name=Pair", "-c", "user.email=pair@example.org",
-		"commit-tree", tip+"^{tree}", "-p", base, "-m", "Detached work")
+	run(parent, "update-index", "--cacheinfo", "160000", tip, "tools/example")
+	private := run(dir, "commit-tree", tip+"^{tree}", "-p", base, "-m", "Detached work")
 	run(dir, "update-ref", "--no-deref", "HEAD", private)
 	if next, err := planMain(dir); err != nil || next.action != "" || !strings.Contains(next.reason, "commits outside origin/main") {
 		t.Fatalf("detached work must be preserved: %+v, %v", next, err)

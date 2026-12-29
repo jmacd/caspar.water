@@ -30,21 +30,16 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q; use pair main [--dry-run]", flags.Arg(0))
 	}
-	repos, err := discover()
+	repos, err := discover(".")
 	if err != nil {
 		return err
-	}
-	// Discovery stops at dependency boundaries such as sprintr/tools/watertown.
-	parent, err := git(repos[0].dir, "rev-parse", "--show-superproject-working-tree")
-	if err != nil {
-		return err
-	}
-	if parent != "" || repos[0].child == "" {
-		return errors.New("run pair main inside a development chain, not a standalone repository or dependency")
 	}
 	fmt.Fprintln(out, printable(repos[0].dir))
 	fmt.Fprintln(out, "Fetching origin/main separately in each repository...")
 	var steps []mainStep
+	// Discovery visits parents first. Only steps offered in this preview
+	// can change which pin a detached child will see.
+	planned := make(map[string]mainStep)
 	for _, r := range repos {
 		if r.origin == "" {
 			fmt.Fprintf(out, "  %s: No origin configured. Leave unchanged.\n", r.name())
@@ -58,7 +53,7 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", r.name(), err)
 		}
-		step, err := planMain(r.dir)
+		step, err := previewMain(r.dir, planned)
 		if err != nil {
 			return fmt.Errorf("%s: %w", r.name(), err)
 		}
@@ -73,6 +68,7 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 		}
 		fmt.Fprintln(out, step.action)
 		steps = append(steps, step)
+		planned[r.dir] = step
 	}
 	if *dry || len(steps) == 0 {
 		return nil
@@ -98,7 +94,7 @@ func confirmMain(steps []mainStep, in io.Reader, out io.Writer) error {
 		if err := step.apply(); err != nil {
 			return fmt.Errorf("%s: %w; stopped, run pair status to inspect", step.dir, err)
 		}
-		fmt.Fprintf(out, "  %s: main at %s\n", filepath.Base(step.dir), short(step.target))
+		fmt.Fprintf(out, "  %s: main at %s\n", printable(step.dir), short(step.target))
 	}
 	return nil
 }
@@ -106,13 +102,16 @@ func confirmMain(steps []mainStep, in io.Reader, out io.Writer) error {
 // Nested working-tree drift is normal. A staged gitlink belongs to the
 // parent, so it blocks that transition just like a staged file.
 func (r *repo) holdReason() (string, error) {
+	staged, conflict := r.pinChanges()
 	switch {
 	case r.head == "":
 		return "No checked-out commit.", nil
-	case r.merge != "" || r.pin.conflicted() || len(r.conflicts) != 0:
+	case r.merge != "" || conflict || len(r.conflicts) != 0:
 		return "Merge or conflict in progress.", nil
-	case r.edited() || r.pin.stage[0] != r.pin.head:
-		return "Uncommitted changes.", nil
+	case staged:
+		return "Staged submodule pin.", nil
+	case r.edited():
+		return "Uncommitted changes: " + r.editPaths() + ".", nil
 	case r.base == "":
 		return "Missing origin/main.", nil
 	}
@@ -131,6 +130,10 @@ func (r *repo) holdReason() (string, error) {
 }
 
 func planMain(dir string) (mainStep, error) {
+	return previewMain(dir, nil)
+}
+
+func previewMain(dir string, planned map[string]mainStep) (mainStep, error) {
 	r, err := inspect(dir)
 	if err != nil {
 		return mainStep{}, err
@@ -142,7 +145,7 @@ func planMain(dir string) (mainStep, error) {
 	switch r.branch {
 	case "main":
 	case "(detached)":
-		if s.reason, err = r.detachedReason(); err != nil || s.reason != "" {
+		if s.reason, err = r.detachedReason(planned); err != nil || s.reason != "" {
 			return s, err
 		}
 	default:
@@ -154,7 +157,11 @@ func planMain(dir string) (mainStep, error) {
 		if s.reason, err = r.topicReason(pr); err != nil || s.reason != "" {
 			return s, err
 		}
-		s.reason = pr.detail + "."
+		if pr.mergedHead == "" {
+			s.reason = "Local branch already contained in origin/main."
+		} else {
+			s.reason = pr.detail + "."
+		}
 	}
 	s.local, err = git(dir, "rev-parse", "--verify", "--quiet", "refs/heads/main")
 	if err != nil {
@@ -174,14 +181,16 @@ func planMain(dir string) (mainStep, error) {
 			return s, nil
 		}
 	}
-	if r.child != "" {
-		localPin, err := r.treePin(s.local)
+	if len(r.links) != 0 {
+		local, err := treePins(dir, s.local)
 		if err != nil {
 			return s, err
 		}
-		if localPin == "" || r.pin.main == "" {
-			s.reason = "The " + r.child + " submodule layout would change."
-			return s, nil
+		for _, name := range r.linkPaths() {
+			if local[name] == "" || r.links[name].main == "" {
+				s.reason = "The " + name + " submodule layout would change."
+				return s, nil
+			}
 		}
 	}
 	d, err := compare(dir, s.local, s.target)
@@ -207,29 +216,39 @@ func planMain(dir string) (mainStep, error) {
 	if d.behind != 0 {
 		s.action = strings.TrimSpace(s.action + fmt.Sprintf(" Fast-forward main by %d %s to %s.", d.behind, plural(d.behind, "commit"), short(s.target)))
 	}
-	if r.pin.head != r.pin.main {
-		s.action += fmt.Sprintf(" Main records %s at %s; no recursive update.", r.child, short(r.pin.main))
+	for _, name := range r.linkPaths() {
+		if p := r.links[name]; p.head != p.main {
+			s.action += fmt.Sprintf(" Main will pin %s at %s.", printable(name), short(p.main))
+		}
 	}
 	return s, nil
 }
 
-func (r *repo) detachedReason() (string, error) {
-	parent, err := git(r.dir, "rev-parse", "--show-superproject-working-tree")
+func (r *repo) detachedReason(planned map[string]mainStep) (string, error) {
+	parent, path, err := superproject(r.dir)
 	if err != nil {
 		return "", err
 	}
-	if parent == "" || filepath.Dir(r.dir) != parent || !developmentLink(filepath.Base(r.dir)) {
-		return "Detached checkout outside a development submodule.", nil
+	if parent == "" {
+		return "Detached checkout outside a submodule.", nil
 	}
 	p, err := inspect(parent)
 	if err != nil {
 		return "", err
 	}
-	if p.child != filepath.Base(r.dir) || p.pin.conflicted() || p.pin.stage[0] != p.pin.head {
+	pin := p.links[path]
+	if !pin.unchanged() {
 		return "The parent submodule pin is unavailable or has uncommitted changes.", nil
 	}
-	if p.pin.head != r.base {
-		return fmt.Sprintf("The parent pins %s, but origin/main is %s.", short(p.pin.head), short(r.base)), nil
+	required, source := pin.head, "The parent pins"
+	if step, ok := planned[parent]; ok {
+		if p.head != step.head || p.branch != step.branch || p.base != step.target || p.origin != step.origin {
+			return "", errors.New("parent changed during preview")
+		}
+		required, source = pin.main, "The parent will pin"
+	}
+	if required != r.base {
+		return fmt.Sprintf("%s %s, but origin/main is %s.", source, short(required), short(r.base)), nil
 	}
 	d, err := compare(r.dir, r.head, r.base)
 	if err != nil {
@@ -242,12 +261,16 @@ func (r *repo) detachedReason() (string, error) {
 }
 
 func (r *repo) topicReason(pr review) (string, error) {
-	if r.github.main != r.base {
+	originMain := r.github.main
+	if r.github.upstream != "" {
+		originMain = r.github.forkMain
+	}
+	if originMain != r.base {
 		return "GitHub main differs from the fetched tip.", nil
 	}
 	for _, pr := range r.github.prs {
 		if pr.State == "OPEN" {
-			return fmt.Sprintf("PR #%d is still open.", pr.Number), nil
+			return fmt.Sprintf("PR %s is still open.", pr.ref()), nil
 		}
 	}
 	if pr.mergedHead == "" {
@@ -255,6 +278,9 @@ func (r *repo) topicReason(pr review) (string, error) {
 			d, err := compare(r.dir, r.head, r.base)
 			if err != nil {
 				return "", err
+			}
+			if d.ahead == 0 {
+				return "", nil
 			}
 			return fmt.Sprintf("Local branch, %d %s ahead of origin/main. No PR found.", d.ahead, plural(d.ahead, "commit")), nil
 		}
@@ -280,6 +306,8 @@ func (r *repo) topicReason(pr review) (string, error) {
 }
 
 func (s mainStep) apply() error {
+	// Earlier steps have run. Recheck against the actual parent, never
+	// the projected pin used to prepare the preview.
 	now, err := planMain(s.dir)
 	if err != nil {
 		return err
@@ -322,7 +350,7 @@ func (s mainStep) checkCheckout(branch, want string) error {
 		return errors.New(reason)
 	}
 	if s.branch == "(detached)" {
-		if reason, err := r.detachedReason(); err != nil {
+		if reason, err := r.detachedReason(nil); err != nil {
 			return err
 		} else if reason != "" {
 			return errors.New(reason)

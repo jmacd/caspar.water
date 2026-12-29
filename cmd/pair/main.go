@@ -1,4 +1,4 @@
-// Command pair explains the current development chain and previews a return to main.
+// Command pair explains a Git checkout and previews a return to main.
 package main
 
 import (
@@ -42,13 +42,18 @@ func run(args []string) error {
 		return fmt.Errorf("unexpected argument %q; use pair [whereami | status]", flags.Arg(0))
 	}
 
-	repos, err := discover()
+	repos, err := discover(".")
 	if err != nil {
 		return err
 	}
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
 	for _, r := range repos {
-		wg.Go(func() { r.github, r.lookupErr = lookup(r) })
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			r.github, r.lookupErr = lookup(r)
+		})
 	}
 	wg.Wait()
 	report, err := formatReport(repos, mode)
@@ -90,63 +95,88 @@ func formatReport(repos []*repo, mode string) (string, error) {
 	return out.String(), nil
 }
 
-// Follow only the two direct development links. In particular, Sprintr's
-// tools/watertown is a dependency, not another active Watertown checkout.
-func discover() ([]*repo, error) {
-	current, err := git(".", "rev-parse", "--show-toplevel")
+func superproject(dir string) (string, string, error) {
+	parent, err := git(dir, "rev-parse", "--show-superproject-working-tree")
+	if err != nil || parent == "" {
+		return "", "", err
+	}
+	path, err := filepath.Rel(parent, dir)
+	if err != nil || path == "." || !filepath.IsLocal(path) {
+		return "", "", fmt.Errorf("%s is not inside its superproject %s", dir, parent)
+	}
+	return parent, filepath.ToSlash(path), nil
+}
+
+func discover(start string) ([]*repo, error) {
+	current, err := git(start, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
 	root := current
-	for developmentLink(filepath.Base(root)) {
-		parent, err := git(root, "rev-parse", "--show-superproject-working-tree")
+	for {
+		parent, _, err := superproject(root)
 		if err != nil {
 			return nil, err
 		}
-		if parent == "" || filepath.Dir(root) != parent {
+		if parent == "" {
 			break
 		}
 		root = parent
 	}
 	var repos []*repo
-	for {
-		r, err := inspect(root)
+	var visit func(string, string) (*repo, error)
+	visit = func(dir, relative string) (*repo, error) {
+		r, err := inspect(dir)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", root, err)
+			return nil, fmt.Errorf("%s: %w", dir, err)
 		}
-		r.current = root == current
-		if len(repos) > 0 {
-			repos[len(repos)-1].checkout = r
-		}
+		r.current = dir == current
+		r.relative = relative
 		repos = append(repos, r)
-		if r.child == "" {
-			break
+		for _, name := range r.linkPaths() {
+			p := r.links[name]
+			if p.stage[0] == "" && !p.conflicted() {
+				continue // staged removal
+			}
+			if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+				return nil, fmt.Errorf("invalid submodule path %q", name)
+			}
+			path := filepath.Join(dir, name)
+			// Without its own .git an empty submodule resolves to its parent.
+			resolved, err := filepath.EvalSymlinks(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if resolved != path {
+				return nil, fmt.Errorf("refusing to follow submodule symlink at %s", path)
+			}
+			if _, err := os.Lstat(filepath.Join(path, ".git")); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+			top, err := git(path, "rev-parse", "--show-toplevel")
+			if err != nil {
+				return nil, err
+			}
+			if top != path {
+				return nil, fmt.Errorf("%s resolves to a different worktree: %s", path, top)
+			}
+			p.checkout, err = visit(path, filepath.ToSlash(filepath.Join(relative, name)))
+			if err != nil {
+				return nil, err
+			}
+			if p.unchanged() {
+				p.checkout.parentPin = p.head
+			}
 		}
-		root = filepath.Join(root, r.child)
-		// An empty submodule directory would otherwise resolve to its parent.
-		if info, err := os.Lstat(root); os.IsNotExist(err) {
-			break
-		} else if err != nil {
-			return nil, err
-		} else if !info.IsDir() {
-			return nil, fmt.Errorf("%s is not a submodule directory", root)
-		}
-		if _, err := os.Stat(filepath.Join(root, ".git")); os.IsNotExist(err) {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		top, err := git(root, "rev-parse", "--show-toplevel")
-		if err != nil {
-			return nil, err
-		}
-		if top != root {
-			return nil, fmt.Errorf("%s resolves to a different worktree: %s", root, top)
-		}
+		return r, nil
+	}
+	if _, err := visit(root, ""); err != nil {
+		return nil, err
 	}
 	return repos, nil
-}
-
-func developmentLink(path string) bool {
-	return path == "watertown" || path == "sprintr"
 }
