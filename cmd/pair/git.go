@@ -4,31 +4,59 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
 
 type repo struct {
 	dir, origin, head, branch, upstream, tracking string
-	base, merge, child                            string
-	checkout                                      *repo
-	pin                                           pins
+	base, merge, relative                         string
+	links                                         map[string]*pin
 	staged, unstaged, untracked, conflicts        []string
 	current                                       bool
 	github                                        *remote
 	lookupErr                                     error
 }
 
-type pins struct {
+type pin struct {
 	head, main string
+	checkout   *repo
 	// Stage zero is the index normally; 1/2/3 are base/ours/theirs in a conflict.
 	stage [4]string
 }
 
-func (p pins) conflicted() bool {
+func (p *pin) conflicted() bool {
 	return p.stage[1] != "" || p.stage[2] != "" || p.stage[3] != ""
+}
+
+func (p *pin) staged() bool {
+	return !p.conflicted() && p.stage[0] != p.head
+}
+
+func (r *repo) link(name string) *pin {
+	if r.links == nil {
+		r.links = make(map[string]*pin)
+	}
+	if r.links[name] == nil {
+		r.links[name] = &pin{}
+	}
+	return r.links[name]
+}
+
+func (r *repo) linkPaths() []string {
+	return slices.Sorted(maps.Keys(r.links))
+}
+
+func (r *repo) pinChanges() (staged, conflict bool) {
+	for _, p := range r.links {
+		staged = staged || p.staged()
+		conflict = conflict || p.conflicted()
+	}
+	return staged, conflict
 }
 
 func (r *repo) edited() bool {
@@ -36,8 +64,12 @@ func (r *repo) edited() bool {
 }
 
 func (r *repo) modified() bool {
-	return r.edited() || r.pin.conflicted() || r.pin.stage[0] != r.pin.head ||
-		r.checkout != nil && (r.checkout.head != r.pin.stage[0] || r.checkout.modified())
+	for _, p := range r.links {
+		if p.conflicted() || p.staged() || p.checkout != nil && (p.checkout.head != p.stage[0] || p.checkout.modified()) {
+			return true
+		}
+	}
+	return r.edited()
 }
 
 func git(dir string, args ...string) (string, error) {
@@ -100,20 +132,26 @@ func inspect(dir string) (*repo, error) {
 	}
 	// A clean gitlink is absent from status. Read the index as well, even
 	// during a conflict, when there is no single staged value.
-	index, err := git(dir, "ls-files", "--stage", "-z", "--", "watertown", "sprintr")
+	index, err := git(dir, "ls-files", "--stage", "-z")
 	if err != nil {
 		return nil, err
 	}
 	if err := r.parsePins(index); err != nil {
 		return nil, err
 	}
-	if r.child != "" {
-		if r.pin.head, err = r.treePin(r.head); err != nil {
-			return nil, err
-		}
-		if r.pin.main, err = r.treePin(r.base); err != nil {
-			return nil, err
-		}
+	if len(r.links) == 0 {
+		return r, nil
+	}
+	head, err := treePins(dir, r.head)
+	if err != nil {
+		return nil, err
+	}
+	main, err := treePins(dir, r.base)
+	if err != nil {
+		return nil, err
+	}
+	for name, p := range r.links {
+		p.head, p.main = head[name], main[name]
 	}
 	return r, nil
 }
@@ -121,31 +159,34 @@ func inspect(dir string) (*repo, error) {
 func (r *repo) parsePins(index string) error {
 	for entry := range strings.SplitSeq(index, "\x00") {
 		meta, name, _ := strings.Cut(entry, "\t")
-		if !developmentLink(name) || !strings.HasPrefix(meta, "160000 ") {
+		if !strings.HasPrefix(meta, "160000 ") {
 			continue
 		}
 		fields := strings.Fields(meta)
 		if len(fields) != 3 || len(fields[2]) != 1 || fields[2][0] < '0' || fields[2][0] > '3' {
 			return fmt.Errorf("unexpected Git index entry for %s", name)
 		}
-		if r.child != "" && name != r.child {
-			return fmt.Errorf("more than one development submodule in %s", r.dir)
-		}
-		r.child = name
-		r.pin.stage[fields[2][0]-'0'] = fields[1]
+		r.link(name).stage[fields[2][0]-'0'] = fields[1]
 	}
 	return nil
 }
 
-func (r *repo) treePin(commit string) (string, error) {
+func treePins(dir, commit string) (map[string]string, error) {
 	if commit == "" {
-		return "", nil
+		return nil, nil
 	}
-	line, err := git(r.dir, "ls-tree", commit, "--", r.child)
-	if err != nil || !strings.HasPrefix(line, "160000 commit ") {
-		return "", err
+	tree, err := git(dir, "ls-tree", "-rz", commit)
+	if err != nil {
+		return nil, err
 	}
-	return strings.Fields(line)[2], nil
+	pins := make(map[string]string)
+	for entry := range strings.SplitSeq(tree, "\x00") {
+		meta, path, _ := strings.Cut(entry, "\t")
+		if oid, ok := strings.CutPrefix(meta, "160000 commit "); ok {
+			pins[path] = oid
+		}
+	}
+	return pins, nil
 }
 
 func (r *repo) parseStatus(raw string) error {
@@ -178,8 +219,13 @@ func (r *repo) parseStatus(raw string) error {
 				return fmt.Errorf("unexpected git status entry %q", line)
 			}
 			name := f[n-1]
-			if developmentLink(name) && strings.HasPrefix(f[2], "S") {
-				r.child = name
+			// A checkout at another commit belongs to the child. The index
+			// records the parent's work, including removals and conflicts.
+			if f[3] == "160000" || f[4] == "160000" || line[0] == 'u' && f[5] == "160000" {
+				r.link(name)
+				if line[0] == '1' && (f[1][1] == 'D' || f[1][1] == 'T') {
+					r.unstaged = append(r.unstaged, name)
+				}
 				continue
 			}
 			if line[0] == 'u' {

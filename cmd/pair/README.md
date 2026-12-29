@@ -13,11 +13,13 @@ pair main --dry-run    # refresh origin/main and preview the return
 pair main              # preview, then ask before changing checkouts
 ```
 
-Run it inside the checkout you're working on. `(here)` marks the current
-repository. The full path identifies the clone. The command follows the
-direct `watertown` and `sprintr` submodules only, never sibling clones or
-Sprintr's `tools/watertown` dependency. The table, `whereami` and `status`
-are read-only.
+Run it in any Git working tree, including a repository without submodules.
+`(here)` marks the current repository. From inside a submodule, `pair`
+climbs to the outermost superproject and lists every initialized checkout
+recursively. Paths are relative to that root, so `watertown` and
+`watertown/sprintr/tools/watertown` are distinct checkouts. `pair status`
+also shows the pins of uninitialized submodules. The table, `whereami` and
+`status` are read-only.
 
 ## After merging a PR
 
@@ -30,15 +32,17 @@ or type `y` to apply the listed changes.
   `main` only when GitHub confirms that its exact tip was merged into
   `main` and the fetched history includes the merge commit. This works
   for squash merges even when the remote topic branch was deleted.
-- A detached development submodule can return to `main` if the fetched tip
+- A detached submodule can return to `main` if the fetched tip
   matches the parent's unchanged pin and contains the detached commit.
   The local `main` must also be able to fast-forward to that tip.
 - Local edits, untracked files, staged pins, conflicts, a pending Git
   operation or work after the PR keep that repository in place. A local
   `main` with separate commits or in another worktree stays untouched.
-- Each checkout qualifies independently. An unstaged child checkout
-  ahead of its pin does not block the parent. The command never updates
-  submodules recursively, deletes the old branch, stashes or rebases.
+- Each checkout qualifies independently. A child checked out at a different
+  commit from its pin does not block the parent. Switching the parent
+  leaves the child alone. Only a separately previewed step can advance
+  the child. The command never initializes submodules, deletes the old
+  branch, stashes or rebases.
 
 The command rechecks each proposed change before applying it and stops
 on errors. Changes across repositories are not atomic. If it stops, use
@@ -51,7 +55,8 @@ metadata. Git reports wholly untracked directories as a single path.
 
 - **Changes** shows file edits, staged pins and commits ahead of `main`.
   For a merged PR, it counts only commits since the reviewed tip. An
-  advanced child checkout alone does not count as work in the parent.
+  unstaged submodule checkout difference alone does not count as work in
+  the parent.
 - **Behind main** counts commits on GitHub's `main` missing from this
   checkout. `no` means the checkout includes the current `main`; `unknown`
   means GitHub could not be reached, and `pair whereami` says why.

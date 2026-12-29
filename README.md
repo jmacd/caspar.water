@@ -48,9 +48,9 @@ for how readings survive radio and NFS outages.
 
 ## Operations
 
-Run `go install ./cmd/pair` from this repository, then use `pair` anywhere
-inside this checkout, Watertown or Sprintr for a table of branches, changes
-and PRs. `pair whereami` adds a short summary; `pair status` includes
+Run `go install ./cmd/pair` from this repository, then use `pair` in any Git
+working tree for a table of branches, changes and PRs across the repository
+and its initialized submodules. `pair whereami` adds a short summary; `pair status` includes
 submodule details. After merging a PR, use [pair main](cmd/pair/README.md#after-merging-a-pr)
 to preview a return to `main` across the checkouts.
 

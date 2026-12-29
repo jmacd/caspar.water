@@ -30,17 +30,9 @@ func returnToMain(args []string, in io.Reader, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q; use pair main [--dry-run]", flags.Arg(0))
 	}
-	repos, err := discover()
+	repos, err := discover(".")
 	if err != nil {
 		return err
-	}
-	// Discovery stops at dependency boundaries such as sprintr/tools/watertown.
-	parent, err := git(repos[0].dir, "rev-parse", "--show-superproject-working-tree")
-	if err != nil {
-		return err
-	}
-	if parent != "" || repos[0].child == "" {
-		return errors.New("run pair main inside a development chain, not a standalone repository or dependency")
 	}
 	fmt.Fprintln(out, printable(repos[0].dir))
 	fmt.Fprintln(out, "Fetching origin/main separately in each repository...")
@@ -98,7 +90,7 @@ func confirmMain(steps []mainStep, in io.Reader, out io.Writer) error {
 		if err := step.apply(); err != nil {
 			return fmt.Errorf("%s: %w; stopped, run pair status to inspect", step.dir, err)
 		}
-		fmt.Fprintf(out, "  %s: main at %s\n", filepath.Base(step.dir), short(step.target))
+		fmt.Fprintf(out, "  %s: main at %s\n", printable(step.dir), short(step.target))
 	}
 	return nil
 }
@@ -106,13 +98,16 @@ func confirmMain(steps []mainStep, in io.Reader, out io.Writer) error {
 // Nested working-tree drift is normal. A staged gitlink belongs to the
 // parent, so it blocks that transition just like a staged file.
 func (r *repo) holdReason() (string, error) {
+	staged, conflict := r.pinChanges()
 	switch {
 	case r.head == "":
 		return "No checked-out commit.", nil
-	case r.merge != "" || r.pin.conflicted() || len(r.conflicts) != 0:
+	case r.merge != "" || conflict || len(r.conflicts) != 0:
 		return "Merge or conflict in progress.", nil
-	case r.edited() || r.pin.stage[0] != r.pin.head:
-		return "Uncommitted changes.", nil
+	case staged:
+		return "Staged submodule pin.", nil
+	case r.edited():
+		return "Uncommitted changes: " + r.editPaths() + ".", nil
 	case r.base == "":
 		return "Missing origin/main.", nil
 	}
@@ -174,14 +169,16 @@ func planMain(dir string) (mainStep, error) {
 			return s, nil
 		}
 	}
-	if r.child != "" {
-		localPin, err := r.treePin(s.local)
+	if len(r.links) != 0 {
+		local, err := treePins(dir, s.local)
 		if err != nil {
 			return s, err
 		}
-		if localPin == "" || r.pin.main == "" {
-			s.reason = "The " + r.child + " submodule layout would change."
-			return s, nil
+		for _, name := range r.linkPaths() {
+			if local[name] == "" || r.links[name].main == "" {
+				s.reason = "The " + name + " submodule layout would change."
+				return s, nil
+			}
 		}
 	}
 	d, err := compare(dir, s.local, s.target)
@@ -207,29 +204,32 @@ func planMain(dir string) (mainStep, error) {
 	if d.behind != 0 {
 		s.action = strings.TrimSpace(s.action + fmt.Sprintf(" Fast-forward main by %d %s to %s.", d.behind, plural(d.behind, "commit"), short(s.target)))
 	}
-	if r.pin.head != r.pin.main {
-		s.action += fmt.Sprintf(" Main records %s at %s; no recursive update.", r.child, short(r.pin.main))
+	for _, name := range r.linkPaths() {
+		if p := r.links[name]; p.head != p.main {
+			s.action += fmt.Sprintf(" Main records %s at %s; no recursive update.", printable(name), short(p.main))
+		}
 	}
 	return s, nil
 }
 
 func (r *repo) detachedReason() (string, error) {
-	parent, err := git(r.dir, "rev-parse", "--show-superproject-working-tree")
+	parent, path, err := superproject(r.dir)
 	if err != nil {
 		return "", err
 	}
-	if parent == "" || filepath.Dir(r.dir) != parent || !developmentLink(filepath.Base(r.dir)) {
-		return "Detached checkout outside a development submodule.", nil
+	if parent == "" {
+		return "Detached checkout outside a submodule.", nil
 	}
 	p, err := inspect(parent)
 	if err != nil {
 		return "", err
 	}
-	if p.child != filepath.Base(r.dir) || p.pin.conflicted() || p.pin.stage[0] != p.pin.head {
+	pin := p.links[path]
+	if pin == nil || pin.conflicted() || pin.staged() {
 		return "The parent submodule pin is unavailable or has uncommitted changes.", nil
 	}
-	if p.pin.head != r.base {
-		return fmt.Sprintf("The parent pins %s, but origin/main is %s.", short(p.pin.head), short(r.base)), nil
+	if pin.head != r.base {
+		return fmt.Sprintf("The parent pins %s, but origin/main is %s.", short(pin.head), short(r.base)), nil
 	}
 	d, err := compare(r.dir, r.head, r.base)
 	if err != nil {

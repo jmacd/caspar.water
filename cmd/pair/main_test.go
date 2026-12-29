@@ -41,8 +41,7 @@ func TestMergeWithNewerPinAlreadyOnGitHub(t *testing.T) {
 	incoming := commit(base, "upstream")
 	ours := commit(incoming, "latest")
 	r := &repo{
-		base: "cached", merge: "cached", github: &remote{main: "latest", pin: ours},
-		checkout: &repo{dir: dir, head: ours},
+		base: "cached", merge: "cached", github: &remote{main: "latest", pins: map[string]string{"watertown": ours}},
 	}
 	if err := r.parseStatus("# branch.head work\x00u UU S.M. 160000 160000 160000 160000 " +
 		base + " " + ours + " " + incoming + " watertown\x00"); err != nil {
@@ -52,9 +51,11 @@ func TestMergeWithNewerPinAlreadyOnGitHub(t *testing.T) {
 		base, ours, incoming)); err != nil {
 		t.Fatal(err)
 	}
-	r.pin.head, r.pin.main = ours, incoming
+	p := r.links["watertown"]
+	p.head, p.main = ours, incoming
+	p.checkout = &repo{dir: dir, head: ours}
 	var out strings.Builder
-	r.showPin(&out)
+	r.showPin(&out, "watertown")
 	for _, want := range []string{"PIN CONFLICT", "Our pin contains the incoming pin", "GitHub main already records our pin"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, out.String())
@@ -64,7 +65,7 @@ func TestMergeWithNewerPinAlreadyOnGitHub(t *testing.T) {
 		t.Fatal("a pin conflict was counted again as an ordinary file edit")
 	}
 	other := commit(base, "independent")
-	if got := pinConflict(r.checkout, ours, other); !strings.Contains(got, "Neither pin contains") {
+	if got := pinConflict(p.checkout, ours, other); !strings.Contains(got, "Neither pin contains") {
 		t.Fatalf("divergent pins: %s", got)
 	}
 }
@@ -75,18 +76,19 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	reviewed := commit(parent, "reviewed")
 	squash := commit(parent, "squashed")
 	data := fmt.Sprintf(`{"data":{"repository":{"nameWithOwner":"a/repo",
-		"main":{"target":{"oid":%q,"tree":{"entries":[{"name":"sprintr","mode":57344,"oid":"pin"}]}}},
+		"main":{"target":{"oid":%q,"submodules":{"nodes":[{"path":"sprintr","subprojectCommitOid":"pin"},{"path":"tools/watertown","subprojectCommitOid":"other"}]}}},
 		"pullRequests":{"nodes":[
 			{"number":12,"state":"OPEN","headRepository":{"nameWithOwner":"other/repo"}},
 			{"number":11,"state":"MERGED","baseRefName":"main","headRefOid":%q,"mergeCommit":{"oid":%q},"headRepository":{"nameWithOwner":"a/repo"}}
 		]}}}}`, squash, reviewed, squash)
-	gh, err := decodeRemote([]byte(data), "sprintr")
+	gh, err := decodeRemote([]byte(data))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := repo{dir: dir, branch: "work", base: squash, head: reviewed, github: gh}
-	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "PR #11 merged; no commits since") || gh.pin != "pin" {
-		t.Fatalf("review: %+v, pin %s", got, gh.pin)
+	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "PR #11 merged; no commits since") ||
+		gh.pins["sprintr"] != "pin" || gh.pins["tools/watertown"] != "other" {
+		t.Fatalf("review: %+v, pins %v", got, gh.pins)
 	}
 	checkRow := func(want string) {
 		t.Helper()
@@ -126,18 +128,19 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 }
 
 func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
-	inner := &repo{head: "current", checkout: &repo{head: "new"}}
+	inner := &repo{head: "current"}
 	if err := inner.parseStatus("# branch.head main\x001 .M SC.. 160000 160000 160000 old old sprintr\x00"); err != nil {
 		t.Fatal(err)
 	}
-	if err := inner.parsePins("160000 old 0\tsprintr\x00160000 ignore 0\ttools/watertown\x00"); err != nil {
+	if err := inner.parsePins("160000 old 0\tsprintr\x00"); err != nil {
 		t.Fatal(err)
 	}
-	inner.pin.head = "old"
-	outer := repo{child: "watertown", checkout: inner, pin: pins{head: "current", stage: [4]string{"current"}}}
+	inner.links["sprintr"].head = "old"
+	inner.links["sprintr"].checkout = &repo{head: "new"}
+	outer := repo{links: map[string]*pin{"watertown": {head: "current", stage: [4]string{"current"}, checkout: inner}}}
 	var out strings.Builder
-	outer.showPin(&out)
-	if inner.edited() || inner.child != "sprintr" || !strings.Contains(out.String(), "matches checkout; changes are inside watertown") {
+	outer.showPin(&out, "watertown")
+	if inner.edited() || !strings.Contains(out.String(), "matches checkout; changes are inside watertown") {
 		t.Fatalf("nested drift: %s", out.String())
 	}
 	out.Reset()

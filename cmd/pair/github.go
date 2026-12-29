@@ -14,11 +14,16 @@ import (
 
 var githubURL = regexp.MustCompile(`^(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$`)
 
-const query = `query($owner:String!, $name:String!, $branch:String!, $ref:String!) {
+const query = `query($owner:String!, $name:String!, $branch:String!, $ref:String!, $after:String) {
   repository(owner:$owner, name:$name) {
     nameWithOwner
     main:ref(qualifiedName:"refs/heads/main") {
-      target { oid ... on Commit { tree { entries { name mode oid } } } }
+      target { oid ... on Commit {
+        submodules(first:100, after:$after) {
+          nodes { path subprojectCommitOid }
+          pageInfo { hasNextPage endCursor }
+        }
+      } }
     }
     topic:ref(qualifiedName:$ref) { target { oid } }
     pullRequests(headRefName:$branch, first:5, orderBy:{field:UPDATED_AT,direction:DESC}) {
@@ -38,17 +43,22 @@ type pullRequest struct {
 }
 
 type remote struct {
-	main, pin, topic string
-	prs              []pullRequest
+	main, topic string
+	pins        map[string]string
+	prs         []pullRequest
+	next        string
 }
 
 type githubRef struct {
 	Target struct {
-		OID  string
-		Tree struct {
-			Entries []struct {
-				Name, OID string
-				Mode      int
+		OID        string
+		Submodules struct {
+			Nodes []struct {
+				Path, SubprojectCommitOID string
+			}
+			PageInfo struct {
+				HasNextPage bool
+				EndCursor   string
 			}
 		}
 	}
@@ -59,13 +69,38 @@ func lookup(r *repo) (*remote, error) {
 	if parts == nil {
 		return nil, errors.New("no supported github.com origin")
 	}
-	data, err := githubAPI("graphql",
-		"-f", "query="+query, "-f", "owner="+parts[1], "-f", "name="+strings.TrimSuffix(parts[2], ".git"),
-		"-f", "branch="+r.branch, "-f", "ref=refs/heads/"+r.branch)
-	if err != nil {
-		return nil, err
+	base := []string{"graphql",
+		"-f", "query=" + query, "-f", "owner=" + parts[1], "-f", "name=" + strings.TrimSuffix(parts[2], ".git"),
+		"-f", "branch=" + r.branch, "-f", "ref=refs/heads/" + r.branch}
+	var result *remote
+	for {
+		args := base
+		if result != nil {
+			args = append(args, "-f", "after="+result.next)
+		}
+		data, err := githubAPI(args...)
+		if err != nil {
+			return nil, err
+		}
+		page, err := decodeRemote(data)
+		if err != nil {
+			return nil, err
+		}
+		if result == nil {
+			result = page
+		} else {
+			if page.main != result.main || page.topic != result.topic || page.next == result.next {
+				return nil, errors.New("inconsistent GitHub submodule pages")
+			}
+			for name, oid := range page.pins {
+				result.pins[name] = oid
+			}
+			result.next = page.next
+		}
+		if result.next == "" {
+			return result, nil
+		}
 	}
-	return decodeRemote(data, r.child)
 }
 
 func githubAPI(args ...string) ([]byte, error) {
@@ -134,7 +169,7 @@ func (r *repo) compareOnGitHub() (*distance, error) {
 	return &distance{ahead: *result.Ahead + local.ahead, behind: *result.Behind}, nil
 }
 
-func decodeRemote(data []byte, child string) (*remote, error) {
+func decodeRemote(data []byte) (*remote, error) {
 	var result struct {
 		Data struct {
 			Repository struct {
@@ -155,10 +190,15 @@ func decodeRemote(data []byte, child string) (*remote, error) {
 	if gh.Main.Target.OID == "" {
 		return nil, errors.New("could not read GitHub main")
 	}
-	state := &remote{main: gh.Main.Target.OID, topic: gh.Topic.Target.OID}
-	for _, entry := range gh.Main.Target.Tree.Entries {
-		if entry.Name == child && entry.Mode == 0o160000 {
-			state.pin = entry.OID
+	state := &remote{main: gh.Main.Target.OID, topic: gh.Topic.Target.OID, pins: make(map[string]string)}
+	modules := gh.Main.Target.Submodules
+	for _, entry := range modules.Nodes {
+		state.pins[entry.Path] = entry.SubprojectCommitOID
+	}
+	if modules.PageInfo.HasNextPage {
+		state.next = modules.PageInfo.EndCursor
+		if state.next == "" {
+			return nil, errors.New("missing GitHub submodule cursor")
 		}
 	}
 	for _, pr := range gh.PullRequests.Nodes {
