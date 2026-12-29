@@ -56,7 +56,7 @@ func highlightStyle() tcell.Style {
 }
 
 func themedList() *tview.List {
-	return tview.NewList().SetHighlightFullLine(true).SetSelectedStyle(highlightStyle())
+	return tview.NewList().SetHighlightFullLine(true).SetSelectedStyle(highlightStyle()).SetWrapAround(false)
 }
 
 func themedTable() *tview.Table {
