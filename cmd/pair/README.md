@@ -8,7 +8,6 @@ For the Git spelling, put the same executable on `PATH` as `git-pair`.
 pair                   # branch table only
 pair whereami          # add the checkout path and short work summaries
 pair status            # add file, commit, PR and submodule details
-pair whereami --local  # no network
 git pair whereami      # when installed as git-pair
 pair main --dry-run    # refresh origin/main and preview the return
 pair main              # preview, then ask before changing checkouts
@@ -55,8 +54,7 @@ metadata. Git reports wholly untracked directories as a single path.
   advanced child checkout alone does not count as work in the parent.
 - **Behind main** counts commits on GitHub's `main` missing from this
   checkout. `no` means the checkout includes the current `main`; `unknown`
-  means the status could not be verified. With `--local`, both commit
-  counts use the cached `origin/main` instead.
+  means GitHub could not be reached, and `pair whereami` says why.
 - **PR** shows the matching review, including merged PRs. `none` means
   no matching PR was found, `-` marks main or a detached checkout, and
   `not checked` or `unknown` means there is no reliable GitHub verdict.

@@ -103,12 +103,8 @@ func (r *repo) overview(out io.Writer, name string, main *distance, pr review) {
 	fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", name, r.branch, strings.Join(changes, " + "), behind, pr.status)
 }
 
-// mainTip returns the main commit that local Git can read: the cached
-// origin/main with --local, otherwise GitHub's main when it has been fetched.
-func (r *repo) mainTip(local bool) (string, error) {
-	if local {
-		return r.base, nil
-	}
+// mainTip returns GitHub's main when this clone has fetched it, or empty.
+func (r *repo) mainTip() (string, error) {
 	if r.github == nil {
 		return "", nil
 	}
@@ -119,16 +115,16 @@ func (r *repo) mainTip(local bool) (string, error) {
 	return git(r.dir, "rev-parse", "--verify", "--quiet", "--end-of-options", tip+"^{commit}")
 }
 
-func (r *repo) mainDistance(local bool) (*distance, error) {
+func (r *repo) mainDistance() (*distance, error) {
 	if r.head == "" {
 		return nil, nil
 	}
-	tip, err := r.mainTip(local)
+	tip, err := r.mainTip()
 	if err != nil {
 		return nil, err
 	}
 	if tip == "" {
-		if local || r.github == nil {
+		if r.github == nil {
 			return nil, nil
 		}
 		return r.compareOnGitHub()
@@ -140,16 +136,13 @@ func (r *repo) mainDistance(local bool) (*distance, error) {
 	return &d, nil
 }
 
-func (r *repo) report(table io.Writer, work, details *strings.Builder, local bool) error {
+func (r *repo) report(table io.Writer, work, details *strings.Builder) error {
 	name := r.name()
 	if r.current {
 		name += " (here)"
 	}
 	pr := r.review()
-	main, compareErr := r.mainDistance(local)
-	if local && compareErr != nil {
-		return compareErr
-	}
+	main, compareErr := r.mainDistance()
 	r.overview(table, name, main, pr)
 	if work == nil {
 		return nil
@@ -179,24 +172,20 @@ func (r *repo) report(table io.Writer, work, details *strings.Builder, local boo
 	if details == nil {
 		return nil
 	}
-	return r.details(details, name, pr, publication, main, local)
+	return r.details(details, name, pr, publication, main)
 }
 
-func (r *repo) details(out *strings.Builder, name string, pr review, publication string, main *distance, local bool) error {
-	label := "main"
-	if local {
-		label = "origin/main"
-	}
+func (r *repo) details(out *strings.Builder, name string, pr review, publication string, main *distance) error {
 	fmt.Fprintf(out, "\n%s   %s @ %s", name, r.branch, short(r.head))
 	switch {
 	case r.head == "":
 		fmt.Fprintln(out, "   no commits yet")
 	case main == nil:
-		fmt.Fprintf(out, "   %s unknown\n", label)
+		fmt.Fprintln(out, "   main unknown")
 	case *main == distance{}:
-		fmt.Fprintf(out, "   same commit as %s\n", label)
+		fmt.Fprintln(out, "   same commit as main")
 	default:
-		fmt.Fprintf(out, "   vs %s: %s\n", label, *main)
+		fmt.Fprintf(out, "   vs main: %s\n", *main)
 	}
 	if r.merge != "" {
 		fmt.Fprintf(out, "  MERGE IN PROGRESS with %s\n", short(r.merge))
@@ -209,7 +198,7 @@ func (r *repo) details(out *strings.Builder, name string, pr review, publication
 	}
 	// History needs local commits. When main has moved since the last fetch,
 	// list the branch against the fetched copy and omit the main comparison.
-	tip, err := r.mainTip(local)
+	tip, err := r.mainTip()
 	if err != nil {
 		return err
 	}
@@ -231,12 +220,12 @@ func (r *repo) details(out *strings.Builder, name string, pr review, publication
 		}
 	}
 	if base != "" && r.head != "" && r.head != base {
-		if err := r.history(out, base, historyLabel, tip, label); err != nil {
+		if err := r.history(out, base, historyLabel, tip); err != nil {
 			fmt.Fprintf(out, "  Could not summarize branch changes: %s\n", printable(err.Error()))
 		}
 	}
 	if r.child != "" {
-		r.showPin(out, local)
+		r.showPin(out)
 	}
 	return nil
 }
@@ -294,7 +283,7 @@ func (r *repo) files(out *strings.Builder) error {
 }
 
 // tip is the readable main commit for the "already match" note, or empty.
-func (r *repo) history(out *strings.Builder, base, label, tip, mainLabel string) error {
+func (r *repo) history(out *strings.Builder, base, label, tip string) error {
 	log, err := git(r.dir, "log", "--no-decorate", "--format=%h %s", "-3", base+".."+r.head, "--")
 	if err != nil || log == "" {
 		return err
@@ -318,7 +307,7 @@ func (r *repo) history(out *strings.Builder, base, label, tip, mainLabel string)
 			return err
 		}
 		if !overlap(diff, delta) {
-			fmt.Fprintf(out, "  All paths changed on this branch already match %s.\n", mainLabel)
+			fmt.Fprintln(out, "  All paths changed on this branch already match main.")
 		}
 	}
 	for line := range strings.SplitSeq(log, "\n") {
@@ -344,15 +333,12 @@ func overlap(a, b string) bool {
 	return false
 }
 
-func (r *repo) showPin(out *strings.Builder, local bool) {
+func (r *repo) showPin(out *strings.Builder) {
 	p := r.pin
 	child := r.checkout
 	index := p.stage[0]
 	fmt.Fprintf(out, "  %s pin: %s", r.child, short(p.head))
-	switch {
-	case local && r.base != "" && p.main != p.head:
-		fmt.Fprintf(out, " (origin/main: %s)", short(p.main))
-	case !local && r.github != nil && r.github.pin != p.head:
+	if r.github != nil && r.github.pin != p.head {
 		fmt.Fprintf(out, " (main: %s)", short(r.github.pin))
 	}
 	if p.conflicted() {

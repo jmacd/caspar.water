@@ -54,7 +54,7 @@ func TestMergeWithNewerPinAlreadyOnGitHub(t *testing.T) {
 	}
 	r.pin.head, r.pin.main = ours, incoming
 	var out strings.Builder
-	r.showPin(&out, false)
+	r.showPin(&out)
 	for _, want := range []string{"PIN CONFLICT", "Our pin contains the incoming pin", "GitHub main already records our pin"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, out.String())
@@ -88,17 +88,17 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "PR #11 merged; no commits since") || gh.pin != "pin" {
 		t.Fatalf("review: %+v, pin %s", got, gh.pin)
 	}
-	checkRow := func(want string, local bool) {
+	checkRow := func(want string) {
 		t.Helper()
 		var table, work, details strings.Builder
-		if err := r.report(&table, &work, &details, local); err != nil {
+		if err := r.report(&table, &work, &details); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasSuffix(table.String(), want+"\n") {
 			t.Fatalf("expected row ending in %q, got %q", want, table.String())
 		}
 	}
-	checkRow("work\tnone\t1 commit\tmerged #11", false)
+	checkRow("work\tnone\t1 commit\tmerged #11")
 	if reason, err := r.topicReason(r.review()); err != nil || reason != "" {
 		t.Fatalf("reviewed tip should be eligible after a squash: %s, %v", reason, err)
 	}
@@ -115,14 +115,14 @@ func TestSquashMergeAndLaterWork(t *testing.T) {
 	if got := r.review(); got.mergedHead != reviewed || !strings.Contains(got.detail, "1 subsequent commit") {
 		t.Fatalf("follow-up: %+v", got)
 	}
-	checkRow("work\tuncommitted + 1 commit since PR\t1 commit\tmerged #11", false)
+	checkRow("work\tuncommitted + 1 commit since PR\t1 commit\tmerged #11")
 	r.head = commit(squash, "reuse branch name")
 	if r.review().mergedHead != "" {
 		t.Fatal("old PR was attributed to unrelated work")
 	}
-	checkRow("work\tuncommitted + 1 commit\tno\tunknown", false)
+	checkRow("work\tuncommitted + 1 commit\tno\tunknown")
 	r.github = nil
-	checkRow("work\tuncommitted + 1 commit\tno\tnot checked", true)
+	checkRow("work\tuncommitted\tunknown\tnot checked")
 }
 
 func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
@@ -136,7 +136,7 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 	inner.pin.head = "old"
 	outer := repo{child: "watertown", checkout: inner, pin: pins{head: "current", stage: [4]string{"current"}}}
 	var out strings.Builder
-	outer.showPin(&out, false)
+	outer.showPin(&out)
 	if inner.edited() || inner.child != "sprintr" || !strings.Contains(out.String(), "matches checkout; changes are inside watertown") {
 		t.Fatalf("nested drift: %s", out.String())
 	}
@@ -161,13 +161,13 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 
 func TestDefaultReportOnlyShowsTable(t *testing.T) {
 	r := &repo{dir: "/workspace/project", current: true, branch: "topic", head: "same", base: "same", untracked: []string{"new-file"}}
-	report, err := formatReport([]*repo{r}, "", true)
+	report, err := formatReport([]*repo{r}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(report, "\n"), "\n")
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "Repository Branch Changes Behind origin/main PR" ||
-		strings.Join(strings.Fields(lines[1]), " ") != "project (here) topic uncommitted no not checked" {
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "Repository Branch Changes Behind main PR" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "project (here) topic uncommitted unknown not checked" {
 		t.Fatalf("expected only the table header and one repository: %q", report)
 	}
 }
@@ -178,23 +178,12 @@ func TestStatusUsesCurrentMain(t *testing.T) {
 	head := commit(cached, "published work")
 	main := commit(head, "latest main")
 	r := &repo{dir: dir, branch: "topic", head: head, base: cached, github: &remote{main: main}}
-	for _, tc := range []struct {
-		local bool
-		want  string
-	}{
-		{false, "topic none 1 commit none"},
-		{true, "topic 1 commit no not checked"},
-	} {
-		if tc.local {
-			r.github = nil // --local skips the GitHub lookup.
-		}
-		out, err := formatReport([]*repo{r}, "", tc.local)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasSuffix(strings.Join(strings.Fields(out), " "), tc.want) {
-			t.Errorf("wanted %q, got %s", tc.want, out)
-		}
+	out, err := formatReport([]*repo{r}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "topic none 1 commit none"; !strings.HasSuffix(strings.Join(strings.Fields(out), " "), want) {
+		t.Errorf("wanted %q, got %s", want, out)
 	}
 }
 
@@ -212,7 +201,7 @@ func TestStatusWhenCurrentMainIsNotFetched(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r := &repo{dir: dir, origin: "git@github.com:a/project.git", branch: "topic",
 		head: head, base: head, github: &remote{main: main}}
-	out, err := formatReport([]*repo{r}, "", false)
+	out, err := formatReport([]*repo{r}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +211,7 @@ func TestStatusWhenCurrentMainIsNotFetched(t *testing.T) {
 	// GitHub has only the pushed tip; the unpushed commit is counted locally.
 	r.github.topic = head
 	r.head = commit(head, "unpushed")
-	out, err = formatReport([]*repo{r}, "status", false)
+	out, err = formatReport([]*repo{r}, "status")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +228,7 @@ func TestBriefReportKeepsWorkAndLookupFailures(t *testing.T) {
 		unstaged: []string{"README.md"}, lookupErr: fmt.Errorf("offline"),
 	}
 	var table, work, details strings.Builder
-	if err := r.report(&table, &work, nil, false); err != nil {
+	if err := r.report(&table, &work, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(table.String(), "uncommitted\tunknown\tunknown\n") {
@@ -249,7 +238,7 @@ func TestBriefReportKeepsWorkAndLookupFailures(t *testing.T) {
 		!strings.Contains(work.String(), "offline") || strings.Contains(work.String(), "Modified:") {
 		t.Fatalf("brief output: %s", work.String())
 	}
-	if err := r.report(&table, &work, &details, false); err != nil {
+	if err := r.report(&table, &work, &details); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(details.String(), "Modified: README.md") {
