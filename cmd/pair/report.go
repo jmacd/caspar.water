@@ -318,7 +318,9 @@ func (r *repo) history(out *strings.Builder, base, label, tip string) error {
 		if err != nil {
 			return err
 		}
-		if !overlap(diff, delta) {
+		if delta == "" && r.head != tip {
+			fmt.Fprintln(out, "  Compared with main: identical files, different history.")
+		} else if !overlap(diff, delta) {
 			fmt.Fprintln(out, "  All paths changed on this branch already match main.")
 		}
 	}
@@ -345,13 +347,35 @@ func overlap(a, b string) bool {
 	return false
 }
 
+// Compare the two committed snapshots, independently of working-tree edits.
+// Equal trees explain a squash, but never authorize a checkout change.
+func treeNote(dir, a, b string) string {
+	trees, err := git(dir, "rev-parse", a+"^{tree}", b+"^{tree}")
+	if err != nil {
+		return "; file comparison unavailable"
+	}
+	first, second, ok := strings.Cut(trees, "\n")
+	if !ok || first == "" || second == "" {
+		return "; file comparison unavailable"
+	}
+	if first == second {
+		return "; identical files, different history"
+	}
+	return ""
+}
+
 func (r *repo) showPin(out *strings.Builder, path string) {
 	p := r.links[path]
 	child := p.checkout
 	index := p.stage[0]
 	fmt.Fprintf(out, "  %s pin: %s", printable(path), short(p.head))
 	if r.github != nil && r.github.pins[path] != p.head {
-		fmt.Fprintf(out, " (main: %s)", short(r.github.pins[path]))
+		main := r.github.pins[path]
+		fmt.Fprintf(out, " (main: %s", short(main))
+		if child != nil && main != "" && p.head != "" && child.head == p.head {
+			fmt.Fprint(out, treeNote(child.dir, p.head, main))
+		}
+		fmt.Fprint(out, ")")
 	}
 	if p.conflicted() {
 		fmt.Fprintf(out, "\n  PIN CONFLICT: base %s, ours %s, incoming %s\n",
@@ -387,7 +411,7 @@ func (r *repo) showPin(out *strings.Builder, path string) {
 	default:
 		fmt.Fprintf(out, "; checkout %s", short(child.head))
 		if d, err := compare(child.dir, child.head, index); err == nil {
-			fmt.Fprintf(out, " is %s", d)
+			fmt.Fprintf(out, " is %s%s", d, treeNote(child.dir, child.head, index))
 		} else {
 			fmt.Fprint(out, " differs (ancestry unavailable)")
 		}

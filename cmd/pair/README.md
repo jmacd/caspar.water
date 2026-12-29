@@ -82,9 +82,12 @@ metadata. Git reports wholly untracked directories as a single path.
   still includes local history.
 - **Pin** means the commit the parent recorded; `(main: …)` shows the
   pin on `main` when it differs. A checkout ahead of the
-  pin is normal during development. A staged pin changes what the next
-  parent commit would record. If the pin matches but Git shows a modified
-  submodule, look one level deeper for file edits or another changed pin.
+  pin is normal during development. `identical files, different history`
+  means that distinct commits record the same tree, as can happen after a
+  squash merge. `pair main` still checks ancestry. A staged pin changes
+  what the next parent commit would record. If the pin matches but Git
+  shows a modified submodule, look one level deeper for file edits or
+  another changed pin.
 - **Merge in progress** compares staged files to the actual incoming
   commit, which can be older than today's `main`. For a pin conflict,
   `base`, `ours` and `incoming` are the three index entries. Ancestry is

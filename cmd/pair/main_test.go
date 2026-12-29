@@ -162,6 +162,36 @@ func TestNestedCheckoutDriftAndStagedChanges(t *testing.T) {
 	}
 }
 
+func TestPinStatusDistinguishesSquashFromChangedFiles(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "base")
+	reviewed := commit(commit(base, "first"), "reviewed")
+	squash := commit(base, "squash")
+	outer := repo{github: &remote{pins: map[string]string{"noyo": reviewed}}}
+	p := outer.link("noyo")
+	p.head, p.stage[0] = reviewed, reviewed
+	p.checkout = &repo{dir: dir, head: squash}
+	report := func() string {
+		var out strings.Builder
+		outer.showPin(&out, "noyo")
+		return out.String()
+	}
+	const explanation = "identical files, different history"
+	if got := report(); !strings.Contains(got, "1 ahead, 2 behind") || !strings.Contains(got, explanation) {
+		t.Fatalf("squash checkout: %s", got)
+	}
+	p.head, p.stage[0] = squash, squash
+	if got := report(); !strings.Contains(got, explanation) || !strings.Contains(got, "matches checkout") {
+		t.Fatalf("updated parent pin vs main: %s", got)
+	}
+	fixtureGit(t, dir, "update-index", "--add", "--cacheinfo", "160000", base, "nested")
+	changed := fixtureGit(t, dir, "commit-tree", fixtureGit(t, dir, "write-tree"), "-p", base, "-m", "different tree")
+	p.checkout.head = changed
+	if got := report(); strings.Contains(got, explanation) {
+		t.Fatalf("different checkout: %s", got)
+	}
+}
+
 func TestDefaultReportOnlyShowsTable(t *testing.T) {
 	r := &repo{dir: "/workspace/project", current: true, branch: "topic", head: "same", base: "same", untracked: []string{"new-file"}}
 	report, err := formatReport([]*repo{r}, "")
