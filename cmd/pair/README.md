@@ -35,11 +35,15 @@ or type `y` to apply the listed changes.
   exact tip was merged into `main` and the fetched history must include
   the merge commit. This works for squash merges even when the remote
   topic branch was deleted.
-- A detached submodule can return to `main` if the fetched tip contains
-  the detached commit and matches the parent pin. When the preview also
-  advances the parent, it uses the incoming pin. Both steps appear in the
-  same preview. Before switching the child, `pair` rechecks the actual pin.
-  The local `main` must also be able to fast-forward to that tip.
+- A detached submodule can return to `main` when the parent pins the
+  fetched `origin/main` and the local `main` can fast-forward to it.
+  Normally the fetched tip must contain the detached commit. For a squash,
+  the committed trees must be identical and GitHub must confirm that the
+  detached commit was the exact PR head merged into that repository's
+  `main` at the pinned commit. The preview names the PR and both commits.
+- When the preview also advances the parent, it uses the incoming pin.
+  Both steps appear in the same preview. After confirmation, `pair`
+  verifies the history again and checks the actual pin before switching.
 - Local edits, untracked files, staged pins, conflicts, a pending Git
   operation or work after the PR keep that repository in place. A local
   `main` with separate commits or in another worktree stays untouched.
@@ -98,9 +102,9 @@ metadata. Git reports wholly untracked directories as a single path.
   pin on `main` when it differs. A checkout ahead of the
   pin is normal during development. `identical files, different history`
   means that distinct commits record the same tree, as can happen after a
-  squash merge. `pair main` still checks ancestry. A staged pin changes
-  what the next parent commit would record. If the pin matches but Git
-  shows a modified submodule, look one level deeper for file edits or
+  squash merge. Matching files alone never permit a switch. A staged pin
+  changes what the next parent commit would record. If the pin matches but
+  Git shows a modified submodule, look one level deeper for file edits or
   another changed pin.
 - **Merge in progress** compares staged files to the actual incoming
   commit, which can be older than today's `main`. For a pin conflict,

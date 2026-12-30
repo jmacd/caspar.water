@@ -193,6 +193,19 @@ func treePins(dir, commit string) (map[string]string, error) {
 	return pins, nil
 }
 
+// Compare committed snapshots independently of working-tree edits.
+func sameTree(dir, a, b string) (bool, error) {
+	trees, err := git(dir, "rev-parse", a+"^{tree}", b+"^{tree}")
+	if err != nil {
+		return false, err
+	}
+	first, second, ok := strings.Cut(trees, "\n")
+	if !ok || first == "" || second == "" {
+		return false, errors.New("expected two Git tree IDs")
+	}
+	return first == second, nil
+}
+
 func (r *repo) parseStatus(raw string) error {
 	for line := range strings.SplitSeq(raw, "\x00") {
 		switch {

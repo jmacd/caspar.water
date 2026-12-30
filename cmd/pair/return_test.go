@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -288,5 +289,87 @@ func TestMainRestoresDetachedSubmoduleAtParentPin(t *testing.T) {
 	}
 	if err := step.checkCheckout("main", tip); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMainRecoversDetachedSquashOnlyAfterVerification(t *testing.T) {
+	parent, _ := commits(t)
+	source, commit := commits(t)
+	base := commit("", "base")
+	reviewed := commit(commit(base, "first"), "reviewed")
+	squash := commit(base, "squashed")
+	fixtureGit(t, source, "update-ref", "refs/heads/main", squash)
+	fixtureGit(t, source, "update-ref", "refs/heads/reviewed", reviewed)
+	fixtureGit(t, parent, "submodule", "add", source, "child")
+	fixtureGit(t, parent, "commit", "-m", "Pin merged child")
+	dir := filepath.Join(parent, "child")
+	fixtureGit(t, dir, "remote", "set-url", "origin", "https://github.com/example/project.git")
+	fixtureGit(t, dir, "update-ref", "--no-deref", "HEAD", reviewed)
+	fixtureGit(t, dir, "update-ref", "refs/heads/main", base)
+
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	respond := func(head, merge, target, repo, branch, state string) {
+		t.Helper()
+		gh := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' '{"data":{"repository":{"nameWithOwner":"example/project","main":{"target":{
+  "oid":%q,"parents":{"totalCount":1},"associatedPullRequests":{"nodes":[{
+    "number":4,"state":%q,"baseRefName":%q,"baseRepository":{"nameWithOwner":%q},
+    "headRefOid":%q,"mergeCommit":{"oid":%q}
+  }]}
+}}}}}'
+`, target, state, branch, repo, head, merge)
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verified := func() { respond(reviewed, squash, squash, "example/project", "main", "MERGED") }
+	verified()
+	step, err := planMain(dir)
+	if err != nil || !strings.Contains(step.reason, "PR #4") || !strings.Contains(step.action, "Switch to main. Fast-forward main") {
+		t.Fatalf("missing verified squash recovery: %+v, %v", step, err)
+	}
+	for _, tc := range []struct{ head, merge, target, repo, branch, state string }{
+		{base, squash, squash, "example/project", "main", "MERGED"},
+		{reviewed, base, squash, "example/project", "main", "MERGED"},
+		{reviewed, squash, base, "example/project", "main", "MERGED"},
+		{reviewed, squash, squash, "other/project", "main", "MERGED"},
+		{reviewed, squash, squash, "example/project", "release", "MERGED"},
+		{reviewed, squash, squash, "example/project", "main", "CLOSED"},
+	} {
+		respond(tc.head, tc.merge, tc.target, tc.repo, tc.branch, tc.state)
+		if next, err := planMain(dir); err != nil || next.action != "" || !strings.Contains(next.reason, "no verified squash") {
+			t.Fatalf("wrong proof %+v: %+v, %v", tc, next, err)
+		}
+	}
+	if err := step.apply(); err == nil {
+		t.Fatal("used stale GitHub verification after confirmation")
+	}
+	if got := fixtureGit(t, dir, "rev-parse", "HEAD"); got != reviewed {
+		t.Fatalf("unverified checkout moved to %s", got)
+	}
+	verified()
+	if err := confirmMain([]mainStep{step}, strings.NewReader("yes\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.checkCheckout("main", squash); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDetachedSquashRequiresMatchingTrees(t *testing.T) {
+	dir, commit := commits(t)
+	base := commit("", "base")
+	fixtureGit(t, dir, "update-index", "--add", "--cacheinfo", "160000", base, "different")
+	tree := fixtureGit(t, dir, "write-tree")
+	head := fixtureGit(t, dir, "commit-tree", tree, "-p", base, "-m", "private changes")
+	r := repo{dir: dir, head: head, base: commit(base, "main"), origin: "https://github.com/example/project"}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if reason, eligible, err := r.detachedHistory(); err != nil || eligible || !strings.Contains(reason, "outside origin/main") {
+		t.Fatalf("different trees must hold before a GitHub lookup: %q, %v, %v", reason, eligible, err)
 	}
 }
