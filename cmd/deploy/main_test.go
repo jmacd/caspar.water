@@ -79,6 +79,68 @@ Package=watermon|installed|arm64|0.167.0-42|abcdef|123456
 	}
 }
 
+func TestCollectorPromotionIsOneHop(t *testing.T) {
+	for _, tc := range []struct{ name, host string }{
+		{"septicstation", "root@pumphouse"},
+		{"pumphouse", "watershop"},
+	} {
+		from, to, err := collectorRoute("promote", tc.name, "")
+		if err != nil || from.name != tc.name || to.host != tc.host {
+			t.Fatalf("%s: %v -> %v, %v", tc.name, from, to, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"promote", "collector", "gateway"},
+		{"promote", "collector", "watershop"},
+		{"promote", "watertown", "production"},
+		{"promote", "--local", "collector", "pumphouse"},
+		{"install", "collector", "septicstation", "latest"},
+		{"install", "collector", "gateway", "0.167.0-42"},
+	} {
+		if err := run(args, &bytes.Buffer{}); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
+
+func TestPromoteRunningReleaseAcrossArchitectures(t *testing.T) {
+	const version = "0.167.0-42"
+	o := observation{
+		service: "active/running", kind: "package", arch: "arm64", packageArch: "arm64",
+		running: version, installed: version, source: strings.Repeat("a", 40), sparkplug: strings.Repeat("b", 40),
+	}
+	release, err := o.release(target{Architecture: "arm64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	armhf := "sha256:" + strings.Repeat("2", 64)
+	layer := func(arch, digest string) string {
+		return `{"mediaType":"application/vnd.debian.binary-package","digest":"` + digest +
+			`","annotations":{"org.opencontainers.image.title":"watermon_` + version + `_` + arch + `.deb"}}`
+	}
+	manifest := `{"annotations":{"org.opencontainers.image.version":"` + version +
+		`","org.opencontainers.image.revision":"` + o.source + `","us.casparwater.sparkplug.revision":"` + o.sparkplug +
+		`"},"layers":[` + layer("arm64", "sha256:"+strings.Repeat("1", 64)) + "," + layer("armhf", armhf) + `]}`
+	got, digest, err := watermonLayer([]byte(manifest), release, "armhf")
+	if err != nil || got != release || digest != armhf {
+		t.Fatalf("got %+v, %q, %v", got, digest, err)
+	}
+	for _, bad := range []string{
+		strings.ReplaceAll(manifest, "armhf", "amd64"),
+		strings.ReplaceAll(manifest, "arm64", "armhf"),
+		strings.ReplaceAll(manifest, o.source, strings.Repeat("c", 40)),
+		strings.ReplaceAll(manifest, armhf, "unknown"),
+	} {
+		if _, _, err := watermonLayer([]byte(bad), release, "armhf"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	o.kind = "standalone"
+	if _, err := o.release(target{Architecture: "arm64"}); err == nil {
+		t.Fatal("promoted an installed but inactive package")
+	}
+}
+
 func TestReleaseUsesPublishedRevision(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	api := func(path string) ([]byte, error) {

@@ -34,12 +34,16 @@ func inspect(host string) (observation, error) {
 func remote(host string, timeout time.Duration, stdin io.Reader, command ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	return output(ctx, ssh(ctx, host, stdin, command...))
+}
+
+func ssh(ctx context.Context, host string, stdin io.Reader, command ...string) *exec.Cmd {
 	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
 		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
 		"-o", "ForwardAgent=no", host}
 	cmd := exec.CommandContext(ctx, "ssh", append(args, command...)...)
 	cmd.Stdin = stdin
-	return output(ctx, cmd)
+	return cmd
 }
 
 func output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {

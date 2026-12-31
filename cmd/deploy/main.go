@@ -83,7 +83,7 @@ func run(args []string, out io.Writer) error {
 	mode := ""
 	if len(args) > 0 {
 		switch args[0] {
-		case "status", "doctor", "promote":
+		case "status", "doctor", "install", "promote":
 			mode, args = args[0], args[1:]
 		}
 	}
@@ -93,9 +93,12 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
        deploy status [--local] [septicstation|pumphouse|gateway|staging|production]
        deploy doctor [--local]
+       deploy install collector septicstation <version>
+       deploy promote collector <septicstation|pumphouse>
        deploy promote watertown staging
 
-Inspection is read-only. Promotion changes the next instance after the named source.`)
+Inspection is read-only. Install activates a specific release on Septic Station.
+Promotion changes the next instance after the named source.`)
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -103,9 +106,16 @@ Inspection is read-only. Promotion changes the next instance after the named sou
 		}
 		return err
 	}
-	if mode == "promote" {
-		if *local || flags.NArg() != 2 || flags.Arg(0) != "watertown" || flags.Arg(1) != "staging" {
-			return errors.New("expected deploy promote watertown staging")
+	write := mode == "promote" || mode == "install"
+	if write {
+		if *local {
+			return errors.New("--local is for inspection only")
+		}
+		if (mode == "promote" && flags.NArg() != 2) || (mode == "install" && flags.NArg() != 3) {
+			return errors.New("expected a service and source instance; install also requires a version; see deploy --help")
+		}
+		if flags.Arg(0) != "collector" && !(mode == "promote" && flags.Arg(0) == "watertown" && flags.Arg(1) == "staging") {
+			return errors.New("unknown service or promotion source; see deploy --help")
 		}
 	} else if flags.NArg() > 1 || (mode != "status" && flags.NArg() > 0) {
 		return errors.New("unexpected arguments; see deploy --help")
@@ -121,12 +131,15 @@ Inspection is read-only. Promotion changes the next instance after the named sou
 	if mode == "doctor" {
 		return doctor(root, out, *local)
 	}
-	if mode == "promote" {
+	if write && flags.Arg(0) == "watertown" {
 		return promoteImage(out)
 	}
 	targets, err := inventory(root)
 	if err != nil {
 		return err
+	}
+	if write {
+		return deployCollector(out, targets, mode, flags.Arg(1), flags.Arg(2))
 	}
 	only := flags.Arg(0)
 	if only == "watershop" {

@@ -158,6 +158,39 @@ to read Linodes and Domains. It never sources shell profiles. Review a
 Terraform plan separately to check the target, variables and changes.
 Failed checks return a nonzero exit status and leave other results visible.
 
+### Collector promotion
+
+Choose a published **Watermon Debian version** for Septic Station. `deploy`
+uses ORAS (`go install oras.land/oras/cmd/oras@v1.3.2`) on the operator's
+machine to read GHCR. The receiver named
+`gateway` is on Watershop and needs noninteractive `sudo` there. The former
+gateway host stays offline.
+
+```sh
+deploy install collector septicstation 0.167.0-4    # example: first published release
+deploy promote collector septicstation              # Septic Station -> Pumphouse
+deploy promote collector pumphouse                  # Pumphouse -> gateway
+```
+
+Each command installs and restarts one collector. Check `deploy status` and
+the destination's readings before advancing. In particular, verify device
+access after the first native arm64 install on Septic Station. Promotion
+uses the **running package**, even when a newer build is available. It
+matches the Caspar and Sparkplug revisions against the release manifest
+and fetches the destination's architecture. A conflicting destination pin
+in `terraform/collectors.yaml` stops the operation. The tool leaves that
+file alone.
+
+The installer verifies the transfer checksum and package metadata before
+installing. A systemd drop-in switches `collector.service` to
+`/usr/bin/watermon` with the existing configuration. Terraform still owns
+the base unit and standalone fallback. The installer retains the active
+package under `/var/lib/caspar-watermon` for recovery. It checks that the
+process stays up and, on Watershop, owns both receiver ports. On activation
+failure it attempts to restore the previous package or standalone service
+and exits nonzero. Inspect `deploy status <instance>` and the service
+journal after a failed or interrupted rollout.
+
 ### Watershop image promotion
 
 `deploy promote watertown staging` pins Watershop production to the build
@@ -196,7 +229,8 @@ the workflow run number, for example `0.167.0-42`. The same version appears
 in `watermon --version`. OpenTelemetry upgrades remain manual. The package
 owns `/usr/bin/watermon`; station configuration, queues, credentials, units
 and service activation stay with the operator. The Terraform commands below
-still use the existing local binaries.
+still provision the standalone binaries. After adoption the systemd drop-in
+takes precedence over the base unit's executable.
 
 The publish job summary gives one OCI manifest digest for the whole release.
 To retrieve only one architecture with ORAS, set `digest` to the full

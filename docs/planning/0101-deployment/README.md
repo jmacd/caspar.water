@@ -59,15 +59,25 @@ versions remain unpinned. `deploy doctor` distinguished the collector-only
 Watershop state from a full deployment and identified missing local Azure
 and email state. Cloud state and Linode read access were present.
 
+**2026-12-29 UTC — [First publication](https://github.com/jmacd/caspar.water/actions/runs/52459566773).**
+Run 4 published Watermon `0.167.0-4` from `89aa437` for arm64, armhf and
+amd64 under GHCR manifest
+`sha256:7e5daf268fc5cd53d635dbdc92115540e84142a3e33a121c2799859e82337304`.
+
 **2026-12-31 UTC — [Watershop image selection](../../../README.operations.md#watershop-image-promotion).**
 `deploy` reports the two Watertown tiers alongside the collectors. A staging
 promotion pins the digest used by the staging jobs for future production
 runs. Deployment of the new wrappers and the first live promotion remain
 to be verified. The tiers still share scripts and configuration.
 
-The first publication, package upgrade and rollback rehearsal, `edgemon`
-packaging, station adoption and write operations remain open. The existing
-Terraform roots still use local binaries. Record isolated staging and public
-promotion separately.
+**2026-12-31 UTC — [Collector promotion](../../../README.operations.md#collector-promotion).**
+The operator can select a Watermon release on Septic Station, then promote
+the running release to Pumphouse and from there to the gateway on Watershop.
+The installer switches the existing service with a drop-in and attempts to
+restore the previous release on failure. The existing Terraform roots still
+provision local binaries.
+
+Package upgrade and rollback rehearsal, `edgemon` packaging and station
+adoption remain open. Record isolated staging and public promotion separately.
 
 Previous: [0100 Wat accrual accounting](../0100-wat-accrual-accounting/README.md) · [Planning history](../README.md#december-2026) · Next: none yet
