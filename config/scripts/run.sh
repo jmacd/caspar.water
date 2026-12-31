@@ -42,18 +42,37 @@ if [ "$#" -gt 1 ]; then
     WORK=upkeep
 fi
 
-# Refresh the container image once per upkeep. pond.sh uses --pull=missing for
-# the per-command runs below, so without this the image would never update on a
-# timer tick; with it, exactly one registry check happens per tick (instead of
-# one per sub-command).  Selfmon runs natively and has no image.
-case "${TYPE}" in
-    *selfmon) : ;;
-    *)
-        if [[ "${WORK}" != ingest && "${POND_RUNTIME:-container}" != native ]]; then
-            ${EXE} "${INSTANCE}" --pull-image
-        fi
-        ;;
-esac
+# Timer jobs are short-lived. A pulled tag alone is not evidence that a
+# particular build ran, or that all the steps succeeded.
+record_image() {
+    local tmp
+    # A maintenance-only job cannot certify the next ingestion build.
+    [[ "$WORK" != upkeep ]] || return 0
+    tmp=$(mktemp "${IMAGE_RECORD}.XXXXXX")
+    printf '%s %s\n' "$1" "$RUN_IMAGE" > "$tmp"
+    mv -f "$tmp" "$IMAGE_RECORD"
+}
+
+IMAGE_RECORD=""
+if [[ "${POND_RUNTIME:-container}" != native && "$TYPE" != *selfmon ]]; then
+    mkdir -p "${BASE_DIR}/state"
+    IMAGE_RECORD="${BASE_DIR}/state/${INSTANCE}.image"
+    RUN_IMAGE="- -"
+    record_image starting
+    trap 'record_image failed' EXIT
+    unset POND_RUN_DIGEST
+    if [[ "$WORK" != ingest ]]; then
+        "$EXE" "$INSTANCE" --pull-image
+    fi
+    image=$("$EXE" "$INSTANCE" --run-image)
+    if [[ ! "$image" =~ ^sha256:[0-9a-f]{64}\ [0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Invalid Watertown image identity for $INSTANCE: $image" >&2
+        exit 1
+    fi
+    RUN_IMAGE=$image
+    export POND_RUN_DIGEST="${RUN_IMAGE%% *}"
+    record_image running
+fi
 
 # Site build steps run through site_step. After the first failure it skips the
 # remaining build steps, and the site case republishes the last successful
@@ -243,4 +262,9 @@ fi
 if [ -n "${SITE_FAILURE}" ]; then
     echo "ERROR: site build failed (${SITE_FAILURE}); republished the last successful pages with current pond statuses" >&2
     exit 1
+fi
+
+if [[ -n "${IMAGE_RECORD:-}" ]]; then
+    record_image success
+    trap - EXIT
 fi

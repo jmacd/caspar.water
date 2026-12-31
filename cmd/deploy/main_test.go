@@ -1,12 +1,54 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLocalReportFollowsPromotionOrder(t *testing.T) {
+	var out bytes.Buffer
+	if err := report(&out, nil, "", false, true); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 6 {
+		t.Fatal(out.String())
+	}
+	for i, want := range []string{"collector septicstation", "collector pumphouse", "collector gateway", "watertown staging", "watertown production"} {
+		if got := strings.Join(strings.Fields(lines[i+1])[:2], " "); got != want {
+			t.Errorf("row %d: got %s, want %s", i, got, want)
+		}
+	}
+}
+
+func TestPromotionRequiresOneSuccessfulStagedDigest(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	const selected = "selected latest-arm64\n"
+	for _, tc := range []struct {
+		state, digest, want string
+		failed              bool
+	}{
+		{"success", a, a, false},
+		{"success", b, "", false},
+		{"running", a, "", false},
+		{"failed", a, "", true},
+		{"success", "latest-arm64", "", true},
+	} {
+		report := selected + "water-staging success " + a + " 0.165.228\nsite-staging " + tc.state + " " + tc.digest + " 0.165.228\n"
+		r, err := parseImageReport("staging", report)
+		if r.digest != tc.want || (err != nil) != tc.failed {
+			t.Errorf("%s: got %+v, %v", report, r, err)
+		}
+	}
+	r, err := parseImageReport("staging", selected+"site-staging unobserved - -\ncache "+a+" 0.165.228\n")
+	if err != nil || r.digest != "" || r.running != "-" || !strings.Contains(r.status, "cached") {
+		t.Fatalf("cache is not evidence of a run: %+v, %v", r, err)
+	}
+}
 
 func TestInstalledPackageIsNotNecessarilyRunning(t *testing.T) {
 	const service = `Debian=arm64

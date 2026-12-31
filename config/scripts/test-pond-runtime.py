@@ -75,6 +75,10 @@ test "$?" = 42
 shift
 flock -n -s -E 42 "$LOCK" true
 test "$?" = 42 || exit 1
+if [[ $1 == --run-image ]]; then
+    printf 'sha256:%064d 0.165.228\\n' 1
+    exit
+fi
 echo "$*"
 """)
         ingest = "run /etc/ingest"
@@ -93,6 +97,59 @@ echo "$*"
                 result = self.run_host("run.sh", instance, "upkeep", **env)
                 self.assertEqual(result.returncode, 0 if split else 2, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), upkeep if split else [])
+
+    def test_promotion_changes_only_future_production_runs(self):
+        self.instance_env("site-prod")
+        self.instance_env("water-prod")
+        self.instance_env("water-staging")
+        state = self.root / "state"
+        state.mkdir()
+        pin = state / "watertown-production.digest"
+        staged = "sha256:" + "a" * 64
+        previous = "sha256:" + "b" * 64
+        pin.write_text(previous + "\n")
+        self.executable(self.bin / "podman", """#!/bin/bash
+case $1 in
+    pull) exit "${PULL_EXIT:-0}" ;;
+    image) echo "${5##*@}" ;;
+    run) echo "${@: -2:1}" ;;
+    *) exit 1 ;;
+esac
+""")
+        result = self.run_host("pond.sh", "site-prod", "--pin-production", staged, PULL_EXIT="7")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(pin.read_text().strip(), previous)
+        result = self.run_host("pond.sh", "site-prod", "--pin-production", staged)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for instance, current, expected in [
+            ("water-prod", "", "@" + staged),
+            ("water-prod", previous, "@" + previous),
+            ("water-staging", "", ":latest-arm64"),
+        ]:
+            result = self.run_host("pond.sh", instance, "list", MACHINE="arm64", POND_RUN_DIGEST=current)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "ghcr.io/jmacd/watertown/watertown" + expected)
+        pin.write_text("not-a-digest\n")
+        self.assertNotEqual(self.run_host("pond.sh", "water-prod", "list").returncode, 0)
+
+    def test_run_reports_the_digest_it_used_and_invalidates_success_on_failure(self):
+        self.instance_env("septic-staging")
+        self.executable(self.bin / "podman", """#!/bin/bash
+case $1 in
+    pull) exit 0 ;;
+    image) printf 'sha256:%064d 0.165.228\\n' 1 ;;
+    run) echo "$*"; exit "${RUN_EXIT:-0}" ;;
+    *) exit 1 ;;
+esac
+""")
+        digest = "sha256:" + "1".zfill(64)
+        evidence = self.root / "state/septic-staging.image"
+        for code, status in [(0, "success"), (7, "failed")]:
+            result = self.run_host("run.sh", "septic-staging", MACHINE="arm64", RUN_EXIT=str(code),
+                                   XDG_RUNTIME_DIR=str(self.root))
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertIn("watertown@" + digest, result.stdout)
+            self.assertEqual(evidence.read_text(), f"{status} {digest} 0.165.228\n")
 
     def test_prod_command_preserves_arguments_and_resolves_read_only_mounts(self):
         build = self.root / "build-1"

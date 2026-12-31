@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
@@ -21,17 +22,24 @@ type observation struct {
 }
 
 func inspect(host string) (observation, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
-		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
-		"-o", "ForwardAgent=no", host, "bash", "-s")
-	cmd.Stdin = strings.NewReader(probe)
-	data, err := output(ctx, cmd)
+	data, err := remote(host, 20*time.Second, strings.NewReader(probe), "bash", "-s")
 	if err != nil {
 		return observation{}, err
 	}
 	return parseObservation(string(data))
+}
+
+// SSH joins command arguments into shell text. Use only fixed commands and
+// validated identifiers; send probes and package bytes on stdin.
+func remote(host string, timeout time.Duration, stdin io.Reader, command ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
+		"-o", "ForwardAgent=no", host}
+	cmd := exec.CommandContext(ctx, "ssh", append(args, command...)...)
+	cmd.Stdin = stdin
+	return output(ctx, cmd)
 }
 
 func output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {

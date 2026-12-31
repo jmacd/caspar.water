@@ -59,6 +59,12 @@ versions remain unpinned. `deploy doctor` distinguished the collector-only
 Watershop state from a full deployment and identified missing local Azure
 and email state. Cloud state and Linode read access were present.
 
+**2026-12-31 UTC — [Watershop image selection](../../../README.operations.md#watershop-image-promotion).**
+`deploy` reports the two Watertown tiers alongside the collectors. A staging
+promotion pins the digest used by the staging jobs for future production
+runs. Deployment of the new wrappers and the first live promotion remain
+to be verified. The tiers still share scripts and configuration.
+
 The first publication, package upgrade and rollback rehearsal, `edgemon`
 packaging, station adoption and write operations remain open. The existing
 Terraform roots still use local binaries. Record isolated staging and public

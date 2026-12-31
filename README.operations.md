@@ -122,11 +122,14 @@ Set `KEEP_WATER_SMOKE=1` to retain the temporary pond for inspection.
 ## Collector inventory
 
 Use `caspar.water4` for staging and production. Run `go install ./cmd/deploy`
-from the repository root. The command is read-only.
+from the repository root. Inspection is read-only.
 
 ```sh
-deploy                     # all three stations
+deploy                     # three collectors, then Watershop staging and production
 deploy status pumphouse    # service, executable and installed package revisions
+deploy status gateway      # the receiver on Watershop (also accepts watershop)
+deploy status staging      # individual timer jobs and image digests
+deploy status production   # selected image and the build each job used
 deploy doctor              # local Terraform state and Linode read access
 deploy --local             # desired versions only, from any Caspar checkout
 deploy doctor --local      # local prerequisites, without API calls
@@ -139,7 +142,7 @@ comes from `dpkg-query`. Installing a package leaves a standalone collector
 running until its unit switches to the packaged executable. Standalone
 binaries report their distribution version but lack a packaged source record.
 
-**Desired** comes from [terraform/collectors.yaml](terraform/collectors.yaml).
+For collectors, **Selected** comes from [terraform/collectors.yaml](terraform/collectors.yaml).
 An empty version leaves the station unpinned. **Latest** is the release
 version from the last successful `main` push of the Watermon workflow, read
 through `gh` using that commit's manifest. Branch builds do not count. A
@@ -154,6 +157,29 @@ copy before proceeding. The live check uses the exported `TF_VAR_li_token`
 to read Linodes and Domains. It never sources shell profiles. Review a
 Terraform plan separately to check the target, variables and changes.
 Failed checks return a nonzero exit status and leave other results visible.
+
+### Watershop image promotion
+
+`deploy promote watertown staging` pins Watershop production to the build
+used on staging. The argument names the source. The command checks that all
+staging jobs have completed successfully on one digest, pulls that digest,
+and atomically writes `~/watertown/state/watertown-production.digest` on
+Watershop. Each production timer picks it up on its next run. A run already
+in progress finishes with the digest it started with. GitHub tags, the
+native Selfmon package and cloud jobs keep their own release schedules.
+
+Deploy the updated `pond.sh` and `run.sh` together through a reviewed
+Watershop configuration rollout before the first promotion. Every Watershop
+apply uploads the shared scripts. Staging tracks `latest-arm64` and production
+continues using `prod-arm64` until its first local pin. Keep the pin outside
+the configuration upload and preserve it when restoring the host.
+
+Watertown jobs use short-lived containers. **Running** shows the image used
+by the current or last job for each pond, recorded in `state/<instance>.image`.
+`deploy status` lists full digests and individual outcomes. During a rollout
+different jobs can show different versions; wait for staging to converge.
+On an older installation the cached version is labelled separately and
+cannot be promoted. Check production after its timers have run.
 
 ## Watermon Debian packages
 

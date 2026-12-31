@@ -20,6 +20,7 @@ if [ ! -f "${ENV_FILE}" ]; then
     exit 1
 fi
 
+# shellcheck source=/dev/null
 source "${ENV_FILE}"
 
 # Detect architecture
@@ -29,31 +30,54 @@ case "$(uname -m)" in
     *)             ARCH="$(uname -m)" ;;
 esac
 
-# Image selection: staging uses latest, prod uses the promoted image.
-# Both are mutable tags.  run.sh refreshes the image once per timer tick via
-# `pond.sh <instance> --pull-image`; the individual `podman run` invocations
-# below use --pull=missing so they reuse the already-pulled local image instead
-# of each re-checking the registry (which GHCR counts as a download).
-if [[ "${INSTANCE}" == *-staging ]]; then
-    IMAGE="ghcr.io/jmacd/watertown/watertown:latest-${ARCH}"
+# A scheduled run keeps one digest even if a different timer pulls latest
+# or the operator promotes staging between two pond commands.
+REPO=ghcr.io/jmacd/watertown/watertown
+PIN="${BASE_DIR}/state/watertown-production.digest"
+if [[ "${1:-}" == --pin-production ]]; then
+    if [[ "$INSTANCE" != site-prod || $# != 2 || ! "$2" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        echo "Expected site-prod --pin-production sha256:<digest>" >&2
+        exit 2
+    fi
+    exec 9>"${PIN}.lock"
+    flock -n 9 || { echo "Another production promotion is in progress" >&2; exit 1; }
+    podman pull "${REPO}@$2"
+    actual=$(podman image inspect --format '{{.Digest}}' "${REPO}@$2")
+    [[ "$actual" == "$2" ]] || { echo "Pulled digest differs from staging: $actual" >&2; exit 1; }
+    tmp=$(mktemp "${PIN}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    printf '%s\n' "$2" > "$tmp"
+    mv -fT "$tmp" "$PIN"
+    exit 0
+fi
+DIGEST=${POND_RUN_DIGEST:-}
+if [[ -z "$DIGEST" && "$INSTANCE" == *-prod && ( -e "$PIN" || -L "$PIN" ) ]]; then
+    DIGEST=$(cat "$PIN")
+    [[ -n "$DIGEST" ]] || { echo "Empty production pin: $PIN" >&2; exit 1; }
+fi
+if [[ -n "$DIGEST" ]]; then
+    [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid Watertown image digest" >&2; exit 1; }
+    IMAGE="${REPO}@${DIGEST}"
+elif [[ "${INSTANCE}" == *-staging ]]; then
+    IMAGE="${REPO}:latest-${ARCH}"
 else
-    IMAGE="ghcr.io/jmacd/watertown/watertown:prod-${ARCH}"
+    # Preserve the existing production channel until the first local promotion.
+    IMAGE="${REPO}:prod-${ARCH}"
 fi
 
-# One-shot image refresh: fetch the mutable tag once (a single registry check)
-# so the per-command runs in this tick can use --pull=missing.
 if [ "${1:-}" = "--pull-image" ]; then
     exec podman pull "${IMAGE}"
 fi
-
-PULL="--pull=missing"
+if [ "${1:-}" = "--run-image" ]; then
+    exec podman image inspect --format '{{.Digest}} {{index .Labels "org.opencontainers.image.version"}}' "${IMAGE}"
+fi
 
 # Volume name from env file (POND_VOLUME)
 VOLUME="${POND_VOLUME:-pond-${INSTANCE}}"
 
 # Base podman args
 PODMAN_ARGS=(
-    run ${PULL} --rm
+    run --pull=missing --rm
     --network=host
     --env-file "${ENV_FILE}"
     -e POND=/pond

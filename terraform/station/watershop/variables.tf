@@ -139,8 +139,8 @@ variable "selfmon_incremental_packs" {
 }
 
 # Production deployment is opt-in so routine staging/selfmon applies never
-# quiesce the continuously running production instances. Production upgrades
-# explicitly set this flag after the `prod-<arch>` image has been promoted.
+# quiesce the continuously running production instances. Image-only promotion
+# uses deploy promote watertown staging and needs no Terraform apply.
 variable "deploy_production" {
   description = "Include production instances in this apply. Enable only for an intentional production deployment."
   type        = bool
