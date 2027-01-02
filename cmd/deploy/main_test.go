@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -269,6 +270,59 @@ func TestReleaseUsesPublishedRevision(t *testing.T) {
 	denied := errors.New("access denied")
 	if _, err := releaseFromRun(run, func(string) ([]byte, error) { return nil, denied }); !errors.Is(err, denied) {
 		t.Fatalf("manifest lookup failed: %v", err)
+	}
+}
+
+func TestConfigComparisonUsesFullChecksumsAndAllApplicableReferences(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	other := hash[:63] + "b"
+	for _, tc := range []struct{ host, git, tf, want string }{
+		{hash, hash, "-", "match"},
+		{hash, "-", hash, "match"},
+		{hash, other, hash, "differs"},
+		{hash, hash, other, "differs"},
+		{hash, "-", "-", "unknown"},
+		{hash[:8], hash, "-", "unknown"},
+	} {
+		got, err := configResult(tc.host, tc.git, tc.tf)
+		if got != tc.want || (err == nil) != (tc.want == "match") {
+			t.Errorf("%+v: %s, %v", tc, got, err)
+		}
+	}
+}
+
+func TestRenderedConfigUsesOnlyActiveStateForTheRequestedTier(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "terraform", "station", "watershop")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	state := `{"version":4,"resources":[
+		{"mode":"managed","type":"local_file","name":"staging_site_configs","instances":[
+			{"index_key":"site","deposed":"old","attributes":{"content_sha256":"retired"}},
+			{"index_key":"site","attributes":{"content_sha256":"` + hash + `"}},
+			{"index_key":"noyo","attributes":{"content_sha256":"invalid"}}]},
+		{"mode":"managed","type":"local_file","name":"production_site_configs","instances":[
+			{"index_key":"site","status":"tainted","attributes":{"content_sha256":"` + hash + `"}}]}
+	]}`
+	if err := os.WriteFile(filepath.Join(dir, "terraform.tfstate"), []byte(state), 0600); err != nil {
+		t.Fatal(err)
+	}
+	baseline := configBaseline{root: root, states: make(map[string]map[string]json.RawMessage)}
+	for _, tc := range []struct{ tier, file, want string }{
+		{"staging", "site-staging.yaml", hash},
+		{"production", "site-prod.yaml", "unknown"},
+		{"staging", "noyo-staging.yaml", "unknown"},
+	} {
+		source, err := configReference(tc.tier, tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		git, tf, err := baseline.hashes(source)
+		if git != "-" || tf != tc.want || (err != nil) != (tc.want == "unknown") {
+			t.Errorf("%s: got %s, %s, %v", tc.file, git, tf, err)
+		}
 	}
 }
 

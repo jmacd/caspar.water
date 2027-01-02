@@ -133,6 +133,8 @@ deploy status staging      # per-job builds, last success and next run (UTC)
 deploy status production   # selected image and the build each job used
 deploy status selfmon      # native package and Selfmon timer on Watershop
 deploy status cloud        # native production jobs via Watershop's cloud SSH alias
+deploy status --config     # compare host YAML with Git and local Terraform state
+deploy status --config staging  # restrict the comparison to one instance
 deploy status -v staging   # full diagnostics for one instance
 deploy status --verbose    # full diagnostics for all instances
 deploy doctor              # local Terraform state and Linode read access
@@ -174,10 +176,19 @@ each job's state, last successful systemd completion and next timer in UTC.
 The job result and the health of individual sensor readings are separate.
 
 **Config** means the deployed Caspar Water Git revision. Current installs
-do not record it. `status --verbose` reports the SHA-256 of the corresponding YAML
-file on disk separately; the file can change after a job starts. Promotion
-details describe the next destination and the source evidence available
-now. A version in a journal is insufficient to promote an image by digest.
+do not record it. `status --verbose` shows the full YAML fingerprints and
+the evidence for the next promotion. A version in a journal is insufficient
+to promote an image by digest.
+
+`deploy status --config` reads the primary YAML files on disk. **Git HEAD**
+compares directly copied files with committed bytes, excluding working
+tree edits. **TF state** uses the checksum recorded by the corresponding
+local Terraform root for rendered YAML and the two sender configurations.
+`-` means that reference does not apply. The table shows eight characters
+of each SHA-256; `match` requires equality of the full hashes. Differences
+and unavailable required evidence return a nonzero exit status. A match
+describes the file today, not which commit deployed it or which settings
+a running process loaded.
 
 `deploy doctor` checks for expected resource addresses in the local state
 files. In particular, Watershop needs both the collector and pond records

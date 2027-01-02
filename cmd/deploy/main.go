@@ -86,14 +86,16 @@ func run(args []string, out io.Writer) error {
 	}
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	local := flags.Bool("local", false, "skip all network checks")
-	var verbose bool
+	var verbose, config bool
 	if mode == "status" {
+		flags.BoolVar(&config, "config", false, "compare host YAML with Git and local Terraform state")
 		flags.BoolVar(&verbose, "verbose", false, "include paths, hashes and full run details")
 		flags.BoolVar(&verbose, "v", false, "same as --verbose")
 	}
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
        deploy status [--local] [-v|--verbose] [instance]
+       deploy status --config [instance]
        deploy doctor [--local]
        deploy install collector septicstation <version>
        deploy promote collector <septicstation|pumphouse>
@@ -109,6 +111,9 @@ Promotion changes the next instance after the named source.`)
 			return nil
 		}
 		return err
+	}
+	if config && (*local || verbose) {
+		return errors.New("use deploy status --config [instance] without --local or --verbose")
 	}
 	write := mode == "promote" || mode == "install"
 	if write {
@@ -149,30 +154,37 @@ Promotion changes the next instance after the named source.`)
 	if only == "watershop" {
 		only = "gateway"
 	}
-	return report(out, targets, only, reportOptions{status: mode == "status", verbose: verbose, local: *local})
+	opts := reportOptions{status: mode == "status", verbose: verbose, local: *local}
+	if config {
+		opts.configRoot = root
+	}
+	return report(out, targets, only, opts)
 }
 
 type reportOptions struct {
 	status, verbose, local bool
+	configRoot             string
+}
+
+type stationRow struct {
+	station
+	live observation
+	err  error
 }
 
 func report(out io.Writer, targets map[string]target, only string, opts reportOptions) error {
-	type row struct {
-		station
-		live observation
-		err  error
-	}
-	var rows []*row
+	var rows []*stationRow
 	var runtimes []*runtimeRow
 	var wg sync.WaitGroup
+	configOnly := opts.configRoot != ""
 	for _, station := range stations {
 		if only != "" && only != station.name {
 			continue
 		}
-		r := &row{station: station}
+		r := &stationRow{station: station}
 		rows = append(rows, r)
 		if !opts.local {
-			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name) })
+			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name, configOnly) })
 		}
 	}
 	roles := []string{"staging", "production"}
@@ -186,14 +198,18 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 		r := &runtimeRow{tier: tier}
 		runtimes = append(runtimes, r)
 		if !opts.local {
-			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier) })
-			if tier == "staging" || tier == "production" {
+			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier, configOnly) })
+			if !configOnly && (tier == "staging" || tier == "production") {
 				wg.Go(func() { r.image, r.imageErr = inspectImage(r.tier) })
 			}
 		}
 	}
 	if len(rows)+len(runtimes) == 0 {
 		return fmt.Errorf("unknown instance %q", only)
+	}
+	if configOnly {
+		wg.Wait()
+		return compareConfig(out, opts.configRoot, rows, runtimes)
 	}
 	latest := "not checked"
 	var failures []error

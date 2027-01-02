@@ -13,6 +13,7 @@ import sys
 os.environ.update(LC_ALL="C", TZ="UTC")
 root = Path.home() / "watertown"
 role = sys.argv[1]
+config_only = sys.argv[2:] == ["config"]
 
 
 def output(*args):
@@ -54,7 +55,7 @@ def builds(unit, invocation):
     return sorted(versions)
 
 
-def job(name, config, prefix):
+def job(name, prefix):
     unit = prefix + name + ".service"
     timer = prefix + name + ".timer"
     text = output("systemctl", "--user", "show", unit, timer,
@@ -71,18 +72,19 @@ def job(name, config, prefix):
     # for our Type=oneshot services, including before a later failed run.
     success = journal("USER_UNIT=" + unit, "MESSAGE_ID=39f53479d3a045ac8e11786248231fbf",
                       "JOB_RESULT=done", fields="USER_UNIT", limit=1)
-    return dict(name=name, active=service["ActiveState"], result=service["Result"],
+    return dict(active=service["ActiveState"], result=service["Result"],
                 timer=schedule["ActiveState"], enabled=schedule["UnitFileState"],
                 start=service["ExecMainStartTimestamp"], end=service["ExecMainExitTimestamp"],
                 lastOK=timestamp(success[0]["__REALTIME_TIMESTAMP"]) if success else "",
-                next=timestamp(upcoming.get(timer)), versions=builds(unit, service.get("InvocationID")),
-                file=config, sha256=hashlib.sha256((root / "config" / config).read_bytes()).hexdigest())
+                next=timestamp(upcoming.get(timer)), versions=builds(unit, service.get("InvocationID")))
 
 
-upcoming = {item["unit"]: item["next"] for item in json.loads(output(
-    "systemctl", "--user", "list-timers", "--all", "--output=json", "pond*"))}
-report = {"jobs": [], "arch": output("dpkg", "--print-architecture")}
-if role in ("selfmon", "cloud"):
+report = {"jobs": []}
+if not config_only:
+    upcoming = {item["unit"]: item["next"] for item in json.loads(output(
+        "systemctl", "--user", "list-timers", "--all", "--output=json", "pond*"))}
+    report["arch"] = output("dpkg", "--print-architecture")
+if not config_only and role in ("selfmon", "cloud"):
     report["package"] = output("dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", "watertown")
     report["binary"] = output("/usr/bin/pond", "--version")
     channel_file = "site-prod.env" if role == "cloud" else "watershop-selfmon.env"
@@ -106,9 +108,13 @@ elif role in ("staging", "production"):
         specs.append((name, config + ".yaml", "pond@"))
 else:
     raise ValueError("unknown deployment role")
-for spec in specs:
+for name, config, prefix in specs:
+    entry = dict(name=name, file=config)
     try:
-        report["jobs"].append(job(*spec))
+        entry["sha256"] = hashlib.sha256((root / "config" / config).read_bytes()).hexdigest()
+        if not config_only:
+            entry.update(job(name, prefix))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        report["jobs"].append(dict(name=spec[0], error=str(exc)))
+        entry["error"] = str(exc)
+    report["jobs"].append(entry)
 print(json.dumps(report))

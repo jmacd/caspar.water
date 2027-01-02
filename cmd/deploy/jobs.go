@@ -33,8 +33,11 @@ type runtimeRow struct {
 	jobsErr  error
 }
 
-func inspectJobs(role string) (jobReport, error) {
+func inspectJobs(role string, configOnly bool) (jobReport, error) {
 	command := []string{"python3", "-", role}
+	if configOnly {
+		command = append(command, "config")
+	}
 	if role == "cloud" {
 		// Only Watershop has the deployment's cloud SSH alias.
 		command = append(append([]string{"ssh"}, sshArgs("cloud")...), command...)
@@ -50,7 +53,7 @@ func inspectJobs(role string) (jobReport, error) {
 	if len(report.Jobs) == 0 {
 		return report, errors.New("no scheduled jobs found")
 	}
-	if role == "cloud" || role == "selfmon" {
+	if !configOnly && (role == "cloud" || role == "selfmon") {
 		version, installed := strings.CutPrefix(report.Package, "installed ")
 		if !installed || !imageVersion.MatchString(version) || report.Binary != "pond "+version {
 			return report, fmt.Errorf("native Watertown package %q, binary %q", report.Package, report.Binary)

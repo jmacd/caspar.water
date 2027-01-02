@@ -72,4 +72,11 @@ The YAML fingerprints describe files on disk. Journal version labels
 do not authorize promotion. This inspection used the existing installations;
 no host rollout was required.
 
+**2027-01-02 UTC — [Configuration comparison](../../../cmd/deploy/config.go).**
+`deploy status --config` compared 15 primary YAML files with the applicable
+references: committed bytes at [7cc5f6c](https://github.com/jmacd/caspar.water/commit/7cc5f6ce79824e84170064199b7d3b112f619d74)
+for direct copies and local Terraform checksums for rendered files and
+station inputs. All 15 matched. A deployment record is still needed to
+identify the revision applied, including scripts, units and settings.
+
 Previous: [0101 Deployment](../0101-deployment/README.md) · [Planning history](../README.md#january-2027) · Next: none yet

@@ -23,17 +23,23 @@ type observation struct {
 }
 
 func inspect(host string) (observation, error) {
-	return inspectStation(host, "")
+	return inspectStation(host, "", false)
 }
 
-func inspectStation(host, name string) (observation, error) {
+func inspectStation(host, name string, configOnly bool) (observation, error) {
 	command := []string{"bash", "-s"}
 	if name != "" {
 		command = append(command, "--", name)
 	}
+	if configOnly {
+		command = append(command, "config")
+	}
 	data, err := remote(host, 20*time.Second, strings.NewReader(probe), command...)
 	if err != nil {
 		return observation{}, err
+	}
+	if configOnly {
+		return observation{config: strings.TrimSpace(string(data))}, nil
 	}
 	return parseObservation(string(data))
 }

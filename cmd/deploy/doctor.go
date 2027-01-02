@@ -95,34 +95,36 @@ func checkLinode(token string) error {
 	return nil
 }
 
-func checkState(path string, want []string) error {
+// Keep attributes opaque. State contains credentials; callers that need a
+// checksum must select the resource and decode only the required fields.
+func activeState(path string) (map[string]json.RawMessage, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("missing terraform.tfstate")
+		return nil, errors.New("missing terraform.tfstate")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Decode addresses only. State attributes and outputs can contain secrets.
 	var state struct {
 		Version   int
 		Resources []struct {
-			Mode, Type, Name string
-			Instances        []struct {
+			Module, Mode, Type, Name string
+			Instances                []struct {
 				Key             any `json:"index_key"`
 				Status, Deposed string
+				Attributes      json.RawMessage
 			}
 		}
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("invalid terraform.tfstate: %w", err)
+		return nil, fmt.Errorf("invalid terraform.tfstate: %w", err)
 	}
 	if state.Version != 4 {
-		return fmt.Errorf("unsupported Terraform state format %d", state.Version)
+		return nil, fmt.Errorf("unsupported Terraform state format %d", state.Version)
 	}
-	found := make(map[string]bool)
+	found := make(map[string]json.RawMessage)
 	for _, r := range state.Resources {
-		if r.Mode != "managed" {
+		if r.Mode != "managed" || r.Module != "" {
 			continue
 		}
 		for _, instance := range r.Instances {
@@ -130,15 +132,31 @@ func checkState(path string, want []string) error {
 				continue
 			}
 			addr := r.Type + "." + r.Name
-			found[addr] = true
-			if key, ok := instance.Key.(string); ok {
-				found[fmt.Sprintf("%s[%q]", addr, key)] = true
+			if instance.Key != nil {
+				found[addr] = nil // A collection satisfies a resource-level doctor check.
+				key, err := json.Marshal(instance.Key)
+				if err != nil {
+					return nil, err
+				}
+				addr += "[" + string(key) + "]"
 			}
+			if _, duplicate := found[addr]; duplicate {
+				return nil, fmt.Errorf("duplicate active state for %s", addr)
+			}
+			found[addr] = instance.Attributes
 		}
+	}
+	return found, nil
+}
+
+func checkState(path string, want []string) error {
+	found, err := activeState(path)
+	if err != nil {
+		return err
 	}
 	var missing []string
 	for _, addr := range want {
-		if !found[addr] {
+		if _, ok := found[addr]; !ok {
 			missing = append(missing, addr)
 		}
 	}

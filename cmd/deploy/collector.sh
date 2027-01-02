@@ -3,6 +3,16 @@
 set -euo pipefail
 export LC_ALL=C TZ=UTC
 
+case "${1:-}" in
+    gateway) config=/etc/caspar-water-collector/config.yaml ;;
+    pumphouse|septicstation) config=/home/debian/etc/config.yaml ;;
+    '') config='' ;;
+    *) exit 2 ;;
+esac
+if [[ ${2:-} == config ]]; then
+    exec sha256sum "$config"
+fi
+
 arch=$(dpkg --print-architecture)
 printf 'Debian=%s\n' "$arch"
 # Listing the database distinguishes a missing package from a failed query.
@@ -11,12 +21,6 @@ dpkg-query -W -f='${Package}|${db:Status-Status}|${Architecture}|${Version}|${Wa
 
 systemctl show collector.service -p LoadState -p ActiveState -p SubState
 pid=$(systemctl show collector.service -p MainPID --value)
-case "${1:-}" in
-    gateway) config=/etc/caspar-water-collector/config.yaml ;;
-    pumphouse|septicstation) config=/home/debian/etc/config.yaml ;;
-    '') config='' ;;
-    *) exit 2 ;;
-esac
 if [[ -n $config ]]; then
     hash=$(sha256sum "$config")
     printf 'Config=%s\n' "$hash"
