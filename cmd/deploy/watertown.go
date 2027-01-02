@@ -19,8 +19,8 @@ var (
 )
 
 type imageReport struct {
-	selected, running, digest, status string
-	details                           []string
+	selected, running, digest, status, cached string
+	details                                   []string
 }
 
 func inspectImage(tier string) (imageReport, error) {
@@ -47,6 +47,7 @@ func parseImageReport(tier, text string) (imageReport, error) {
 		case len(f) == 2 && f[0] == "selected" && r.selected == "":
 			r.selected = f[1]
 		case len(f) == 3 && f[0] == "cache" && digestPattern.MatchString(f[1]) && imageVersion.MatchString(f[2]):
+			r.cached = f[2]
 			r.status = "cached " + f[2] + " only"
 		case len(f) == 4 && strings.HasSuffix(f[0], suffix):
 			jobs++

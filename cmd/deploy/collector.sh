@@ -1,7 +1,7 @@
 #!/bin/bash
 # Read on the station via SSH. Never invoke a path supplied by configuration.
 set -euo pipefail
-export LC_ALL=C
+export LC_ALL=C TZ=UTC
 
 arch=$(dpkg --print-architecture)
 printf 'Debian=%s\n' "$arch"
@@ -11,6 +11,20 @@ dpkg-query -W -f='${Package}|${db:Status-Status}|${Architecture}|${Version}|${Wa
 
 systemctl show collector.service -p LoadState -p ActiveState -p SubState
 pid=$(systemctl show collector.service -p MainPID --value)
+case "${1:-}" in
+    gateway) config=/etc/caspar-water-collector/config.yaml ;;
+    pumphouse|septicstation) config=/home/debian/etc/config.yaml ;;
+    '') config='' ;;
+    *) exit 2 ;;
+esac
+if [[ -n $config ]]; then
+    hash=$(sha256sum "$config")
+    printf 'Config=%s\n' "$hash"
+    started=$(systemctl show collector.service -p ActiveEnterTimestamp --value)
+    if [[ $pid != 0 && -n $started ]]; then
+        printf 'Started=%s\n' "$started"
+    fi
+fi
 if [[ $pid == 0 ]]; then
     exit 0
 fi

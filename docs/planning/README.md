@@ -15,7 +15,7 @@ and [operations](../../README.operations.md).
 
 | No. | First record (UTC) | Effort | Outcome |
 |---|---|---|---|
-| 0102 | 2027-01-02 | [Deploy: promote builds and apply committed configuration](0102-deploy/README.md) · [Operator workflow, native releases and migration](0102-deploy/plan.md) | Proposed |
+| 0102 | 2027-01-02 | [Deploy: promote builds and apply committed configuration](0102-deploy/README.md) · [Operator workflow, native releases and migration](0102-deploy/plan.md) | Partial |
 
 ## Adding to the history
 

@@ -25,6 +25,73 @@ func TestLocalReportFollowsPromotionOrder(t *testing.T) {
 	}
 }
 
+func TestJobEvidenceSeparatesInstalledObservedAndPromotable(t *testing.T) {
+	const version = "0.335.274"
+	j := job{Name: "water-staging", Active: "inactive", Result: "success", Timer: "active",
+		End: "Sat 2027-01-02 06:00:00 UTC", Versions: []string{version}}
+	r := runtimeRow{tier: "staging", image: imageReport{selected: "latest-arm64", cached: "0.336.280"}, jobs: jobReport{Jobs: []job{j}}}
+	var out bytes.Buffer
+	if err := r.printRow(&out, false); err != nil {
+		t.Fatal(err)
+	}
+	r.details(&out)
+	if !strings.Contains(out.String(), "0.336.280\t0.335.274\tunknown") ||
+		!strings.Contains(out.String(), "blocked: no verified staging digest") {
+		t.Fatal(out.String())
+	}
+	second := j
+	second.Name = "site-staging"
+	for _, tc := range []struct {
+		versions []string
+		want     string
+	}{
+		{nil, "unknown"},
+		{[]string{"0.331.255"}, "mixed"},
+		{[]string{version}, version},
+	} {
+		second.Versions = tc.versions
+		got, _, err := (jobReport{Jobs: []job{j, second}}).summary()
+		if err != nil || got != tc.want {
+			t.Errorf("second job %v: got %q, %v", tc.versions, got, err)
+		}
+	}
+}
+
+func TestJobFailureRetainsLastSuccessAndOtherJobs(t *testing.T) {
+	r := jobReport{Package: "installed 0.331.255", Jobs: []job{
+		{Name: "site-prod", Timer: "inactive", Enabled: "disabled", Active: "inactive"},
+		{Name: "analytics-prod", Timer: "active", Active: "failed", Result: "exit-code", LastOK: "2027-01-02 04:10:00"},
+	}}
+	got, status, err := r.summary()
+	if err == nil || !strings.Contains(err.Error(), "analytics-prod") || got != "unknown" || status != "1 failed, 1 disabled" {
+		t.Fatalf("got %s, %s, %v", got, status, err)
+	}
+	var out bytes.Buffer
+	r.details(&out)
+	if !strings.Contains(out.String(), "Last success (UTC): 2027-01-02 04:10:00") {
+		t.Fatal(out.String())
+	}
+	r.Jobs[1].Active, r.Jobs[1].Result = "activating", "success"
+	if _, status, err := r.summary(); err != nil || status != "1 running, 1 disabled" {
+		t.Fatalf("running job: %s, %v", status, err)
+	}
+}
+
+func TestCollectorStatusExplainsNextHop(t *testing.T) {
+	o := observation{
+		service: "active/running", arch: "arm64", kind: "standalone", running: "0.166.0", installed: "-",
+	}
+	targets := map[string]target{"septicstation": {Architecture: "arm64"}, "pumphouse": {Architecture: "armhf"}}
+	if got := o.promotion(stations[0], targets); !strings.Contains(got, "pumphouse: blocked") {
+		t.Fatal(got)
+	}
+	o.kind, o.running, o.installed = "package", "0.167.0-4", "0.167.0-4"
+	o.source, o.sparkplug = strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if got := o.promotion(stations[0], targets); !strings.Contains(got, "pumphouse: candidate 0.167.0-4 (armhf)") {
+		t.Fatal(got)
+	}
+}
+
 func TestPromotionRequiresOneSuccessfulStagedDigest(t *testing.T) {
 	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	const selected = "selected latest-arm64\n"

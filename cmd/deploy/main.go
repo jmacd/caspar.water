@@ -29,8 +29,6 @@ var stations = []station{
 	{"gateway", "watershop", "watershop"},
 }
 
-var tiers = []string{"staging", "production"}
-
 type target struct {
 	Architecture string `yaml:"architecture"`
 	Version      string `yaml:"version"`
@@ -91,7 +89,7 @@ func run(args []string, out io.Writer) error {
 	local := flags.Bool("local", false, "skip all network checks")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
-       deploy status [--local] [septicstation|pumphouse|gateway|staging|production]
+       deploy status [--local] [septicstation|pumphouse|gateway|staging|production|selfmon|cloud]
        deploy doctor [--local]
        deploy install collector septicstation <version>
        deploy promote collector <septicstation|pumphouse>
@@ -154,13 +152,8 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		live observation
 		err  error
 	}
-	type imageRow struct {
-		tier string
-		live imageReport
-		err  error
-	}
 	var rows []*row
-	var images []*imageRow
+	var runtimes []*runtimeRow
 	var wg sync.WaitGroup
 	for _, station := range stations {
 		if only != "" && only != station.name {
@@ -169,20 +162,27 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		r := &row{station: station}
 		rows = append(rows, r)
 		if !local {
-			wg.Go(func() { r.live, r.err = inspect(r.host) })
+			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name) })
 		}
 	}
-	for _, tier := range tiers {
+	roles := []string{"staging", "production"}
+	if details {
+		roles = append(roles, "selfmon", "cloud")
+	}
+	for _, tier := range roles {
 		if only != "" && only != tier {
 			continue
 		}
-		r := &imageRow{tier: tier}
-		images = append(images, r)
+		r := &runtimeRow{tier: tier}
+		runtimes = append(runtimes, r)
 		if !local {
-			wg.Go(func() { r.live, r.err = inspectImage(r.tier) })
+			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier) })
+			if tier == "staging" || tier == "production" {
+				wg.Go(func() { r.image, r.imageErr = inspectImage(r.tier) })
+			}
 		}
 	}
-	if len(rows)+len(images) == 0 {
+	if len(rows)+len(runtimes) == 0 {
 		return fmt.Errorf("unknown instance %q", only)
 	}
 	latest := "not checked"
@@ -196,8 +196,8 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		}
 	}
 	wg.Wait()
-	table := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(table, "Service\tInstance\tArch\tRunning\tPackage\tSelected\tLatest\tStatus")
+	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "Service\tInstance\tArch\tSelected\tOn disk\tObserved\tConfig\tLatest\tStatus")
 	for _, r := range rows {
 		t := targets[r.key]
 		arch, running, installed, state := t.Architecture, "-", "-", "local only"
@@ -210,34 +210,23 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		if r.err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", r.name, r.err))
 		}
-		fmt.Fprintf(table, "collector\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.name, arch, running, installed, orDash(t.Version), latest, state)
+		fmt.Fprintf(table, "collector\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\n", r.name, arch, orDash(t.Version), installed, running, latest, state)
 	}
-	for _, r := range images {
-		running, selected, status := r.live.running, r.live.selected, r.live.status
-		if local {
-			running, selected, status = "-", "host pin", "local only"
-			if r.tier == "staging" {
-				selected = "latest"
-			}
-		} else if r.err != nil {
-			failures = append(failures, fmt.Errorf("watertown %s: %w", r.tier, r.err))
-			if status == "" {
-				running, selected, status = "unknown", "unknown", "check failed"
-			}
+	for _, r := range runtimes {
+		if err := r.printRow(table, local); err != nil {
+			failures = append(failures, fmt.Errorf("watertown %s: %w", r.tier, err))
 		}
-		if digestPattern.MatchString(selected) {
-			selected = selected[:19]
-		}
-		fmt.Fprintf(table, "watertown\t%s\t-\t%s\t-\t%s\t-\t%s\n", r.tier, running, selected, status)
 	}
 	if err := table.Flush(); err != nil {
 		return err
 	}
 	if details {
+		fmt.Fprintln(out, "\nConfig is the deployed Git revision. A file hash describes only the YAML on disk.")
 		for _, r := range rows {
 			fmt.Fprintf(out, "\n%s (%s)\n", r.name, r.host)
 			if r.live.service != "" {
-				fmt.Fprintf(out, "  collector.service: %s\n  Executable: %s\n", r.live.service, r.live.path)
+				fmt.Fprintf(out, "  collector.service: %s; active since: %s\n  Executable: %s\n", r.live.service, unknown(r.live.started), r.live.path)
+				fmt.Fprintf(out, "  YAML (SHA-256): %s\n", unknown(r.live.config))
 			}
 			if r.live.source != "" {
 				fmt.Fprintf(out, "  Installed package: caspar.water %s, Sparkplug %s\n", r.live.source, r.live.sparkplug)
@@ -245,12 +234,10 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 			if targets[r.key].Version == "" {
 				fmt.Fprintln(out, "  No package selected in terraform/collectors.yaml.")
 			}
+			fmt.Fprintln(out, " ", r.live.promotion(r.station, targets))
 		}
-		for _, r := range images {
-			fmt.Fprintf(out, "\n%s (watershop)\n", r.tier)
-			for _, detail := range r.live.details {
-				fmt.Fprintln(out, " ", detail)
-			}
+		for _, r := range runtimes {
+			r.details(out)
 		}
 	}
 	return errors.Join(failures...)

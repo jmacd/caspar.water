@@ -1,6 +1,6 @@
 # 0102 - Deploy: promote builds and apply committed configuration
 
-**Proposed** · First record: 2027-01-02 (UTC)
+**Partial** · First record: 2027-01-02 (UTC)
 
 Can I see what ran on staging, promote that build to production, and
 later change a timer without also upgrading the software? If the next
@@ -27,10 +27,10 @@ and record both in deployment history.
 - [How configuration reaches just one target](plan.md#applying-a-configuration-change)
 - [How we migrate, verify and recover](plan.md#delivery-and-acceptance)
 
-**First milestone:** On a disposable Debian host, run two versions of
-`pond` with their own Sitegen assets. Advance one selection while a job
-is running, then roll back. This needs neither a live pond nor a change
-to a station.
+**Current priority, 2027-01-02 UTC:** Start with [read-only inspection](plan.md#inspect).
+Explain the existing installation and identify missing evidence before
+changing how any job runs. The original first milestone, demonstrating
+two native releases side by side on disposable Debian, is on hold.
 
 ## Starting point and outcome
 
@@ -56,5 +56,20 @@ side-by-side installer, independent configuration rollout, deployment
 history and live migration remain proposed. Record each rehearsal and
 approved cutover here, including the rollback result. Keep current
 procedures in [operations](../../../README.operations.md#collector-inventory).
+
+**2027-01-02 UTC — [Read-only fleet inventory](../../../cmd/deploy/jobs.go).**
+The branch CLI matched Podman start events to individual systemd
+invocations. All five staging jobs reported `0.335.274` and all four
+Watershop production jobs `0.331.255`. Selfmon and cloud had the
+corresponding native packages installed. The cloud `site-prod` timer
+was disabled and `analytics-prod` was enabled. The three collectors
+still ran standalone `0.166.0`.
+
+The report distinguishes observed builds, installed or cached copies,
+systemd completions and the next promotion destination. The deployed
+configuration commit and native build used by a past job remain unknown.
+The YAML fingerprints describe files on disk. Journal version labels
+do not authorize promotion. This inspection used the existing installations;
+no host rollout was required.
 
 Previous: [0101 Deployment](../0101-deployment/README.md) · [Planning history](../README.md#january-2027) · Next: none yet

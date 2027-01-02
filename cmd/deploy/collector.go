@@ -19,14 +19,46 @@ type observation struct {
 	arch, service, path, kind, running string
 	installed, packageArch             string
 	source, sparkplug                  string
+	started, config                    string
 }
 
 func inspect(host string) (observation, error) {
-	data, err := remote(host, 20*time.Second, strings.NewReader(probe), "bash", "-s")
+	return inspectStation(host, "")
+}
+
+func inspectStation(host, name string) (observation, error) {
+	command := []string{"bash", "-s"}
+	if name != "" {
+		command = append(command, "--", name)
+	}
+	data, err := remote(host, 20*time.Second, strings.NewReader(probe), command...)
 	if err != nil {
 		return observation{}, err
 	}
 	return parseObservation(string(data))
+}
+
+func (o observation) promotion(from station, targets map[string]target) string {
+	if from == stations[len(stations)-1] {
+		return "End of the collector promotion chain."
+	}
+	_, to, err := collectorRoute("promote", from.name, "")
+	if err != nil {
+		return err.Error()
+	}
+	prefix := "Promote to " + to.name + ": "
+	if o.service == "" {
+		return prefix + "source unknown"
+	}
+	release, err := o.release(targets[from.key])
+	if err != nil {
+		return prefix + "blocked: " + err.Error()
+	}
+	t := targets[to.key]
+	if t.Version != "" && t.Version != release.version {
+		return prefix + "blocked: destination pinned to " + t.Version
+	}
+	return fmt.Sprintf("%scandidate %s (%s); configuration unchanged", prefix, release.version, t.Architecture)
 }
 
 // SSH joins command arguments into shell text. Use only fixed commands and
@@ -37,11 +69,14 @@ func remote(host string, timeout time.Duration, stdin io.Reader, command ...stri
 	return output(ctx, ssh(ctx, host, stdin, command...))
 }
 
-func ssh(ctx context.Context, host string, stdin io.Reader, command ...string) *exec.Cmd {
-	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+func sshArgs(host string) []string {
+	return []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
 		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
 		"-o", "ForwardAgent=no", host}
-	cmd := exec.CommandContext(ctx, "ssh", append(args, command...)...)
+}
+
+func ssh(ctx context.Context, host string, stdin io.Reader, command ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "ssh", append(sshArgs(host), command...)...)
 	cmd.Stdin = stdin
 	return cmd
 }
@@ -76,6 +111,7 @@ func parseObservation(text string) (observation, error) {
 	o := observation{
 		arch: fields["Debian"], service: fields["ActiveState"] + "/" + fields["SubState"],
 		path: orDash(fields["Path"]), kind: fields["Kind"], running: "-", installed: "-",
+		started: fields["Started"], config: fields["Config"],
 	}
 	if pkg := fields["Package"]; pkg != "" {
 		p := strings.Split(pkg, "|")

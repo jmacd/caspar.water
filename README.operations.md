@@ -126,21 +126,27 @@ from the repository root. Inspection is read-only.
 
 ```sh
 deploy                     # three collectors, then Watershop staging and production
+deploy status              # add native Selfmon and cloud, job times and promotion paths
 deploy status pumphouse    # service, executable and installed package revisions
 deploy status gateway      # the receiver on Watershop (also accepts watershop)
-deploy status staging      # individual timer jobs and image digests
+deploy status staging      # timer jobs, observed builds and available promotion evidence
 deploy status production   # selected image and the build each job used
+deploy status selfmon      # native package and Selfmon timer on Watershop
+deploy status cloud        # native production jobs via Watershop's cloud SSH alias
 deploy doctor              # local Terraform state and Linode read access
 deploy --local             # desired versions only, from any Caspar checkout
 deploy doctor --local      # local prerequisites, without API calls
 ```
 
 `deploy` uses existing SSH access to `root@pumphouse`, `root@septicplaystation`
-and `watershop`. **Debian** is the host's package architecture. **Running**
-comes from the executable of `collector.service`'s main process. **Package**
-comes from `dpkg-query`. Installing a package leaves a standalone collector
+and `watershop`. The full `status` report also uses Watershop's existing
+SSH route to `cloud` with strict host key checking. **Arch** is the host's
+Debian architecture. For collectors, **Observed** comes from the executable
+of `collector.service`'s main process. **On disk** is the Debian package
+from `dpkg-query`. Installing a package leaves a standalone collector
 running until its unit switches to the packaged executable. Standalone
 binaries report their distribution version but lack a packaged source record.
+The service start time records process uptime, not the last sensor delivery.
 
 For collectors, **Selected** comes from [terraform/collectors.yaml](terraform/collectors.yaml).
 An empty version leaves the station unpinned. **Latest** is the release
@@ -149,6 +155,20 @@ through `gh` using that commit's manifest. Branch builds do not count. A
 station is current when its installed and running package matches its own
 selection, even if a newer release exists. The inventory does not install
 packages or change Terraform inputs.
+
+For Watertown, **On disk** is a cached image or installed native package.
+**Observed** uses the Watertown version labels in Podman start events for
+the current or most recent systemd invocation. `mixed` means the builds
+differ; `unknown` means evidence is missing. The native package version
+alone cannot identify the build used by an earlier job. `status` reports
+each job's state, last successful systemd completion and next timer in UTC.
+The job result and the health of individual sensor readings are separate.
+
+**Config** means the deployed Caspar Water Git revision. Current installs
+do not record it. `status` reports the SHA-256 of the corresponding YAML
+file on disk separately; the file can change after a job starts. Promotion
+details describe the next destination and the source evidence available
+now. A version in a journal is insufficient to promote an image by digest.
 
 `deploy doctor` checks for expected resource addresses in the local state
 files. In particular, Watershop needs both the collector and pond records
@@ -207,12 +227,12 @@ apply uploads the shared scripts. Staging tracks `latest-arm64` and production
 continues using `prod-arm64` until its first local pin. Keep the pin outside
 the configuration upload and preserve it when restoring the host.
 
-Watertown jobs use short-lived containers. **Running** shows the image used
-by the current or last job for each pond, recorded in `state/<instance>.image`.
-`deploy status` lists full digests and individual outcomes. During a rollout
-different jobs can show different versions; wait for staging to converge.
-On an older installation the cached version is labelled separately and
-cannot be promoted. Check production after its timers have run.
+Watershop staging and production jobs use short-lived containers. The
+updated wrappers record the exact digest and outcome in `state/<instance>.image`.
+`deploy status` lists full digests where available. During a rollout,
+wait for staging to converge. Older installations can show observed versions
+from the journal but lack these promotion records. Check production after
+its timers have run.
 
 ## Watermon Debian packages
 
