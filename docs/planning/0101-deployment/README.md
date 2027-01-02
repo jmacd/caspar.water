@@ -80,4 +80,9 @@ provision local binaries.
 Package upgrade and rollback rehearsal, `edgemon` packaging and station
 adoption remain open. Record isolated staging and public promotion separately.
 
-Previous: [0100 Wat accrual accounting](../0100-wat-accrual-accounting/README.md) · [Planning history](../README.md#december-2026) · Next: none yet
+**2027-01-02 UTC — [0102: Deploy](../0102-deploy/README.md)** takes up
+the operator workflow, collector adoption and configuration isolation.
+It proposes side-by-side native Watertown releases in place of the
+Watershop container pin described above.
+
+Previous: [0100 Wat accrual accounting](../0100-wat-accrual-accounting/README.md) · [Planning history](../README.md#december-2026) · Next: [0102 Deploy](../0102-deploy/README.md)
