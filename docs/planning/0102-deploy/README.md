@@ -88,4 +88,11 @@ Watershop tiers and `run.sh` on cloud. The two Watershop rows for each
 script refer to one shared file. These are the branch's uninstalled
 wrapper changes; the primary YAML comparison alone could not show them.
 
+**2027-01-02 UTC — [Read-only configuration preview](../../../README.operations.md#read-only-configuration-preview).**
+`deploy plan watertown staging` grouped the two changed Watershop scripts
+by their consumers: staging and production. It reports differences outside
+the requested role as well. This previews the files inspected today.
+Rendering a candidate bundle, approving a plan and applying it in isolation
+remain open.
+
 Previous: [0101 Deployment](../0101-deployment/README.md) · [Planning history](../README.md#january-2027) · Next: none yet

@@ -1,4 +1,4 @@
-// Command deploy inspects and promotes collector and Watertown releases.
+// Command deploy inspects, previews and promotes collector and Watertown releases.
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -80,7 +81,7 @@ func run(args []string, out io.Writer) error {
 	mode := ""
 	if len(args) > 0 {
 		switch args[0] {
-		case "status", "doctor", "install", "promote":
+		case "status", "doctor", "plan", "install", "promote":
 			mode, args = args[0], args[1:]
 		}
 	}
@@ -88,6 +89,13 @@ func run(args []string, out io.Writer) error {
 	local := flags.Bool("local", false, "skip all network checks")
 	var verbose, config bool
 	var ref string
+	if mode == "plan" {
+		flags.StringVar(&ref, "ref", "HEAD", "committed configuration to preview")
+		if len(args) >= 2 && !strings.HasPrefix(args[0], "-") {
+			// Also accept the documented service-first form with a trailing --ref.
+			args = slices.Concat(args[2:], args[:2])
+		}
+	}
 	if mode == "status" {
 		flags.BoolVar(&config, "config", false, "compare host YAML with Git and local Terraform state")
 		flags.StringVar(&ref, "ref", "", "Git revision for --config (default HEAD)")
@@ -98,6 +106,7 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
        deploy status [--local] [-v|--verbose] [instance]
        deploy status --config [-v] [--ref revision] [instance]
+       deploy plan <collector|watertown> <instance> [--ref revision]
        deploy doctor [--local]
        deploy install collector septicstation <version>
        deploy promote collector <septicstation|pumphouse>
@@ -106,6 +115,7 @@ func run(args []string, out io.Writer) error {
 Instances: septicstation, pumphouse, gateway, staging, production, selfmon, cloud
 Select an instance for job times or service uptime. Use -v for full diagnostics.
 With --config, -v includes launch scripts, service units and timers.
+Plan previews file differences only. It never applies changes.
 Inspection is read-only. Install activates a specific release on Septic Station.
 Promotion changes the next instance after the named source.`)
 	}
@@ -118,7 +128,11 @@ Promotion changes the next instance after the named source.`)
 	if config && *local {
 		return errors.New("--config compares live files; omit --local")
 	}
-	if ref != "" && !config {
+	if mode == "plan" {
+		if *local || flags.NArg() != 2 || ref == "" || !validPlanTarget(flags.Arg(0), flags.Arg(1)) {
+			return errors.New("expected deploy plan <collector|watertown> <instance> [--ref revision]; see deploy --help")
+		}
+	} else if ref != "" && !config {
 		return errors.New("--ref requires status --config")
 	}
 	write := mode == "promote" || mode == "install"
@@ -132,7 +146,7 @@ Promotion changes the next instance after the named source.`)
 		if flags.Arg(0) != "collector" && !(mode == "promote" && flags.Arg(0) == "watertown" && flags.Arg(1) == "staging") {
 			return errors.New("unknown service or promotion source; see deploy --help")
 		}
-	} else if flags.NArg() > 1 || (mode != "status" && flags.NArg() > 0) {
+	} else if mode != "plan" && (flags.NArg() > 1 || (mode != "status" && flags.NArg() > 0)) {
 		return errors.New("unexpected arguments; see deploy --help")
 	}
 	path, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -145,6 +159,13 @@ Promotion changes the next instance after the named source.`)
 	}
 	if mode == "doctor" {
 		return doctor(root, out, *local)
+	}
+	if mode == "plan" {
+		baseline, err := newConfigBaseline(root, ref)
+		if err != nil {
+			return err
+		}
+		return report(out, nil, flags.Arg(1), reportOptions{status: true, verbose: true, baseline: baseline, planService: flags.Arg(0)})
 	}
 	if write && flags.Arg(0) == "watertown" {
 		return promoteImage(out)
@@ -173,6 +194,7 @@ Promotion changes the next instance after the named source.`)
 type reportOptions struct {
 	status, verbose, local bool
 	baseline               *configBaseline
+	planService            string
 }
 
 func (o reportOptions) probeArgs() []string {
@@ -206,14 +228,7 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name, opts) })
 		}
 	}
-	roles := []string{"staging", "production"}
-	if opts.status {
-		roles = append(roles, "selfmon", "cloud")
-	}
-	for _, tier := range roles {
-		if only != "" && only != tier {
-			continue
-		}
+	for _, tier := range opts.runtimeTargets(only) {
 		r := &runtimeRow{tier: tier}
 		runtimes = append(runtimes, r)
 		if !opts.local {
@@ -228,7 +243,11 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 	}
 	if configOnly {
 		wg.Wait()
-		return opts.baseline.compare(out, rows, runtimes)
+		checks := opts.baseline.checks(rows, runtimes)
+		if opts.planService != "" {
+			return opts.baseline.preview(out, opts.planService, only, checks)
+		}
+		return opts.baseline.compare(out, checks)
 	}
 	latest := "not checked"
 	var failures []error

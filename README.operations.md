@@ -137,6 +137,8 @@ deploy status --config     # compare host YAML with Git and local Terraform stat
 deploy status --config staging  # restrict the comparison to one instance
 deploy status --config -v staging  # include the scripts, service and timers
 deploy status --config -v --ref origin/main  # compare with local origin/main
+deploy plan watertown staging --ref HEAD    # preview differences and shared files
+deploy plan collector gateway               # preview the receiver's files
 deploy status -v staging   # full diagnostics for one instance
 deploy status --verbose    # full diagnostics for all instances
 deploy doctor              # local Terraform state and Linode read access
@@ -199,6 +201,28 @@ of each SHA-256; `match` requires equality of the full hashes. Differences
 and unavailable required evidence return a nonzero exit status. A match
 describes the file today, not which commit deployed it or which settings
 a running process loaded.
+
+### Read-only configuration preview
+
+`deploy plan <service> <instance> [--ref revision]` uses the same file
+checks as `deploy status --config -v`, showing only differences and missing
+evidence. It defaults to `HEAD`. Use `collector` with `septicstation`,
+`pumphouse` or `gateway`, and `watertown` with `staging`, `production`,
+`selfmon` or `cloud`.
+
+For Watertown on Watershop, the preview reads all three local roles.
+The shared upload can change a file used by both staging and production
+(`shared change`) or only by other roles (`outside target`). Cloud and
+collector previews stay on the named target. A Git difference is an
+expected preview result. Missing evidence, conflicting observations of
+one file or drift from the local Terraform checksums return a nonzero
+status.
+
+Generated files are compared with existing state only. This preview does
+not evaluate Terraform, predict template changes, authorize an apply or
+change a build. Review a separate Terraform plan before any rollout.
+
+### Deployment prerequisites
 
 `deploy doctor` checks for expected resource addresses in the local state
 files. In particular, Watershop needs both the collector and pond records

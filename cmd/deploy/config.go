@@ -174,10 +174,13 @@ func (b configBaseline) hashes(source configSource) (string, string, error) {
 	return git, tf, errors.Join(failures...)
 }
 
-func (b configBaseline) compare(out io.Writer, stations []*stationRow, runtimes []*runtimeRow) error {
-	color := terminalColors(out)
-	var rows []string
-	var failures []error
+type fileCheck struct {
+	instance, file, host, git, tf, result string
+	err                                   error
+}
+
+func (b configBaseline) checks(stations []*stationRow, runtimes []*runtimeRow) []fileCheck {
+	var checks []fileCheck
 	check := func(instance, file, host string, probeErr error) {
 		source, sourceErr := configReference(instance, file)
 		git, tf, readErr := b.hashes(source)
@@ -186,11 +189,7 @@ func (b configBaseline) compare(out io.Writer, stations []*stationRow, runtimes 
 		if err == nil {
 			result, err = configResult(host, git, tf)
 		}
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s/%s: %w", instance, file, err))
-		}
-		rows = append(rows, fmt.Sprintf("%s\t%s\t%.8s\t%.8s\t%.8s\t%s",
-			instance, file, unknown(host), git, tf, color.status(result, result != "match", false)))
+		checks = append(checks, fileCheck{instance, file, unknown(host), git, tf, result, err})
 	}
 	for _, r := range stations {
 		hash, _, _ := strings.Cut(r.live.config, " ")
@@ -202,8 +201,7 @@ func (b configBaseline) compare(out io.Writer, stations []*stationRow, runtimes 
 	}
 	for _, r := range runtimes {
 		if r.jobsErr != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", r.tier, r.jobsErr))
-			rows = append(rows, r.tier+"\t-\tunknown\t-\t-\t"+color.paint("1;31", "unknown"))
+			checks = append(checks, fileCheck{r.tier, "-", "unknown", "-", "-", "unknown", r.jobsErr})
 			continue
 		}
 		for _, j := range append(r.jobs.Jobs, r.jobs.Launchers...) {
@@ -213,6 +211,20 @@ func (b configBaseline) compare(out io.Writer, stations []*stationRow, runtimes 
 			}
 			check(r.tier, j.File, j.SHA256, probeErr)
 		}
+	}
+	return checks
+}
+
+func (b configBaseline) compare(out io.Writer, checks []fileCheck) error {
+	color := terminalColors(out)
+	var rows []string
+	var failures []error
+	for _, c := range checks {
+		if c.err != nil {
+			failures = append(failures, fmt.Errorf("%s/%s: %w", c.instance, c.file, c.err))
+		}
+		rows = append(rows, fmt.Sprintf("%s\t%s\t%.8s\t%.8s\t%.8s\t%s",
+			c.instance, c.file, c.host, c.git, c.tf, color.status(c.result, c.result != "match", false)))
 	}
 	if err := printTable(out, color, "Instance\tFile\tHost\tGit\tTF state\tResult", rows); err != nil {
 		return err
