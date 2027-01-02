@@ -127,7 +127,7 @@ func unknown(value string) string {
 	return value
 }
 
-func (r runtimeRow) printRow(out io.Writer, local bool) error {
+func (r runtimeRow) summary(local bool) (inventoryRow, error) {
 	observed, status, err := r.jobs.summary()
 	selected, disk := r.image.selected, r.image.cached
 	if r.tier == "selfmon" || r.tier == "cloud" {
@@ -156,8 +156,8 @@ func (r runtimeRow) printRow(out io.Writer, local bool) error {
 	if digestPattern.MatchString(selected) {
 		selected = selected[:19]
 	}
-	fmt.Fprintf(out, "watertown\t%s\t%s\t%s\t%s\t%s\tunknown\t-\t%s\n", r.tier, orDash(r.jobs.Arch), unknown(selected), unknown(disk), observed, status)
-	return errors.Join(r.imageErr, r.jobsErr, err)
+	err = errors.Join(r.imageErr, r.jobsErr, err)
+	return inventoryRow{"watertown", r.tier, orDash(r.jobs.Arch), unknown(selected), unknown(disk), observed, status, err != nil}, err
 }
 
 func (r runtimeRow) details(out io.Writer) {
@@ -172,22 +172,27 @@ func (r runtimeRow) details(out io.Writer) {
 		}
 	}
 	r.jobs.details(out)
+	fmt.Fprintln(out, " ", r.promotion())
+}
+
+func (r runtimeRow) promotion() string {
 	switch r.tier {
 	case "staging":
 		next := "blocked: no verified staging digest"
 		if r.image.selected == "" || r.imageErr != nil || r.jobsErr != nil {
 			next = "source unknown"
 		} else if r.image.digest != "" {
-			next = "candidate " + r.image.running + " (" + r.image.digest + "); configuration unchanged"
+			next = "candidate " + r.image.running + "; configuration unchanged"
 		}
-		fmt.Fprintf(out, "  Promote to production: %s\n", next)
+		return "Promote to production: " + next
 	case "selfmon":
-		fmt.Fprintln(out, "  Automatic native updates, independent of staging promotion.")
+		return "Automatic native updates, independent of staging promotion."
 	case "production":
-		fmt.Fprintln(out, "  Receives staging promotions on Watershop only.")
+		return "Receives staging promotions on Watershop only."
 	case "cloud":
-		fmt.Fprintln(out, "  Separate native production channel; no promotion via deploy.")
+		return "Separate native production channel; no promotion via deploy."
 	}
+	return "Promotion path unknown."
 }
 
 func (r jobReport) details(out io.Writer) {

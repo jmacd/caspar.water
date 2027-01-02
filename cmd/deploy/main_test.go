@@ -11,7 +11,7 @@ import (
 
 func TestLocalReportFollowsPromotionOrder(t *testing.T) {
 	var out bytes.Buffer
-	if err := report(&out, nil, "", false, true); err != nil {
+	if err := report(&out, nil, "", reportOptions{local: true}); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -25,17 +25,57 @@ func TestLocalReportFollowsPromotionOrder(t *testing.T) {
 	}
 }
 
+func TestStatusOverviewKeepsDiagnosticsOptIn(t *testing.T) {
+	var out bytes.Buffer
+	opts := reportOptions{status: true, local: true}
+	if err := report(&out, nil, "", opts); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.Count(got, "\n") != 9 || !strings.Contains(got, "selfmon") || !strings.Contains(got, "cloud") ||
+		strings.Contains(got, "\x1b") || strings.Contains(got, "Promote to") {
+		t.Fatalf("expected a plain seven-row summary and footer:\n%s", got)
+	}
+	out.Reset()
+	opts.verbose = true
+	if err := report(&out, nil, "staging", opts); err != nil || !strings.Contains(out.String(), "Promote to production") {
+		t.Fatalf("verbose status: %v\n%s", err, out.String())
+	}
+}
+
+func TestJobTableColorsPreserveAlignmentAndFailureText(t *testing.T) {
+	r := jobReport{Jobs: []job{
+		{Name: "site-staging", Active: "failed", Result: "exit-code", LastOK: "2027-01-02 06:00:09"},
+		{Name: "water-staging", Active: "inactive", Timer: "active", Result: "success", End: "06:02"},
+	}}
+	var plain, colored bytes.Buffer
+	if err := r.printTable(&plain, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.printTable(&colored, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(colored.String(), "\x1b[1;31mfailed") || !strings.Contains(colored.String(), "\x1b[32mOK") {
+		t.Fatal(colored.String())
+	}
+	lines := strings.Split(strings.TrimSpace(plain.String()), "\n")
+	if !strings.Contains(lines[1], "2027-01-02 06:00") || strings.Index(lines[1], "failed") != strings.Index(lines[2], "OK") {
+		t.Fatal(plain.String())
+	}
+}
+
 func TestJobEvidenceSeparatesInstalledObservedAndPromotable(t *testing.T) {
 	const version = "0.335.274"
 	j := job{Name: "water-staging", Active: "inactive", Result: "success", Timer: "active",
 		End: "Sat 2027-01-02 06:00:00 UTC", Versions: []string{version}}
 	r := runtimeRow{tier: "staging", image: imageReport{selected: "latest-arm64", cached: "0.336.280"}, jobs: jobReport{Jobs: []job{j}}}
 	var out bytes.Buffer
-	if err := r.printRow(&out, false); err != nil {
+	line, err := r.summary(false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	r.details(&out)
-	if !strings.Contains(out.String(), "0.336.280\t0.335.274\tunknown") ||
+	if line.disk != "0.336.280" || line.observed != "0.335.274" ||
 		!strings.Contains(out.String(), "blocked: no verified staging digest") {
 		t.Fatal(out.String())
 	}

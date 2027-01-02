@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"text/tabwriter"
 
 	"gopkg.in/yaml.v3"
 )
@@ -87,14 +86,21 @@ func run(args []string, out io.Writer) error {
 	}
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	local := flags.Bool("local", false, "skip all network checks")
+	var verbose bool
+	if mode == "status" {
+		flags.BoolVar(&verbose, "verbose", false, "include paths, hashes and full run details")
+		flags.BoolVar(&verbose, "v", false, "same as --verbose")
+	}
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
-       deploy status [--local] [septicstation|pumphouse|gateway|staging|production|selfmon|cloud]
+       deploy status [--local] [-v|--verbose] [instance]
        deploy doctor [--local]
        deploy install collector septicstation <version>
        deploy promote collector <septicstation|pumphouse>
        deploy promote watertown staging
 
+Instances: septicstation, pumphouse, gateway, staging, production, selfmon, cloud
+Select an instance for job times or service uptime. Use -v for full diagnostics.
 Inspection is read-only. Install activates a specific release on Septic Station.
 Promotion changes the next instance after the named source.`)
 	}
@@ -143,10 +149,14 @@ Promotion changes the next instance after the named source.`)
 	if only == "watershop" {
 		only = "gateway"
 	}
-	return report(out, targets, only, mode == "status", *local)
+	return report(out, targets, only, reportOptions{status: mode == "status", verbose: verbose, local: *local})
 }
 
-func report(out io.Writer, targets map[string]target, only string, details, local bool) error {
+type reportOptions struct {
+	status, verbose, local bool
+}
+
+func report(out io.Writer, targets map[string]target, only string, opts reportOptions) error {
 	type row struct {
 		station
 		live observation
@@ -161,12 +171,12 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		}
 		r := &row{station: station}
 		rows = append(rows, r)
-		if !local {
+		if !opts.local {
 			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name) })
 		}
 	}
 	roles := []string{"staging", "production"}
-	if details {
+	if opts.status {
 		roles = append(roles, "selfmon", "cloud")
 	}
 	for _, tier := range roles {
@@ -175,7 +185,7 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		}
 		r := &runtimeRow{tier: tier}
 		runtimes = append(runtimes, r)
-		if !local {
+		if !opts.local {
 			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier) })
 			if tier == "staging" || tier == "production" {
 				wg.Go(func() { r.image, r.imageErr = inspectImage(r.tier) })
@@ -187,7 +197,7 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 	}
 	latest := "not checked"
 	var failures []error
-	if !local && len(rows) > 0 {
+	if !opts.local && len(rows) > 0 {
 		var err error
 		latest, err = latestRelease()
 		if err != nil {
@@ -196,31 +206,47 @@ func report(out io.Writer, targets map[string]target, only string, details, loca
 		}
 	}
 	wg.Wait()
-	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "Service\tInstance\tArch\tSelected\tOn disk\tObserved\tConfig\tLatest\tStatus")
+	var inventory []inventoryRow
 	for _, r := range rows {
 		t := targets[r.key]
 		arch, running, installed, state := t.Architecture, "-", "-", "local only"
 		if r.err != nil {
 			running, installed, state = "unknown", "unknown", "check failed"
-		} else if !local {
+		} else if !opts.local {
 			arch, running, installed = r.live.arch, r.live.running, r.live.installed
 			state, r.err = r.live.status(t)
 		}
 		if r.err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", r.name, r.err))
 		}
-		fmt.Fprintf(table, "collector\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\n", r.name, arch, orDash(t.Version), installed, running, latest, state)
+		inventory = append(inventory, inventoryRow{"collector", r.name, arch, orDash(t.Version), installed, running, state, r.err != nil})
 	}
 	for _, r := range runtimes {
-		if err := r.printRow(table, local); err != nil {
+		line, err := r.summary(opts.local)
+		inventory = append(inventory, line)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("watertown %s: %w", r.tier, err))
 		}
 	}
-	if err := table.Flush(); err != nil {
+	color := terminalColors(out)
+	if err := printInventory(out, color, inventory, latest, opts); err != nil {
 		return err
 	}
-	if details {
+	if opts.status && !opts.verbose && only != "" {
+		for _, r := range rows {
+			if r.live.started != "" {
+				fmt.Fprintln(out, "Active since:", r.live.started)
+			}
+			fmt.Fprintln(out, color.promotion(r.live.promotion(r.station, targets)))
+		}
+		for _, r := range runtimes {
+			if err := r.jobs.printTable(out, color); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, color.promotion(r.promotion()))
+		}
+	}
+	if opts.verbose {
 		fmt.Fprintln(out, "\nConfig is the deployed Git revision. A file hash describes only the YAML on disk.")
 		for _, r := range rows {
 			fmt.Fprintf(out, "\n%s (%s)\n", r.name, r.host)

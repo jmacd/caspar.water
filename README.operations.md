@@ -126,17 +126,25 @@ from the repository root. Inspection is read-only.
 
 ```sh
 deploy                     # three collectors, then Watershop staging and production
-deploy status              # add native Selfmon and cloud, job times and promotion paths
-deploy status pumphouse    # service, executable and installed package revisions
+deploy status              # compact fleet table including Selfmon and cloud
+deploy status pumphouse    # service uptime and next promotion
 deploy status gateway      # the receiver on Watershop (also accepts watershop)
-deploy status staging      # timer jobs, observed builds and available promotion evidence
+deploy status staging      # per-job builds, last success and next run (UTC)
 deploy status production   # selected image and the build each job used
 deploy status selfmon      # native package and Selfmon timer on Watershop
 deploy status cloud        # native production jobs via Watershop's cloud SSH alias
+deploy status -v staging   # full diagnostics for one instance
+deploy status --verbose    # full diagnostics for all instances
 deploy doctor              # local Terraform state and Linode read access
 deploy --local             # desired versions only, from any Caspar checkout
 deploy doctor --local      # local prerequisites, without API calls
 ```
+
+**Target** is the selected version or channel. **On disk** shows what is
+installed or cached; **Observed** shows what ran. Terminal tables use green
+for healthy results, cyan for running jobs, yellow for pending changes,
+blocked promotions or mixed builds, and red for failures.
+Set `NO_COLOR=1` for plain text. Piped and redirected output is plain.
 
 `deploy` uses existing SSH access to `root@pumphouse`, `root@septicplaystation`
 and `watershop`. The full `status` report also uses Watershop's existing
@@ -148,7 +156,8 @@ running until its unit switches to the packaged executable. Standalone
 binaries report their distribution version but lack a packaged source record.
 The service start time records process uptime, not the last sensor delivery.
 
-For collectors, **Selected** comes from [terraform/collectors.yaml](terraform/collectors.yaml).
+For collectors, **Target** (**Selected** in the full report) comes from
+[terraform/collectors.yaml](terraform/collectors.yaml).
 An empty version leaves the station unpinned. **Latest** is the release
 version from the last successful `main` push of the Watermon workflow, read
 through `gh` using that commit's manifest. Branch builds do not count. A
@@ -165,7 +174,7 @@ each job's state, last successful systemd completion and next timer in UTC.
 The job result and the health of individual sensor readings are separate.
 
 **Config** means the deployed Caspar Water Git revision. Current installs
-do not record it. `status` reports the SHA-256 of the corresponding YAML
+do not record it. `status --verbose` reports the SHA-256 of the corresponding YAML
 file on disk separately; the file can change after a job starts. Promotion
 details describe the next destination and the source evidence available
 now. A version in a journal is insufficient to promote an image by digest.
@@ -229,7 +238,7 @@ the configuration upload and preserve it when restoring the host.
 
 Watershop staging and production jobs use short-lived containers. The
 updated wrappers record the exact digest and outcome in `state/<instance>.image`.
-`deploy status` lists full digests where available. During a rollout,
+`deploy status --verbose` lists full digests where available. During a rollout,
 wait for staging to converge. Older installations can show observed versions
 from the journal but lack these promotion records. Check production after
 its timers have run.
