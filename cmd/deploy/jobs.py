@@ -13,7 +13,7 @@ import sys
 os.environ.update(LC_ALL="C", TZ="UTC")
 root = Path.home() / "watertown"
 role = sys.argv[1]
-config_only = sys.argv[2:] == ["config"]
+config_only = sys.argv[2:3] == ["config"]
 
 
 def output(*args):
@@ -79,6 +79,31 @@ def job(name, prefix):
                 next=timestamp(upcoming.get(timer)), versions=builds(unit, service.get("InvocationID")))
 
 
+def fingerprint(path):
+    try:
+        return dict(file=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    except OSError as exc:
+        return dict(file=path.name, error=str(exc))
+
+
+def launchers(specs):
+    scripts = ["pond-lock.sh"]
+    if role == "selfmon":
+        scripts += ["run-selfmon.sh", "measure-pond.sh", "sync-selfmon-templates.sh"]
+    else:
+        scripts.append("run.sh")
+        scripts += ["pond-native.sh"] if role == "cloud" else ["pond.sh", "record-run.py"]
+        if any(name.startswith("analytics-") for name, _, _ in specs):
+            scripts.append("run-analytics.sh")
+    files = [fingerprint(root / "config/scripts" / script) for script in scripts]
+    units = Path.home() / ".config/systemd/user"
+    files.append(fingerprint(units / (specs[0][2] + ".service")))
+    for name, _, prefix in specs:
+        timer = prefix + ("" if role == "cloud" and name == "site-prod" else name) + ".timer"
+        files.append(fingerprint(units / timer))
+    return files
+
+
 report = {"jobs": []}
 if not config_only:
     upcoming = {item["unit"]: item["next"] for item in json.loads(output(
@@ -109,12 +134,13 @@ elif role in ("staging", "production"):
 else:
     raise ValueError("unknown deployment role")
 for name, config, prefix in specs:
-    entry = dict(name=name, file=config)
-    try:
-        entry["sha256"] = hashlib.sha256((root / "config" / config).read_bytes()).hexdigest()
-        if not config_only:
+    entry = dict(name=name, **fingerprint(root / "config" / config))
+    if not config_only and "error" not in entry:
+        try:
             entry.update(job(name, prefix))
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        entry["error"] = str(exc)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            entry["error"] = str(exc)
     report["jobs"].append(entry)
+if specs and sys.argv[2:] == ["config", "launchers"]:
+    report["launchers"] = launchers(specs)
 print(json.dumps(report))

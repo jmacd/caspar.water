@@ -135,6 +135,8 @@ deploy status selfmon      # native package and Selfmon timer on Watershop
 deploy status cloud        # native production jobs via Watershop's cloud SSH alias
 deploy status --config     # compare host YAML with Git and local Terraform state
 deploy status --config staging  # restrict the comparison to one instance
+deploy status --config -v staging  # include the scripts, service and timers
+deploy status --config -v --ref origin/main  # compare with local origin/main
 deploy status -v staging   # full diagnostics for one instance
 deploy status --verbose    # full diagnostics for all instances
 deploy doctor              # local Terraform state and Linode read access
@@ -180,10 +182,18 @@ do not record it. `status --verbose` shows the full YAML fingerprints and
 the evidence for the next promotion. A version in a journal is insufficient
 to promote an image by digest.
 
-`deploy status --config` reads the primary YAML files on disk. **Git HEAD**
-compares directly copied files with committed bytes, excluding working
-tree edits. **TF state** uses the checksum recorded by the corresponding
-local Terraform root for rendered YAML and the two sender configurations.
+`deploy status --config` reads the primary YAML files on disk. Add `-v`
+to include the main jobs' launch scripts, installed systemd service
+templates and timers, plus collector base units and the gateway retry
+timer. Shared files appear under each tier that uses them. The comparison
+covers these files on disk, not systemd drop-ins, loaded unit state,
+environment files or separate maintenance and monitoring jobs.
+
+**Git** compares directly copied files with committed bytes at `HEAD`
+by default. `--ref` selects a local revision without fetching or switching
+branches. **TF state** uses the checksums recorded by the corresponding
+local Terraform root for generated files and station inputs. These remain
+the same when selecting another Git revision; no templates are re-rendered.
 `-` means that reference does not apply. The table shows eight characters
 of each SHA-256; `match` requires equality of the full hashes. Differences
 and unavailable required evidence return a nonzero exit status. A match

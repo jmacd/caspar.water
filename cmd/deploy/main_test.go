@@ -326,6 +326,42 @@ func TestRenderedConfigUsesOnlyActiveStateForTheRequestedTier(t *testing.T) {
 	}
 }
 
+func TestLauncherChecksumsUseTheCorrectStateFields(t *testing.T) {
+	config, service, timer := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	triggers := json.RawMessage(`{"triggers":{"config_hash":"` + config + `","service_hash":"` + service + `","timer_hash":"` + timer + `"}}`)
+	state := map[string]json.RawMessage{
+		"null_resource.collector":                        triggers,
+		"null_resource.analytics_runtime":                triggers,
+		`local_file.timer_files["water-staging"]`:        json.RawMessage(`{"content_sha256":"` + timer + `"}`),
+		`null_resource.config_file["collector.service"]`: json.RawMessage(`{"triggers":{"src_hash":"` + service + `"}}`),
+	}
+	for _, tc := range []struct{ role, file, want string }{
+		{"gateway", "config.yaml", config},
+		{"gateway", "collector.service", service},
+		{"gateway", "collector-retry.timer", timer},
+		{"pumphouse", "collector.service", service},
+		{"cloud", "pond-native@analytics-prod.timer", timer},
+		{"staging", "pond@water-staging.timer", timer},
+	} {
+		source, err := configReference(tc.role, tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := stateChecksum(state, source)
+		if err != nil || got != tc.want {
+			t.Errorf("%s/%s: %q, %v", tc.role, tc.file, got, err)
+		}
+	}
+	state["null_resource.collector"] = json.RawMessage(`{"triggers":{"config_hash":"` + config + `"}}`)
+	source, err := configReference("gateway", "collector.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stateChecksum(state, source); err == nil {
+		t.Fatal("used the YAML checksum in place of a missing service checksum")
+	}
+}
+
 func TestDoctorRejectsPartialAndStaleState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terraform.tfstate")
 	state := `{"version":4,"resources":[

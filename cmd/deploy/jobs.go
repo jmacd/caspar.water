@@ -23,6 +23,7 @@ type job struct {
 type jobReport struct {
 	Arch, Package, Binary, Channel string
 	Jobs                           []job
+	Launchers                      []job
 }
 
 type runtimeRow struct {
@@ -33,11 +34,8 @@ type runtimeRow struct {
 	jobsErr  error
 }
 
-func inspectJobs(role string, configOnly bool) (jobReport, error) {
-	command := []string{"python3", "-", role}
-	if configOnly {
-		command = append(command, "config")
-	}
+func inspectJobs(role string, opts reportOptions) (jobReport, error) {
+	command := append([]string{"python3", "-", role}, opts.probeArgs()...)
 	if role == "cloud" {
 		// Only Watershop has the deployment's cloud SSH alias.
 		command = append(append([]string{"ssh"}, sshArgs("cloud")...), command...)
@@ -53,7 +51,10 @@ func inspectJobs(role string, configOnly bool) (jobReport, error) {
 	if len(report.Jobs) == 0 {
 		return report, errors.New("no scheduled jobs found")
 	}
-	if !configOnly && (role == "cloud" || role == "selfmon") {
+	if opts.baseline != nil && opts.verbose && len(report.Launchers) == 0 {
+		return report, errors.New("missing launcher checksums")
+	}
+	if opts.baseline == nil && (role == "cloud" || role == "selfmon") {
 		version, installed := strings.CutPrefix(report.Package, "installed ")
 		if !installed || !imageVersion.MatchString(version) || report.Binary != "pond "+version {
 			return report, fmt.Errorf("native Watertown package %q, binary %q", report.Package, report.Binary)

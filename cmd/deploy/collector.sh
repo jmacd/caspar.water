@@ -10,7 +10,14 @@ case "${1:-}" in
     *) exit 2 ;;
 esac
 if [[ ${2:-} == config ]]; then
-    exec sha256sum "$config"
+    files=("$config")
+    if [[ ${3:-} == launchers ]]; then
+        files+=(/etc/systemd/system/collector.service)
+        if [[ $1 == gateway ]]; then
+            files+=(/etc/systemd/system/collector-retry.timer)
+        fi
+    fi
+    exec sha256sum "${files[@]}"
 fi
 
 arch=$(dpkg --print-architecture)

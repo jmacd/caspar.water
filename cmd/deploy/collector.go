@@ -20,26 +20,29 @@ type observation struct {
 	installed, packageArch             string
 	source, sparkplug                  string
 	started, config                    string
+	units                              []string
 }
 
 func inspect(host string) (observation, error) {
-	return inspectStation(host, "", false)
+	return inspectStation(host, "", reportOptions{})
 }
 
-func inspectStation(host, name string, configOnly bool) (observation, error) {
+func inspectStation(host, name string, opts reportOptions) (observation, error) {
 	command := []string{"bash", "-s"}
 	if name != "" {
 		command = append(command, "--", name)
 	}
-	if configOnly {
-		command = append(command, "config")
-	}
+	command = append(command, opts.probeArgs()...)
 	data, err := remote(host, 20*time.Second, strings.NewReader(probe), command...)
 	if err != nil {
 		return observation{}, err
 	}
-	if configOnly {
-		return observation{config: strings.TrimSpace(string(data))}, nil
+	if opts.baseline != nil {
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if opts.verbose && len(lines) < 2 {
+			return observation{}, errors.New("missing collector service checksum")
+		}
+		return observation{config: lines[0], units: lines[1:]}, nil
 	}
 	return parseObservation(string(data))
 }

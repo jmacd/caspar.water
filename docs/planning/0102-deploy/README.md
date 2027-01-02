@@ -79,4 +79,13 @@ for direct copies and local Terraform checksums for rendered files and
 station inputs. All 15 matched. A deployment record is still needed to
 identify the revision applied, including scripts, units and settings.
 
+**2027-01-02 UTC — [Launch scripts and units](../../../README.operations.md#collector-inventory).**
+`deploy status --config -v --ref origin/main` matched 52 file checks
+against [ac8f43c](https://github.com/jmacd/caspar.water/commit/ac8f43cdfdd6b231846bb095c6d94f02ef7f8bb0)
+and local Terraform state. Comparing the same hosts with the deployment
+branch instead showed five differences: `run.sh` and `pond.sh` for both
+Watershop tiers and `run.sh` on cloud. The two Watershop rows for each
+script refer to one shared file. These are the branch's uninstalled
+wrapper changes; the primary YAML comparison alone could not show them.
+
 Previous: [0101 Deployment](../0101-deployment/README.md) · [Planning history](../README.md#january-2027) · Next: none yet

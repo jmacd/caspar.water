@@ -87,15 +87,17 @@ func run(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	local := flags.Bool("local", false, "skip all network checks")
 	var verbose, config bool
+	var ref string
 	if mode == "status" {
 		flags.BoolVar(&config, "config", false, "compare host YAML with Git and local Terraform state")
+		flags.StringVar(&ref, "ref", "", "Git revision for --config (default HEAD)")
 		flags.BoolVar(&verbose, "verbose", false, "include paths, hashes and full run details")
 		flags.BoolVar(&verbose, "v", false, "same as --verbose")
 	}
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), `Usage: deploy [--local]
        deploy status [--local] [-v|--verbose] [instance]
-       deploy status --config [instance]
+       deploy status --config [-v] [--ref revision] [instance]
        deploy doctor [--local]
        deploy install collector septicstation <version>
        deploy promote collector <septicstation|pumphouse>
@@ -103,6 +105,7 @@ func run(args []string, out io.Writer) error {
 
 Instances: septicstation, pumphouse, gateway, staging, production, selfmon, cloud
 Select an instance for job times or service uptime. Use -v for full diagnostics.
+With --config, -v includes launch scripts, service units and timers.
 Inspection is read-only. Install activates a specific release on Septic Station.
 Promotion changes the next instance after the named source.`)
 	}
@@ -112,8 +115,11 @@ Promotion changes the next instance after the named source.`)
 		}
 		return err
 	}
-	if config && (*local || verbose) {
-		return errors.New("use deploy status --config [instance] without --local or --verbose")
+	if config && *local {
+		return errors.New("--config compares live files; omit --local")
+	}
+	if ref != "" && !config {
+		return errors.New("--ref requires status --config")
 	}
 	write := mode == "promote" || mode == "install"
 	if write {
@@ -156,14 +162,27 @@ Promotion changes the next instance after the named source.`)
 	}
 	opts := reportOptions{status: mode == "status", verbose: verbose, local: *local}
 	if config {
-		opts.configRoot = root
+		opts.baseline, err = newConfigBaseline(root, ref)
+		if err != nil {
+			return err
+		}
 	}
 	return report(out, targets, only, opts)
 }
 
 type reportOptions struct {
 	status, verbose, local bool
-	configRoot             string
+	baseline               *configBaseline
+}
+
+func (o reportOptions) probeArgs() []string {
+	if o.baseline == nil {
+		return nil
+	}
+	if o.verbose {
+		return []string{"config", "launchers"}
+	}
+	return []string{"config"}
 }
 
 type stationRow struct {
@@ -176,7 +195,7 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 	var rows []*stationRow
 	var runtimes []*runtimeRow
 	var wg sync.WaitGroup
-	configOnly := opts.configRoot != ""
+	configOnly := opts.baseline != nil
 	for _, station := range stations {
 		if only != "" && only != station.name {
 			continue
@@ -184,7 +203,7 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 		r := &stationRow{station: station}
 		rows = append(rows, r)
 		if !opts.local {
-			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name, configOnly) })
+			wg.Go(func() { r.live, r.err = inspectStation(r.host, r.name, opts) })
 		}
 	}
 	roles := []string{"staging", "production"}
@@ -198,7 +217,7 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 		r := &runtimeRow{tier: tier}
 		runtimes = append(runtimes, r)
 		if !opts.local {
-			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier, configOnly) })
+			wg.Go(func() { r.jobs, r.jobsErr = inspectJobs(r.tier, opts) })
 			if !configOnly && (tier == "staging" || tier == "production") {
 				wg.Go(func() { r.image, r.imageErr = inspectImage(r.tier) })
 			}
@@ -209,7 +228,7 @@ func report(out io.Writer, targets map[string]target, only string, opts reportOp
 	}
 	if configOnly {
 		wg.Wait()
-		return compareConfig(out, opts.configRoot, rows, runtimes)
+		return opts.baseline.compare(out, rows, runtimes)
 	}
 	latest := "not checked"
 	var failures []error
